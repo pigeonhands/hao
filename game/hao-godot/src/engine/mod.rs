@@ -19,31 +19,75 @@
 //! use hao_runtime::{Result, Runtime};
 //!
 //! fn walk_tree(rt: &Runtime) -> Result<()> {
-//!     // Get the scene tree (Engine.GetMainLoop returns the SceneTree).
-//!     let tree = engine::get_main_loop(rt)?;
-//!     let root = scene_tree::get_root(rt, tree as usize)?;
-//!
-//!     // Walk children of the root node.
-//!     let count = node::get_child_count(rt, root as usize)?;
-//!     for i in 0..count {
-//!         // child is a *const c_void pointing to the managed Node.
-//!         let child = node::get_child(rt, root as usize, i)?;
-//!         let _ = child;
+//!     // The addresses below are only good while the collector doesn't run:
+//!     // hold it off for the walk (see "Objects between calls").
+//!     if !rt.suppress_gc(1 << 20)? {
+//!         return Ok(());
 //!     }
-//!     Ok(())
+//!     let walked = (|| {
+//!         // Get the scene tree (Engine.GetMainLoop returns the SceneTree).
+//!         let tree = engine::get_main_loop(rt)?;
+//!         let root = scene_tree::get_root(rt, tree as usize)?;
+//!
+//!         // Walk children of the root node.
+//!         let count = node::get_child_count(rt, root as usize)?;
+//!         for i in 0..count {
+//!             // child is a *const c_void pointing to the managed Node.
+//!             let child = node::get_child(rt, root as usize, i)?;
+//!             let _ = child;
+//!         }
+//!         Ok(())
+//!     })();
+//!     rt.resume_gc()?;
+//!     walked
 //! }
 //! ```
 //!
 //! # Conventions
 //!
 //! Functions on an instance take `instance`, the address of the managed
-//! object (as returned by another binding, cast to `usize`), and return
-//! managed objects as `*const c_void` (null for C# `null`). `float` and
-//! `double` map to `f32` and `f64`, and `Vector2`/`Vector3` to
-//! [`Vector2`](crate::Vector2)/[`Vector3`](crate::Vector3). Each module's
-//! `static`s are the raw [`Binding`](crate::binding::Binding)s, including
+//! object, and return managed objects as `*const c_void` (null for C#
+//! `null`). `float` and `double` map to `f32` and `f64`, and
+//! `Vector2`/`Vector3` to [`Vector2`](crate::Vector2)/[`Vector3`](crate::Vector3).
+//! A `string` result is copied out into a Rust `String`. Each module's
+//! `static`s are the raw [`Binding`]s, including
 //! some with no wrapper function, for calling directly; see
 //! [`binding`](crate::binding#calling) for which call fits which signature.
+//!
+//! # Objects between calls
+//!
+//! A per-frame callback runs outside managed code (see
+//! [`lifecycle`](crate::lifecycle#where-callbacks-run)), where the collector
+//! doesn't track an object address a call returned: it stays good until the
+//! collector next runs, which any later call can cause. Three ways to stay
+//! clear of that:
+//!
+//! - hold the collector off for a run of calls with
+//!   [`Runtime::suppress_gc`](hao_runtime::Runtime::suppress_gc) and
+//!   [`resume_gc`](hao_runtime::Runtime::resume_gc), as the example above
+//!   does, and keep no address past it;
+//! - use the wrappers that do all their steps inside managed code:
+//!   [`node::get_name_string`], [`image::extract_rgba`] and every wrapper
+//!   returning a `String`;
+//! - root the object in a GC handle, below.
+//!
+//! To keep an object, root it in an
+//! [`ObjectHandle`] as it is returned, and call
+//! methods on the handle:
+//!
+//! ```no_run
+//! use hao_godot::engine::{engine, scene_tree};
+//! use hao_runtime::{ObjectHandle, Result, Runtime};
+//!
+//! fn node_count(rt: &Runtime) -> Result<i32> {
+//!     let get_main_loop = engine::GET_MAIN_LOOP.resolve(rt)?;
+//!     let get_node_count = scene_tree::GET_NODE_COUNT.resolve(rt)?;
+//!     // SAFETY: `static MainLoop Engine.GetMainLoop()`.
+//!     let tree: ObjectHandle = unsafe { rt.call_returning_handle(get_main_loop, &[]) }?;
+//!     // SAFETY: `int SceneTree.GetNodeCount()`, on the tree.
+//!     Ok(unsafe { rt.call_on_handle(get_node_count, &tree, &[]) }? as i32)
+//! }
+//! ```
 //!
 //! # Modules
 //!
@@ -76,6 +120,33 @@
 mod godot_type;
 pub use godot_type::GodotType;
 
+use hao_runtime::{Binding, ObjectHandle, Result, Runtime};
+
+/// Calls `binding`, a method returning a `string`, and copies the text out
+/// before the thread leaves managed code; `None` for `null`.
+fn call_returning_string(
+    rt: &Runtime,
+    binding: &Binding,
+    arguments: &[u64],
+) -> Result<Option<String>> {
+    let method = binding.resolve(rt)?;
+    // SAFETY: the binding's declaration vouches for the method's signature,
+    // and the wrapper calling this passes that method's arguments.
+    unsafe { rt.call_returning_string(method, arguments) }
+}
+
+/// Calls `binding`, a method returning an object, and roots the result in a
+/// GC handle before the thread leaves managed code.
+fn call_returning_handle(
+    rt: &Runtime,
+    binding: &Binding,
+    arguments: &[u64],
+) -> Result<ObjectHandle> {
+    let method = binding.resolve(rt)?;
+    // SAFETY: as for `call_returning_string`.
+    unsafe { rt.call_returning_handle(method, arguments) }
+}
+
 pub mod animation_player;
 pub mod atlas_texture;
 pub mod camera2d;
@@ -91,6 +162,7 @@ pub mod godot_object;
 pub mod image;
 mod image_interop;
 pub mod input;
+mod name_interop;
 pub mod node;
 pub mod node2d;
 pub mod node3d;

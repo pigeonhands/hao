@@ -1,7 +1,5 @@
 //! `Godot.Window` — title, size.
 
-use std::ffi::c_void;
-
 use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
@@ -14,9 +12,9 @@ crate::binding::binding_class! {
     instance set_size  = "set_Size"  ({ GodotType::Vector2I }) -> void;
 }
 
-/// The window title, as a managed `string`.
-pub fn get_title(rt: &Runtime, instance: usize) -> Result<*const c_void> {
-    GET_TITLE.call_ptr(rt, &[instance as u64])
+/// The window title.
+pub fn get_title(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    super::call_returning_string(rt, &GET_TITLE, &[instance as u64])
 }
 
 /// Set the window title; `title` is a managed `string`.

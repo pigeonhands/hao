@@ -12,7 +12,7 @@ crate::binding::binding_class! {
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup
-/// (which must not run on the game thread).
+/// (which a thread in cooperative GC mode can't do).
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
     rt.resolve_all(&[&TEXTURE_2D_GET])
 }

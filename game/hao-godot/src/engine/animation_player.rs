@@ -1,7 +1,5 @@
 //! `Godot.AnimationPlayer` — play/stop, speed scale.
 
-use std::ffi::c_void;
-
 use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
@@ -40,9 +38,9 @@ pub fn is_playing(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(IS_PLAYING.call1(rt, instance as u64)? != 0)
 }
 
-/// The playing animation's name, as a managed `string`; empty when none.
-pub fn get_current_animation(rt: &Runtime, instance: usize) -> Result<*const c_void> {
-    GET_CURRENT.call_ptr(rt, &[instance as u64])
+/// The playing animation's name; empty when none.
+pub fn get_current_animation(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    super::call_returning_string(rt, &GET_CURRENT, &[instance as u64])
 }
 
 /// Playback speed multiplier; 1.0 is normal speed.

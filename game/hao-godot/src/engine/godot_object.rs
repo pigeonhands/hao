@@ -1,7 +1,5 @@
 //! `Godot.GodotObject` — ToString, class, instance ID, meta.
 
-use std::ffi::c_void;
-
 use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
@@ -18,15 +16,15 @@ crate::binding::binding_class! {
     static   is_instance_valid = "IsInstanceValid" ({ GodotType::GodotObject }) -> bool;
 }
 
-/// The object's text form, as a managed `string`.
-pub fn to_string(rt: &Runtime, instance: usize) -> Result<*const c_void> {
-    TO_STRING.call_ptr(rt, &[instance as u64])
+/// The object's text form.
+pub fn to_string(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    super::call_returning_string(rt, &TO_STRING, &[instance as u64])
 }
 
-/// The engine class name (e.g. `Node2D`), as a managed `string`; a C#
-/// script's own class doesn't change it.
-pub fn get_class(rt: &Runtime, instance: usize) -> Result<*const c_void> {
-    GET_CLASS.call_ptr(rt, &[instance as u64])
+/// The engine class name (e.g. `Node2D`); a C# script's own class doesn't
+/// change it.
+pub fn get_class(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    super::call_returning_string(rt, &GET_CLASS, &[instance as u64])
 }
 
 /// The object's unique instance ID, stable for its lifetime.

@@ -1,7 +1,7 @@
 //! `Godot.Control` — UI position (local and global), size, visibility, focus,
 //! and tooltip text.
 
-use hao_runtime::{math::Vector2, ClrObject, Result, Runtime};
+use hao_runtime::{math::Vector2, Result, Runtime};
 
 use super::GodotType;
 
@@ -37,12 +37,7 @@ pub fn get_size(rt: &Runtime, instance: usize) -> Result<Vector2> {
 /// The control's tooltip text — the game's own label for the control —
 /// marshalled to a Rust `String`, or `None` when no tooltip is set.
 pub fn get_tooltip_text(rt: &Runtime, instance: usize) -> Result<Option<String>> {
-    let text = GET_TOOLTIP_TEXT.call_ptr(rt, &[instance as u64])?;
-    if text.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: a non-null managed-string pointer the CLR just returned.
-    rt.read_managed_string(unsafe { ClrObject::from_addr(text as usize) })
+    super::call_returning_string(rt, &GET_TOOLTIP_TEXT, &[instance as u64])
 }
 
 /// Whether the control is set visible (its own flag, ignoring parents).
