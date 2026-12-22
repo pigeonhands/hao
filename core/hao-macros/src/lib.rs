@@ -1,6 +1,6 @@
-//! Procedural macros for authoring .NET IL with [`hao`](https://docs.rs/hao),
-//! reimplementing the IL-authoring macros that were previously `macro_rules!`
-//! tt-munchers in the `hao` crate.
+//! Procedural macros for authoring .NET IL with [`hao`](https://docs.rs/hao):
+//! method bodies (`managed_body!`, `callchain!`), classes (`dotnet_class!`)
+//! and the registry derives.
 //!
 //! These are re-exported by `hao`, so use them as `hao::callchain!`,
 //! `hao::managed_body!`, `hao::dotnet_class!` and
@@ -12,6 +12,19 @@
 //! The generated code refers to hao through absolute `::hao::…` paths (this
 //! crate cannot depend on `hao` without a cycle), so `hao` adds
 //! `extern crate self as hao;` for its own in-crate uses.
+//!
+//! A crate that reaches hao through another path (a re-export, a renamed
+//! dependency) names it with a leading `crate = <path>,` argument, which
+//! `managed_body!`, `callchain!` and `dotnet_class!` accept:
+//!
+//! ```ignore
+//! let body = my_sdk::hao::managed_body! {
+//!     crate = ::my_sdk::hao,
+//!     params(n: i32),
+//!     result: i32,
+//!     body { return n; },
+//! };
+//! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -19,6 +32,7 @@ use proc_macro::TokenStream;
 
 mod binding_class;
 mod callchain;
+mod crate_path;
 mod dotnet_class;
 mod dotnet_object;
 mod managed_body;
@@ -44,8 +58,11 @@ mod type_token;
 /// ```
 #[proc_macro]
 pub fn callchain(input: TokenStream) -> TokenStream {
-    let chain = syn::parse_macro_input!(input as callchain::CallChain);
-    callchain::expand(&chain).into()
+    crate_path::expand_with_crate_path(input.into(), |input| {
+        let chain: callchain::CallChain = syn::parse2(input)?;
+        Ok(callchain::expand(&chain))
+    })
+    .into()
 }
 
 /// `managed_body!` — a `MethodBody` of managed calls with typed locals and
@@ -122,8 +139,11 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro]
 pub fn managed_body(input: TokenStream) -> TokenStream {
-    let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
-    managed_body::expand(&body).into()
+    crate_path::expand_with_crate_path(input.into(), |input| {
+        let body: managed_body::ManagedBody = syn::parse2(input)?;
+        Ok(managed_body::expand(&body))
+    })
+    .into()
 }
 
 /// `binding_class!` — declare one managed class's runtime bindings in a single
@@ -204,10 +224,11 @@ pub fn binding_class(input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro]
 pub fn dotnet_class(input: TokenStream) -> TokenStream {
-    let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);
-    dotnet_class::expand(&class)
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    crate_path::expand_with_crate_path(input.into(), |input| {
+        let class: dotnet_class::DotnetClass = syn::parse2(input)?;
+        dotnet_class::expand(&class)
+    })
+    .into()
 }
 
 /// Derives `hao::dotnet::bind::DotnetObject` for a struct — the general "bind a
