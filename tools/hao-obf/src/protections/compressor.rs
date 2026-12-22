@@ -224,9 +224,11 @@ impl Identity {
         assembly.culture = self.culture;
         assembly.flags = self.flags;
         // Carry the original public key so the identity (and its token) matches.
-        // TODO: strong-name re-signing — the stub is not re-signed, so a
-        // strong-named input yields a public key without a valid signature
-        // (tolerated by .NET Core, which does not verify strong names).
+        // The stub is then signed on the write path
+        // ([`Obfuscator::write`](crate::Obfuscator::write), `signing` feature):
+        // a supplied SNK signs it for real, otherwise this inherited public key
+        // delay-signs it (the signature slot and `STRONG_NAME_SIGNED` flag are
+        // reserved for a later `sn -R`).
         assembly.public_key = self.public_key;
     }
 }
