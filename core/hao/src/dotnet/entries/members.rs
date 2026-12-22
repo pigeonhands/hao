@@ -361,6 +361,38 @@ pub struct Property {
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
+impl Property {
+    /// A property `name` of the type `signature` gives, with no accessors yet:
+    /// set [`getter`](Self::getter) and [`setter`](Self::setter) to methods of
+    /// the declaring type.
+    ///
+    /// ```
+    /// use hao::dotnet::entries::Property;
+    /// use hao::dotnet::signature::PropertySig;
+    /// use hao::prelude::*;
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Counter", None));
+    /// let getter = ty.add_method(Method::public_static(
+    ///     "get_Count",
+    ///     MethodSig::new_static(TypeSig::INT32, vec![]),
+    /// ));
+    ///
+    /// let signature = PropertySig { has_this: false, ty: TypeSig::INT32, params: Vec::new() };
+    /// let mut count = Property::new(PropertyFlags::empty(), "Count", signature);
+    /// count.getter = Some(getter);
+    /// ty.add_property(count);
+    /// ```
+    pub fn new(flags: PropertyFlags, name: impl Into<String>, signature: PropertySig) -> Self {
+        Self {
+            flags,
+            name: name.into(),
+            signature,
+            ..Default::default()
+        }
+    }
+}
+
 impl EntryName for Property {
     fn entry_name(&self) -> String {
         self.name.clone()
@@ -387,6 +419,33 @@ pub struct Event {
     pub other_methods: Vec<Entry<Method>>,
     /// Attributes applied to the event.
     pub custom_attributes: Vec<CustomAttribute>,
+}
+
+impl Event {
+    /// An event `name` whose handlers are `event_type` delegates, with no
+    /// accessors yet: set [`add`](Self::add) and [`remove`](Self::remove) to
+    /// methods of the declaring type.
+    ///
+    /// ```
+    /// use hao::dotnet::entries::Event;
+    /// use hao::prelude::{well_known::SystemType, *};
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let handler = module.corlib_type(SystemType::EventHandler)?;
+    /// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Button", None));
+    ///
+    /// let clicked = ty.add_event(Event::new(EventFlags::empty(), "Clicked", handler));
+    /// assert_eq!(clicked.get().name, "Clicked");
+    /// # Ok::<(), hao::error::HaoError>(())
+    /// ```
+    pub fn new(flags: EventFlags, name: impl Into<String>, event_type: TypeDefOrRef) -> Self {
+        Self {
+            flags,
+            name: name.into(),
+            event_type: Some(event_type),
+            ..Default::default()
+        }
+    }
 }
 
 impl EntryName for Event {

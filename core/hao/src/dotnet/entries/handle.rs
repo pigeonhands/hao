@@ -261,6 +261,21 @@ impl<T> WeakEntry<T> {
     pub fn upgrade(&self) -> Option<Entry<T>> {
         self.0.upgrade().map(Entry)
     }
+
+    /// Whether both handles point at the same entry, alive or dropped. Two
+    /// handles that were never set are equal.
+    ///
+    /// ```
+    /// use hao::dotnet::entries::{Entry, WeakEntry};
+    ///
+    /// let entry = Entry::new(1);
+    /// assert!(entry.downgrade().ptr_eq(&entry.downgrade()));
+    /// assert!(!entry.downgrade().ptr_eq(&Entry::new(1).downgrade()));
+    /// assert!(WeakEntry::<i32>::new().ptr_eq(&WeakEntry::new()));
+    /// ```
+    pub fn ptr_eq(&self, other: &WeakEntry<T>) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
 }
 
 impl<T> Default for WeakEntry<T> {
