@@ -71,6 +71,11 @@ pub struct Emulator {
     /// or building a large collection or string), in steps, charged to the
     /// run's step budget once the instruction is done.
     pub(crate) work: usize,
+    /// Bit `n` is set when argument `n` is known to be passed by value, so
+    /// loading a struct from it copies the struct. The interpreter sets it
+    /// from the method's signature; arguments past the 64th are never
+    /// copied.
+    pub(crate) by_value_args: u64,
 }
 
 /// The heap bytes one modeled array element is charged: what holding a
@@ -103,6 +108,7 @@ impl Emulator {
             heap_spent: 0,
             heap_exhausted: false,
             work: 0,
+            by_value_args: 0,
         }
     }
 
@@ -268,11 +274,15 @@ impl Emulator {
             O::Ckfinite => {}
             O::Ldnull => self.push(Value::Null),
             O::Ldstr => {
-                if let Operand::String(s) = &insn.operand {
-                    self.push(Value::Str(s.clone().into()));
-                } else {
-                    self.push(Value::Unknown);
-                }
+                self.push(match &insn.operand {
+                    Operand::String(text) => Value::Str(text.into()),
+                    // A literal that isn't valid UTF-16, such as an unpaired
+                    // surrogate.
+                    Operand::RawString(units) => {
+                        Value::Str(crate::VmString::from_units(units.clone()))
+                    }
+                    _ => Value::Unknown,
+                });
             }
             O::Ldc_I4_M1 => self.push(Value::I32(-1)),
             O::Ldc_I4_0 => self.push(Value::I32(0)),

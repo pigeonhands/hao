@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::emul::Fault;
+use crate::vm_string::VmString;
 
 /// Executes one instruction's default semantics over the machine state (`emu`)
 /// and the run context (`ctx`), returning the [`Step`] the driver takes next.
@@ -134,6 +135,14 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        OpCode::Ldstr => {
+            emu.push(match &insn.operand {
+                Operand::String(text) => Value::Str(caches.literal(text)),
+                Operand::RawString(units) => Value::Str(VmString::from_units(units.clone())),
+                _ => Value::Unknown,
+            });
+            pc + 1
+        }
         OpCode::Ldsfld => {
             let Some(field) = static_field_operand(insn, generics, caches, opts.host.external)
             else {
@@ -167,7 +176,7 @@ pub(super) fn builtin_step_inner(
             if !may_read_static(&field, opts, report) {
                 return None;
             }
-            let value = statics.get_field(&field);
+            let value = statics.get_field(&field).value_copy();
             emu.push(value);
             pc + 1
         }
@@ -205,7 +214,7 @@ pub(super) fn builtin_step_inner(
             let field = caches.field_operand(insn, opts.host.external)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
-            let value = obj.borrow().load(&field);
+            let value = obj.borrow().load(&field).value_copy();
             emu.push(value);
             pc + 1
         }

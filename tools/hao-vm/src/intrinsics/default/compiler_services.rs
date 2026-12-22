@@ -7,7 +7,8 @@ use hao::prelude::well_known::{RuntimeHelpersMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
-use crate::value::{Array, Value};
+use crate::value::{Array, FloatWidth, Value};
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 pub(super) fn call(
     method: WellKnownMethod,
@@ -59,8 +60,11 @@ fn field_rva_before(code: &[Instruction], pc: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Fills `array` with `bytes`, unpacking little-endian per the element width
-/// implied by `bytes.len() / array.len()` (1/2/4 → i32, 8 → i64).
+/// Fills `array` with `bytes`, each element decoded little-endian as the
+/// array's element type holds it: a `float[]` from IEEE singles, a `short[]`
+/// sign-extended. An array of unknown element type is read by the width
+/// `bytes.len() / array.len()` implies (1, 2 or 4 bytes an `int32`, 8 an
+/// `int64`).
 fn fill_array(array: &Array, bytes: &[u8]) {
     let Some(mut a) = crate::provenance::write(array) else {
         return;
@@ -68,18 +72,31 @@ fn fill_array(array: &Array, bytes: &[u8]) {
     if a.is_empty() {
         return;
     }
-    let width = bytes.len() / a.len();
+    let primitive = match &a.elem {
+        Some(TypeSig::Primitive(primitive)) => Some(*primitive),
+        _ => None,
+    };
+    let width = match a.elem_size() {
+        Some(width) => width,
+        None => bytes.len() / a.len(),
+    };
     for (i, slot) in a.iter_mut().enumerate() {
-        let start = i * width;
-        let chunk = match bytes.get(start..start + width) {
-            Some(c) => c,
-            None => break,
+        let Some(chunk) = bytes.get(i * width..(i + 1) * width) else {
+            break;
         };
-        *slot = match width {
-            1 => Value::I32(chunk[0] as i32),
-            2 => Value::I32(u16::from_le_bytes([chunk[0], chunk[1]]) as i32),
-            4 => Value::I32(i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])),
-            8 => Value::I64(i64::from_le_bytes(chunk.try_into().unwrap())),
+        let mut word = [0u8; 8];
+        word[..width.min(8)].copy_from_slice(&chunk[..width.min(8)]);
+        let raw = u64::from_le_bytes(word);
+        *slot = match (primitive, width) {
+            (Some(PrimitiveType::R4), 4) => {
+                Value::F64(f32::from_bits(raw as u32) as f64, FloatWidth::R4)
+            }
+            (Some(PrimitiveType::R8), 8) => Value::F64(f64::from_bits(raw), FloatWidth::R8),
+            (Some(primitive), 1 | 2 | 4) => {
+                crate::storage::stored_as_primitive(Value::I32(raw as u32 as i32), primitive)
+            }
+            (None, 1 | 2 | 4) => Value::I32(raw as u32 as i32),
+            (_, 8) => Value::I64(raw as i64),
             _ => Value::Unknown,
         };
     }

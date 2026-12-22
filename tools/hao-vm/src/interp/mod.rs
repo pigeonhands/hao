@@ -27,7 +27,7 @@ use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 use crate::purity::{Impurity, Purity};
 use crate::statics::TypeInit;
 pub use crate::statics::{StaticField, StaticStore};
-use crate::value::{Object, ObjectState, Value};
+use crate::value::{zero_default, Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 use hao::prelude::well_known::{SystemType, WellKnownMethod};
@@ -599,6 +599,21 @@ pub(crate) fn run_frame_with(
         emu.set_arg(i, a.clone());
     }
     emu.varargs = setup.varargs;
+    if let Some(method) = method {
+        emu.by_value_args = by_value_args(&method.get());
+    }
+    // `.locals init`: each local starts as its type's zero.
+    if body.init_locals {
+        for (index, ty) in body.locals.iter().enumerate() {
+            let zero = if ty.is_open() {
+                let generics = &setup.generics;
+                zero_default(&ty.instantiate(&generics.type_args, &generics.method_args))
+            } else {
+                zero_default(ty)
+            };
+            emu.set_local(index, zero);
+        }
+    }
     let frame = FrameState {
         method: method.cloned(),
         body: std::borrow::Cow::Borrowed(body),
@@ -609,6 +624,31 @@ pub(crate) fn run_frame_with(
         generics: setup.generics,
     };
     drive(frame, run)
+}
+
+/// The arguments of `method` passed by value, as a bit per argument (see
+/// [`Emulator::by_value_args`]): every parameter that isn't a `ref`, and
+/// `this` unless the method belongs to a value type, which gets a pointer.
+fn by_value_args(method: &Method) -> u64 {
+    use hao::dotnet::signature::TypeSig;
+    let has_this = method.signature.has_this();
+    let mut bits = 0u64;
+    if has_this {
+        let of_value_type = method
+            .declaring_type
+            .upgrade()
+            .is_some_and(|ty| ty.get().is_value_type());
+        if !of_value_type {
+            bits |= 1;
+        }
+    }
+    let first = usize::from(has_this);
+    for (index, param) in method.signature.params.iter().enumerate().take(64 - first) {
+        if !matches!(param, TypeSig::ByRef(_)) {
+            bits |= 1 << (index + first);
+        }
+    }
+    bits
 }
 
 /// Runs `frame` from its current instruction until it returns, an exception

@@ -15,6 +15,7 @@ use hao::prelude::well_known::WellKnownMethod;
 use super::call::field_of;
 use super::{callee_method, unmodeled_callee_of, Instantiation, VmReport};
 use crate::external::ExternalModules;
+use crate::vm_string::VmString;
 
 /// The receiver type a `callvirt` was dispatched on (with its type
 /// arguments) and the method token it named.
@@ -32,6 +33,8 @@ pub(crate) struct RunCaches {
     resolved: HashMap<MemberToken, Vec<(Instantiation, Option<MemberToken>)>>,
     /// Call tokens already recorded in [`VmReport::unmodeled_calls`].
     unmodeled: HashSet<MemberToken>,
+    /// The string each `ldstr` literal run so far loads.
+    literals: HashMap<String, VmString>,
 }
 
 /// The method `external` finds for `token`, when a call of it can be made:
@@ -47,6 +50,17 @@ fn external_callee(token: &MemberToken, external: &dyn ExternalModules) -> Optio
 }
 
 impl RunCaches {
+    /// The string an `ldstr` of `text` loads: encoded once, then shared by
+    /// every load of the same literal.
+    pub(crate) fn literal(&mut self, text: &str) -> VmString {
+        if let Some(found) = self.literals.get(text) {
+            return found.clone();
+        }
+        let literal = VmString::from(text);
+        self.literals.insert(text.to_owned(), literal.clone());
+        literal
+    }
+
     /// [`MemberToken::well_known_method`] of `token`.
     pub(crate) fn well_known_method(&mut self, token: &MemberToken) -> Option<WellKnownMethod> {
         if let Some(found) = self.well_known.get(token) {

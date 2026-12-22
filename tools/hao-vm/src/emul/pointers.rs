@@ -83,7 +83,7 @@ impl Emulator {
     /// slot change behind the run's back, so the local becomes unknown.
     pub(super) fn access_local(&mut self, access: SlotAccess, index: usize) {
         match access {
-            SlotAccess::Load => self.push(self.local(index)),
+            SlotAccess::Load => self.push(self.local(index).value_copy()),
             SlotAccess::Store => {
                 let value = self.pop().value_copy();
                 self.set_local(index, value);
@@ -99,7 +99,14 @@ impl Emulator {
     /// [`access_local`](Self::access_local).
     pub(super) fn access_arg(&mut self, access: SlotAccess, index: usize) {
         match access {
-            SlotAccess::Load => self.push(self.arg(index)),
+            // A struct passed by value is copied; one passed by reference
+            // (`this` of a struct's method, a `ref` parameter) is the
+            // struct it points to.
+            SlotAccess::Load => {
+                let by_value = index < 64 && self.by_value_args & (1 << index) != 0;
+                let value = self.arg(index);
+                self.push(if by_value { value.value_copy() } else { value });
+            }
             SlotAccess::Store => {
                 let value = self.pop().value_copy();
                 self.set_arg(index, value);

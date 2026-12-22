@@ -7,6 +7,23 @@ use super::{operand_type_sig, Emulator, ELEMENT_BYTES, MAX_MODELED_ARRAY_LEN};
 use crate::storage;
 use crate::value::Value;
 
+/// Whether `ty` is a struct of the module: a `newarr` of it leaves `I32(0)`
+/// in each element until the element is first written or addressed.
+fn is_in_module_struct(ty: &hao::dotnet::signature::TypeSig) -> bool {
+    use hao::dotnet::entries::TypeDefOrRef;
+    use hao::dotnet::signature::TypeSig;
+    let definition = match ty {
+        TypeSig::ValueType(TypeDefOrRef::TypeDef(definition)) => definition,
+        TypeSig::GenericInst { generic, .. } => match &**generic {
+            TypeSig::ValueType(TypeDefOrRef::TypeDef(definition)) => definition,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let definition = definition.get();
+    definition.is_value_type() && !definition.is_enum()
+}
+
 impl Emulator {
     /// `newarr`: a zero-filled array of the popped length, or `Unknown` past the
     /// length cap or the heap budget.
@@ -71,10 +88,14 @@ impl Emulator {
             _ => Value::Unknown,
         };
         let value = match operand_type_sig(insn) {
-            Some(ty) if insn.opcode == O::Ldelem => storage::stored_as(value, &ty),
+            Some(ty) if insn.opcode == O::Ldelem => match value {
+                // A struct element nothing has written yet.
+                Value::I32(0) if is_in_module_struct(&ty) => crate::value::zero_default(&ty),
+                value => storage::stored_as(value, &ty),
+            },
             _ => storage::loaded_by(insn.opcode, value),
         };
-        self.push(value);
+        self.push(value.value_copy());
     }
 
     /// `stelem.*`: write an array element.

@@ -27,6 +27,8 @@ pub struct ObjectState {
     /// `Box<int>`), which its methods run under; empty otherwise.
     pub type_args: Vec<TypeSig>,
     born: u64,
+    /// Whether `ty` was a value type when the instance was made.
+    value_type: bool,
 }
 
 impl Clone for ObjectState {
@@ -38,6 +40,7 @@ impl Clone for ObjectState {
             native_base: self.native_base.clone(),
             type_args: self.type_args.clone(),
             born: crate::provenance::now(),
+            value_type: self.value_type,
         }
     }
 }
@@ -60,12 +63,14 @@ impl crate::provenance::Stamped for ObjectState {
 impl ObjectState {
     /// A freshly-allocated instance of `ty` with no fields set yet.
     pub fn new(ty: Entry<TypeDef>) -> Self {
+        let value_type = ty.get().is_value_type();
         Self {
             ty,
             fields: Vec::new(),
             native_base: None,
             type_args: Vec::new(),
             born: crate::provenance::now(),
+            value_type,
         }
     }
 
@@ -129,13 +134,15 @@ impl ObjectState {
             native_base: self.native_base.clone(),
             type_args: self.type_args.clone(),
             born: crate::provenance::now(),
+            value_type: self.value_type,
         }
     }
 
     /// Whether this is an instance of a value type (a struct), which is
-    /// copied on assignment rather than shared.
+    /// copied on assignment rather than shared: decided by the type the
+    /// instance was [made](Self::new) as.
     pub fn is_value_type(&self) -> bool {
-        self.ty.get().is_value_type()
+        self.value_type
     }
 
     /// Wraps this state in a shared [`Value::Object`], ready to pass to the
