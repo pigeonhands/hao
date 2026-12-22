@@ -3,6 +3,16 @@
 
 use super::*;
 use crate::dotnet::{entries::TypeDefOrRef, signature::TypeSig};
+use crate::error::Result;
+
+/// The index a new local gets in a body that has `declared` locals.
+///
+/// Panics when the body is full: a local signature holds at most `0xFFFE`
+/// locals (ECMA-335 II.23.2.6).
+pub(super) fn next_local_index(declared: usize) -> u16 {
+    assert!(declared < 0xFFFE, "a method body has at most 65534 locals");
+    declared as u16
+}
 
 /// What kind of exception handler an [`ExceptionHandler`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,24 +199,42 @@ impl MethodBody {
         self.instructions.iter().position(f)
     }
 
-    /// The IL byte offset of each instruction, in order — the offset of
-    /// instruction `i` is `il_offsets()[i]`, so the result has one entry per
-    /// instruction. The same offsets the writer encodes and that branch targets
-    /// and debug info are keyed by.
-    pub fn il_offsets(&self) -> Vec<u32> {
-        // `instruction_offsets` appends the total code size; drop it so the
+    /// The IL byte offset of each instruction as it is written to a module, in
+    /// order: the offset of instruction `i` is `il_offsets()?[i]`, so the
+    /// result has one entry per instruction. These are the offsets branch
+    /// operands and debug info are encoded with. Writing widens a short form
+    /// whose operand doesn't fit (a `br.s` over more than 127 bytes), and the
+    /// offsets account for that.
+    ///
+    /// Fails when a branch targets a label past the end of the body.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+    ///
+    /// let body = MethodBody {
+    ///     instructions: vec![
+    ///         Instruction::new(OpCode::Ldc_I4, Operand::Int32(1000)),
+    ///         Instruction::ret(),
+    ///     ],
+    ///     ..Default::default()
+    /// };
+    /// assert_eq!(body.il_offsets().unwrap(), [0, 5]);
+    /// ```
+    pub fn il_offsets(&self) -> Result<Vec<u32>> {
+        // The written offsets end with the total code size; drop it so the
         // result lines up one-to-one with the instructions.
-        let mut offsets = instruction_offsets(&self.instructions);
+        let mut offsets = body_il_offsets(self)?;
         offsets.truncate(self.instructions.len());
-        offsets
+        Ok(offsets)
     }
 
-    /// The index of the instruction that begins at IL byte `offset`, or `None`
-    /// if no instruction starts exactly there (e.g. `offset` is mid-instruction
-    /// or past the end). Useful for following a raw branch target or a PDB
+    /// The index of the instruction that begins at IL byte `offset` of the
+    /// written code (see [`il_offsets`](Self::il_offsets)), or `None` if no
+    /// instruction starts exactly there (e.g. `offset` is mid-instruction or
+    /// past the end). Useful for following a raw branch target or a PDB
     /// sequence point back to an instruction.
-    pub fn instruction_at_offset(&self, offset: u32) -> Option<usize> {
-        self.il_offsets().binary_search(&offset).ok()
+    pub fn instruction_at_offset(&self, offset: u32) -> Result<Option<usize>> {
+        Ok(self.il_offsets()?.binary_search(&offset).ok())
     }
 }
 
@@ -224,16 +252,38 @@ mod tests {
             ],
             ..Default::default()
         };
-        let offsets = body.il_offsets();
+        let offsets = body.il_offsets().unwrap();
         // One entry per instruction: the 5-byte load, then `ret`.
         assert_eq!(offsets, vec![0, 5]);
         // Each instruction is found at its own offset.
         for (index, &offset) in offsets.iter().enumerate() {
-            assert_eq!(body.instruction_at_offset(offset), Some(index));
+            assert_eq!(body.instruction_at_offset(offset).unwrap(), Some(index));
         }
         // Inside the load, and the end-of-code offset, resolve to nothing.
-        assert_eq!(body.instruction_at_offset(2), None);
-        assert_eq!(body.instruction_at_offset(6), None);
+        assert_eq!(body.instruction_at_offset(2).unwrap(), None);
+        assert_eq!(body.instruction_at_offset(6).unwrap(), None);
+    }
+
+    #[test]
+    fn offsets_account_for_forms_widened_on_writing() {
+        // `br.s` over 200 one-byte instructions is written as a 5-byte `br`.
+        let mut instructions = vec![Instruction::branch(OpCode::Br_S, Label(201))];
+        instructions.extend((0..200).map(|_| Instruction::simple(OpCode::Nop)));
+        instructions.push(Instruction::ret());
+        let mut body = MethodBody {
+            instructions,
+            ..Default::default()
+        };
+        let offsets = body.il_offsets().unwrap();
+        assert_eq!(&offsets[..2], [0, 5]);
+        assert_eq!(offsets[201], 205);
+        assert_eq!(body.instruction_at_offset(5).unwrap(), Some(1));
+        assert_eq!(body.instruction_at_offset(2).unwrap(), None);
+
+        // A label past the end has no offset to encode.
+        body.instructions[0].operand = Operand::Target(Label(999));
+        assert!(body.il_offsets().is_err());
+        assert!(body.instruction_at_offset(0).is_err());
     }
 
     #[test]

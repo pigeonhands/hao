@@ -143,10 +143,14 @@ impl<'a> BodyEditor<'a> {
 
     /// Declares a new local of type `ty`, returning its index for
     /// `ldloc`/`stloc` in the inserted code.
+    ///
+    /// # Panics
+    ///
+    /// If the body already has 65534 locals, the most a body can declare.
     pub fn declare_local(&mut self, ty: TypeSig) -> u16 {
-        let index = self.body.locals.len() + self.new_locals.len();
+        let index = next_local_index(self.body.locals.len() + self.new_locals.len());
         self.new_locals.push(ty);
-        u16::try_from(index).expect("a method body has at most 65535 locals")
+        index
     }
 
     fn into_edits(self) -> BodyEdits {

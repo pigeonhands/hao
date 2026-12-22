@@ -95,10 +95,10 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
         };
 
         let code_start = self.position;
-        let code_end = code_start + code_size;
-        if code_end > self.data.len() {
-            return Err(self.error("code size is larger than the available data"));
-        }
+        let code_end = code_start
+            .checked_add(code_size)
+            .filter(|&end| end <= self.data.len())
+            .ok_or_else(|| self.error("code size is larger than the available data"))?;
 
         let estimated = estimated_instruction_count(code_size);
         let mut offsets = Vec::with_capacity(estimated);

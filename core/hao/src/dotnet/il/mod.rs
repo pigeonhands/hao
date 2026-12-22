@@ -55,6 +55,7 @@ mod writer;
 pub use crate::callchain;
 pub use crate::managed_body;
 pub use analysis::CallArg;
+use body::next_local_index;
 pub use body::{ExceptionHandler, HandlerKind, MethodBody};
 pub use body_editor::BodyEditor;
 pub use callchain::ChainImports;

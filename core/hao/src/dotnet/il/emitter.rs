@@ -575,10 +575,15 @@ impl Emitter {
     }
 
     /// Adds a local variable, returning its index.
+    ///
+    /// # Panics
+    ///
+    /// If the body already has 65534 locals, the most a body can declare.
     pub fn declare_local(&mut self, ty: TypeSig) -> u16 {
+        let index = next_local_index(self.body.locals.len());
         self.body.locals.push(ty);
         self.body.init_locals = true;
-        (self.body.locals.len() - 1) as u16
+        index
     }
 
     /// The type of a local declared with [`declare_local`](Self::declare_local).
@@ -744,6 +749,16 @@ mod tests {
             name: "Int32".into(),
             ..Default::default()
         }))
+    }
+
+    #[test]
+    #[should_panic(expected = "at most 65534 locals")]
+    fn declaring_too_many_locals_panics_instead_of_wrapping() {
+        let mut e = Emitter::new();
+        for index in 0..0xFFFE {
+            assert_eq!(e.declare_local(TypeSig::INT32), index);
+        }
+        e.declare_local(TypeSig::INT32);
     }
 
     #[test]
