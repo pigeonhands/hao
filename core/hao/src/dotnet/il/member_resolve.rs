@@ -115,6 +115,70 @@ fn resolve_field_ref(reference: &MemberRef, module: Option<&Module>) -> Option<E
         .cloned()
 }
 
+/// The type definition, in a loaded dependency, declaring the member a
+/// reference's parent names: the type a reference into another assembly
+/// resolves to, or the generic definition an instantiation of one names.
+fn external_owner_of(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
+    let reference = match parent {
+        MemberRefParent::TypeRef(reference) => reference.clone(),
+        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
+            TypeDefOrRef::TypeRef(reference) => reference.clone(),
+            TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeSpec(_) => return None,
+        },
+        // A member of the module's own type, a global member of another
+        // module, or a vararg call site: not a reference into a dependency.
+        MemberRefParent::TypeDef(_)
+        | MemberRefParent::ModuleRef(_)
+        | MemberRefParent::Method(_) => return None,
+    };
+    let resolved = reference.get().resolve();
+    resolved
+}
+
+/// Compares a reference's signature with a definition's in another assembly.
+/// The declaring type is already the one the reference resolved to, so the
+/// types in the signature compare by name alone: the reference may name a
+/// type through an assembly that only forwards it.
+const EXTERNAL_SIGNATURES: SigComparer = SigComparer {
+    ignore_assembly: true,
+    ignore_modifiers: false,
+    compare_vararg_arguments: false,
+};
+
+fn resolve_external_method_ref(reference: &MemberRef) -> Option<Entry<Method>> {
+    let MemberRefSig::Method(signature) = &reference.signature else {
+        return None;
+    };
+    let owner = external_owner_of(&reference.parent)?;
+    let owner = owner.get();
+    owner
+        .methods
+        .iter()
+        .find(|method| {
+            let method = method.get();
+            method.name == reference.name
+                && EXTERNAL_SIGNATURES.eq_method_sig(&method.signature, signature)
+        })
+        .cloned()
+}
+
+fn resolve_external_field_ref(reference: &MemberRef) -> Option<Entry<Field>> {
+    let MemberRefSig::Field(signature) = &reference.signature else {
+        return None;
+    };
+    let owner = external_owner_of(&reference.parent)?;
+    let owner = owner.get();
+    owner
+        .fields
+        .iter()
+        .find(|field| {
+            let field = field.get();
+            field.name == reference.name
+                && EXTERNAL_SIGNATURES.eq_field_sig(&field.signature, signature)
+        })
+        .cloned()
+}
+
 impl MemberRef {
     /// The method definition this reference names, when it can be found from
     /// the reference alone: a method of a type defined in the same module
@@ -180,6 +244,50 @@ impl MemberToken {
                 }
             },
             Self::TypeDef(_) | Self::TypeRef(_) | Self::TypeSpec(_) | Self::Field(_) => None,
+        }
+    }
+
+    /// The method definition this token names in another assembly, when that
+    /// assembly is loaded (see
+    /// [`Module::load_dependencies`](crate::Module::load_dependencies)): the
+    /// method of the referenced type with the reference's name and signature,
+    /// or the generic method a `MethodSpec` instantiates. Type forwarders are
+    /// followed. `None` for a member of the token's own module (see
+    /// [`resolve_method`](Self::resolve_method)) and when the assembly isn't
+    /// loaded.
+    ///
+    /// The dependency's method bodies are there only if it was loaded with
+    /// them (see
+    /// [`PathAssemblyResolver::load_options`](crate::dotnet::module::resolver::PathAssemblyResolver::load_options)).
+    pub fn resolve_external_method(&self) -> Option<Entry<Method>> {
+        match self {
+            Self::MemberRef(reference) => resolve_external_method_ref(&reference.get()),
+            Self::MethodSpec(spec) => match &spec.get().method {
+                MethodDefOrRef::MemberRef(reference) => {
+                    resolve_external_method_ref(&reference.get())
+                }
+                MethodDefOrRef::Method(_) => None,
+            },
+            Self::Method(_)
+            | Self::Field(_)
+            | Self::TypeDef(_)
+            | Self::TypeRef(_)
+            | Self::TypeSpec(_) => None,
+        }
+    }
+
+    /// The field definition this token names in another loaded assembly, as
+    /// [`resolve_external_method`](Self::resolve_external_method) finds a
+    /// method.
+    pub fn resolve_external_field(&self) -> Option<Entry<Field>> {
+        match self {
+            Self::MemberRef(reference) => resolve_external_field_ref(&reference.get()),
+            Self::Field(_)
+            | Self::Method(_)
+            | Self::MethodSpec(_)
+            | Self::TypeDef(_)
+            | Self::TypeRef(_)
+            | Self::TypeSpec(_) => None,
         }
     }
 

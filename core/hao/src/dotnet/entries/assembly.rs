@@ -117,6 +117,30 @@ impl AssemblyRef {
         "System.Runtime",
     ];
 
+    /// The public key tokens the .NET platform's own assemblies are signed
+    /// with, on .NET, .NET Framework and Mono.
+    const PLATFORM_PUBLIC_KEY_TOKENS: &'static [[u8; 8]] = &[
+        [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a],
+        [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89],
+        [0x7c, 0xec, 0x85, 0xd7, 0xbe, 0xa7, 0x79, 0x8e],
+        [0xcc, 0x7b, 0x13, 0xff, 0xcd, 0x2d, 0xdd, 0x51],
+        [0x31, 0xbf, 0x38, 0x56, 0xad, 0x36, 0x4e, 0x35],
+    ];
+
+    /// Whether this references an assembly of the base class library: the
+    /// core library (see [`is_corlib`](Self::is_corlib)), an assembly the
+    /// catalog knows ([`WellKnownModule`](super::WellKnownModule)), or any
+    /// other the reference names by one of the platform's public key tokens
+    /// (`System.Text.Json`, `System.Xml`, `WindowsBase`). A game's or a
+    /// library's own assemblies aren't.
+    pub fn is_base_class_library(&self) -> bool {
+        self.is_corlib()
+            || super::WellKnownModule::from_assembly_name(&self.name).is_some()
+            || Self::PLATFORM_PUBLIC_KEY_TOKENS
+                .iter()
+                .any(|token| self.public_key_or_token == token)
+    }
+
     /// The loaded assembly this references, while the module that loaded it
     /// (or anything else holding it) is alive.
     pub fn resolved_module(&self) -> Option<Shared<Module>> {

@@ -234,6 +234,22 @@ impl TypeRef {
         self.namespace.as_str() == &*namespace && self.name.as_str() == &*name
     }
 
+    /// The assembly this type is referenced from: the one its scope names,
+    /// or for a nested type its outermost enclosing type's. `None` for a
+    /// reference scoped to a module rather than an assembly.
+    pub fn assembly(&self) -> Option<Entry<AssemblyRef>> {
+        self.assembly_at_depth(0)
+    }
+
+    fn assembly_at_depth(&self, depth: usize) -> Option<Entry<AssemblyRef>> {
+        match &self.scope {
+            Some(ResolutionScope::AssemblyRef(assembly)) => Some(assembly.clone()),
+            Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => None,
+            Some(ResolutionScope::TypeRef(parent)) => parent.get().assembly_at_depth(depth + 1),
+            Some(ResolutionScope::Module(_) | ResolutionScope::ModuleRef(_)) | None => None,
+        }
+    }
+
     /// Whether the type comes from the core library (see [`AssemblyRef::is_corlib`]).
     pub fn is_corlib(&self) -> bool {
         matches!(&self.scope, Some(ResolutionScope::AssemblyRef(r)) if r.get().is_corlib())
