@@ -8,7 +8,7 @@ use hao::prelude::well_known::{
     DictionaryTMethod, EnumerableMethod, ListTMethod, SystemCollectionsGenericType,
 };
 use hao::prelude::*;
-use hao_vm::{run_method, Value};
+use hao_vm::{run_method, Impurity, ObjectState, Purity, Run, Value, Vm, VmError, VmOptions};
 
 fn module() -> Module {
     Module::new("Bases", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -135,4 +135,135 @@ fn a_list_subclass_is_enumerable_as_an_argument() {
         e.ldloc(n).call(sum).ret();
     });
     assert_eq!(run_method(&run, &[]), Some(Value::I32(7)));
+}
+
+/// `class Numbers : List<int>`, with its constructor and `List<int>.Add`.
+fn numbers(module: &mut Module) -> (Entry<TypeDef>, Entry<Method>, MemberToken) {
+    let args = [TypeSig::INT32];
+    let new = module
+        .import_well_known_method_generic(ListTMethod::New, &args, &[])
+        .unwrap();
+    let add = module
+        .import_well_known_method_generic(ListTMethod::Add, &args, &[])
+        .unwrap();
+    let (numbers, constructor) = derived(
+        module,
+        "Numbers",
+        SystemCollectionsGenericType::List_1,
+        &args,
+        new,
+    );
+    (numbers, constructor, add)
+}
+
+fn arguments_only() -> VmOptions<'static> {
+    VmOptions {
+        purity: Purity::ArgumentsOnly,
+        ..VmOptions::default()
+    }
+}
+
+#[test]
+fn an_arguments_only_run_builds_and_fills_its_own_instance() {
+    // var n = new Numbers(); n.Add(3); return Enumerable.Sum(n);
+    let mut module = module();
+    let (numbers, constructor, add) = numbers(&mut module);
+    let sum = module
+        .import_well_known_method(EnumerableMethod::SumInt32)
+        .unwrap();
+    let run = entry(&mut module, move |e| {
+        let n = e.declare_local(TypeSig::Class(TypeDefOrRef::TypeDef(numbers)));
+        e.newobj(constructor).stloc(n);
+        e.ldloc(n).ldc_i4(3).callvirt(add);
+        e.ldloc(n).call(sum).ret();
+    });
+    let outcome = Run::method(&run).options(arguments_only()).explained();
+    assert_eq!(outcome.ok(), Some(Value::I32(3)));
+}
+
+#[test]
+fn an_arguments_only_run_builds_no_base_for_an_instance_it_was_handed() {
+    // static int Init(Numbers n) { n..ctor(); return 1; }
+    let mut module = module();
+    let (numbers, constructor, _) = numbers(&mut module);
+    let holder = module.add_static_class("Bases", "Holder").unwrap();
+    let parameter = TypeSig::Class(TypeDefOrRef::TypeDef(numbers.clone()));
+    let init = holder.add_method(
+        Method::public_static(
+            "Init",
+            MethodSig::new_static(TypeSig::INT32, vec![parameter]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0).call(constructor).ldc_i4(1).ret();
+        })),
+    );
+    let handed = [ObjectState::new(numbers).into_object()];
+    let outcome = Run::method(&init)
+        .args(&handed)
+        .options(arguments_only())
+        .explained();
+    assert!(matches!(outcome, Err(VmError::Impure(Impurity::HeapWrite))));
+    // Any other run builds it.
+    assert_eq!(
+        Run::method(&init).args(&handed).value(),
+        Some(Value::I32(1))
+    );
+}
+
+#[test]
+fn an_arguments_only_run_adds_nothing_to_a_collection_it_was_handed() {
+    // static int Grow(Numbers n) { n.Add(3); return 1; }
+    let mut module = module();
+    let (numbers, constructor, add) = numbers(&mut module);
+    let holder = module.add_static_class("Bases", "Holder").unwrap();
+    let parameter = TypeSig::Class(TypeDefOrRef::TypeDef(numbers.clone()));
+    let int = |params| MethodSig::new_static(TypeSig::INT32, params);
+    let grow = holder.add_method(
+        Method::public_static("Grow", int(vec![parameter.clone()])).with_body(Emitter::build(
+            move |e| {
+                e.ldarg(0).ldc_i4(3).callvirt(add).ldc_i4(1).ret();
+            },
+        )),
+    );
+    // An earlier run builds the instance the arguments-only run is handed.
+    let handed = [ObjectState::new(numbers).into_object()];
+    let init = holder.add_method(
+        Method::public_static("Init", int(vec![parameter])).with_body(Emitter::build(move |e| {
+            e.ldarg(0).call(constructor).ldc_i4(1).ret();
+        })),
+    );
+    assert_eq!(
+        Run::method(&init).args(&handed).value(),
+        Some(Value::I32(1))
+    );
+
+    let outcome = Run::method(&grow)
+        .args(&handed)
+        .options(arguments_only())
+        .explained();
+    assert!(matches!(outcome, Err(VmError::Impure(Impurity::HeapWrite))));
+}
+
+#[test]
+fn a_sandbox_builds_no_modeled_base() {
+    // new Numbers() is a newobj, and its constructor a call.
+    let mut module = module();
+    let (numbers, constructor, _) = numbers(&mut module);
+    let built = constructor.clone();
+    let run = entry(&mut module, move |e| {
+        let n = e.declare_local(TypeSig::Class(TypeDefOrRef::TypeDef(numbers)));
+        e.newobj(built).stloc(n);
+        e.ldc_i4(1).ret();
+    });
+    let sandbox = Vm::sandbox();
+    let options = VmOptions {
+        vm: Some(&sandbox),
+        ..VmOptions::default()
+    };
+    assert!(matches!(
+        Run::method(&run).options(options).explained(),
+        Err(VmError::MissingCapability(OpCode::Newobj))
+    ));
+    let body = constructor.get().body.clone().unwrap();
+    assert_eq!(sandbox.can_run(&body), Err(OpCode::Call));
 }

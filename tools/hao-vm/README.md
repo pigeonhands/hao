@@ -533,6 +533,13 @@ let options = VmOptions {
 Implement `ExternalModules` yourself to choose which assemblies run, or to answer from modules
 loaded some other way.
 
+Code found this way runs under the run's rules, as the module's own does: its steps, calls and
+allocations count against the same `VmLimits`, a `Purity::ArgumentsOnly` run stops when it
+writes a static or storage the run was handed, or reads a static that can change, and under a
+`Vm` that disables `call` and `newobj` (`Vm::sandbox()`) there is no way into it. A `RunCache`
+shared between runs keeps what the hook found; a run under a different hook looks members up
+again, and `RunCache::clear` is for a hook whose answers changed.
+
 ## Objects
 
 The interpreter models in-module reference types: `newobj` allocates an instance and runs

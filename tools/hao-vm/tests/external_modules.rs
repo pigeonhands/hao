@@ -8,7 +8,10 @@ use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver};
 use hao::prelude::well_known::ObjectMethod;
 use hao::prelude::*;
 use hao::sync::Shared;
-use hao_vm::{Host, LoadedDependencies, Run, StaticStore, Value, VmOptions};
+use hao_vm::{
+    Host, Impurity, LoadedDependencies, Purity, Run, RunCache, StaticStore, Value, Vm, VmError,
+    VmOptions,
+};
 
 /// Hands out in-memory modules by assembly name.
 #[derive(Debug)]
@@ -39,6 +42,7 @@ fn Engine(engine: Shared<Module>) -> InMemory {
 ///     public virtual int Scale(int x) => x * Id;
 ///     public static int Twice(int x) => x + x;
 ///     public static extern int Native(int x);   // an internal call: no IL
+///     public static void Fill(int[] cells) { cells[0] = 7; }
 /// }
 /// ```
 fn engine() -> Module {
@@ -84,7 +88,19 @@ fn engine() -> Module {
         })),
     );
     node.add_method(Method::public_static("Native", int_to_int()));
+    node.add_method(
+        Method::public_static("Fill", fill_signature()).with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(0).ldc_i4(7).op(OpCode::Stelem_I4).ret();
+        })),
+    );
     engine
+}
+
+fn fill_signature() -> MethodSig {
+    MethodSig::new_static(
+        TypeSig::VOID,
+        vec![TypeSig::SzArray(Box::new(TypeSig::INT32))],
+    )
 }
 
 /// The references Game.dll makes into Engine.dll.
@@ -94,6 +110,7 @@ struct EngineRefs {
     scale: MemberToken,
     twice: MemberToken,
     native: MemberToken,
+    fill: MemberToken,
     id: MemberToken,
     count: MemberToken,
 }
@@ -115,6 +132,7 @@ fn game() -> (Module, EngineRefs) {
     );
     let twice = method("Twice", int_to_int());
     let native = method("Native", int_to_int());
+    let fill = method("Fill", fill_signature());
     let id = game
         .import_field_on(&node, "Id", FieldSig::new(TypeSig::INT32))
         .unwrap();
@@ -127,6 +145,7 @@ fn game() -> (Module, EngineRefs) {
         scale,
         twice,
         native,
+        fill,
         id,
         count,
     };
@@ -287,4 +306,199 @@ fn the_base_class_librarys_own_code_runs_only_when_asked() {
         ..Host::default()
     };
     assert_eq!(run(&method, all), Some(Value::I32(5)));
+}
+
+/// Runs `method` on `args` as a run whose value may depend on nothing but
+/// them, with the engine's code available.
+fn run_arguments_only(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
+    let options = VmOptions {
+        host: with_dependencies(),
+        init_types: true,
+        purity: Purity::ArgumentsOnly,
+        ..VmOptions::default()
+    };
+    Run::method(method)
+        .args(args)
+        .statics(&mut StaticStore::new())
+        .options(options)
+        .explained()
+}
+
+fn impurity(outcome: Result<Value, VmError>) -> Impurity {
+    match outcome {
+        Err(VmError::Impure(impurity)) => impurity,
+        other => panic!("expected an impure run, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_arguments_only_run_runs_another_assemblys_pure_code() {
+    // return Node.Twice(4);
+    let (mut game, engine_refs) = game();
+    let twice = engine_refs.twice;
+    let method = entry(&mut game, move |e| {
+        e.ldc_i4(4).call(twice).ret();
+    });
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+    assert_eq!(run_arguments_only(&method, &[]).ok(), Some(Value::I32(8)));
+}
+
+#[test]
+fn an_arguments_only_run_refuses_another_assemblys_mutable_static() {
+    // return Node.Count;
+    let (mut game, engine_refs) = game();
+    let count = engine_refs.count;
+    let method = entry(&mut game, move |e| {
+        e.ldsfld(count).ret();
+    });
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+    assert_eq!(
+        impurity(run_arguments_only(&method, &[])),
+        Impurity::StaticRead("Engine.Node::Count".into())
+    );
+}
+
+#[test]
+fn an_arguments_only_run_refuses_a_write_to_another_assemblys_static() {
+    // Node.Count = 5; return 1;
+    let (mut game, engine_refs) = game();
+    let count = engine_refs.count;
+    let method = entry(&mut game, move |e| {
+        e.ldc_i4(5).stsfld(count).ldc_i4(1).ret();
+    });
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+    assert_eq!(
+        impurity(run_arguments_only(&method, &[])),
+        Impurity::StaticWrite("Engine.Node::Count".into())
+    );
+}
+
+#[test]
+fn an_arguments_only_run_refuses_a_static_touched_by_another_assemblys_code() {
+    // return new Node(5).Id;   // the constructor counts instances in a static
+    let (mut game, engine_refs) = game();
+    let EngineRefs {
+        constructor, id, ..
+    } = engine_refs;
+    let method = entry(&mut game, move |e| {
+        e.ldc_i4(5).newobj(constructor).ldfld(id).ret();
+    });
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+    assert_eq!(
+        impurity(run_arguments_only(&method, &[])),
+        Impurity::StaticRead("Engine.Node::Count".into())
+    );
+}
+
+#[test]
+fn an_arguments_only_run_refuses_another_assemblys_write_to_an_argument() {
+    // static int First(int[] cells) { Node.Fill(cells); return cells[0]; }
+    let (mut game, engine_refs) = game();
+    let fill = engine_refs.fill;
+    let holder = game.add_static_class("Game", "Holder").unwrap();
+    let method = holder.add_method(
+        Method::public_static(
+            "First",
+            MethodSig::new_static(
+                TypeSig::INT32,
+                vec![TypeSig::SzArray(Box::new(TypeSig::INT32))],
+            ),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0).call(fill);
+            e.ldarg(0).ldc_i4(0).op(OpCode::Ldelem_I4).ret();
+        })),
+    );
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+
+    let cells = [Value::array(None, vec![Value::I32(1)])];
+    assert_eq!(
+        impurity(run_arguments_only(&method, &cells)),
+        Impurity::HeapWrite
+    );
+    // The caller's array is as it was.
+    let options = VmOptions {
+        host: with_dependencies(),
+        ..VmOptions::default()
+    };
+    let permissive = Run::method(&method).args(&cells).options(options).value();
+    assert_eq!(permissive, Some(Value::I32(7)));
+}
+
+#[test]
+fn a_sandbox_has_no_way_into_another_assemblys_code() {
+    // return Node.Twice(4);   and   return new Node(5).Id;
+    let (mut game, engine_refs) = game();
+    let EngineRefs {
+        constructor,
+        twice,
+        id,
+        ..
+    } = engine_refs;
+    let holder = game.add_static_class("Game", "Holder").unwrap();
+    let int = || MethodSig::new_static(TypeSig::INT32, vec![]);
+    let calls = holder.add_method(
+        Method::public_static("Calls", int()).with_body(Emitter::build(move |e| {
+            e.ldc_i4(4).call(twice).ret();
+        })),
+    );
+    let builds = holder.add_method(Method::public_static("Builds", int()).with_body(
+        Emitter::build(move |e| {
+            e.ldc_i4(5).newobj(constructor).ldfld(id).ret();
+        }),
+    ));
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+
+    let sandbox = Vm::sandbox();
+    let run = |method: &Entry<Method>| {
+        let options = VmOptions {
+            host: with_dependencies(),
+            vm: Some(&sandbox),
+            ..VmOptions::default()
+        };
+        Run::method(method).options(options).explained()
+    };
+    assert!(matches!(
+        run(&calls),
+        Err(VmError::MissingCapability(OpCode::Call))
+    ));
+    assert!(matches!(
+        run(&builds),
+        Err(VmError::MissingCapability(OpCode::Newobj))
+    ));
+    let body = calls.get().body.clone().unwrap();
+    assert_eq!(sandbox.can_run(&body), Err(OpCode::Call));
+}
+
+#[test]
+fn a_shared_cache_looks_members_up_again_under_another_hook() {
+    // return Node.Twice(4);
+    let (mut game, engine_refs) = game();
+    let twice = engine_refs.twice;
+    let method = entry(&mut game, move |e| {
+        e.ldc_i4(4).call(twice).ret();
+    });
+    game.load_dependencies(&mut Engine(Shared::new(engine())))
+        .unwrap();
+
+    let mut cache = RunCache::new();
+    let mut run = |host: Host<'_>| {
+        let options = VmOptions {
+            host,
+            ..VmOptions::default()
+        };
+        Run::method(&method)
+            .options(options)
+            .caches(&mut cache)
+            .value()
+    };
+    assert_eq!(run(Host::default()), None);
+    assert_eq!(run(with_dependencies()), Some(Value::I32(8)));
+    assert_eq!(run(Host::default()), None);
 }

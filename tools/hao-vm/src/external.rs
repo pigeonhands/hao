@@ -7,6 +7,13 @@
 //! its model, and the hook is asked only about members that would otherwise be
 //! unmodeled calls. A method with no IL (an internal call, a P/Invoke) is
 //! handled as one in the module is.
+//!
+//! Code found this way runs under the run's rules: the same
+//! [`VmLimits`](crate::VmLimits), the same [`Purity`](crate::Purity) (an
+//! arguments-only run stops on its static writes, its writes to storage the
+//! run was handed and its reads of statics that can change), and the same
+//! [`Vm`](crate::Vm), so one that disables `call` and `newobj` has no way
+//! into it.
 
 use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
 use hao::dotnet::il::MemberToken;
@@ -82,7 +89,7 @@ impl LoadedDependencies {
 fn names_base_class_library(reference: &MemberToken) -> bool {
     let declaring = match reference.declaring_type() {
         Some(TypeDefOrRef::TypeSpec(spec)) => spec.get().signature.type_def_or_ref().cloned(),
-        declaring => declaring,
+        declaring @ (Some(TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_)) | None) => declaring,
     };
     let Some(TypeDefOrRef::TypeRef(declaring)) = declaring else {
         return false;
