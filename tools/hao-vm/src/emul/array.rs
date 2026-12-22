@@ -96,7 +96,9 @@ impl Emulator {
             return;
         };
         let token_type = operand_type_sig(insn).filter(|_| insn.opcode == O::Stelem);
-        let mut data = a.borrow_mut();
+        let Some(mut data) = crate::provenance::write(&a) else {
+            return;
+        };
         let location = token_type.as_ref().or(data.elem.as_ref()).cloned();
         if let Some(slot) = usize::try_from(i).ok().and_then(|i| data.get_mut(i)) {
             *slot = storage::store_to(insn.opcode, location.as_ref(), value);

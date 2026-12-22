@@ -80,11 +80,11 @@ pub(super) fn field_receiver(
     match receiver {
         Value::Object(o) => Some(o),
         Value::ElemRef(arr, idx) => {
-            let mut elems = arr.borrow_mut();
-            let slot = elems.get_mut(idx)?;
-            if let Value::Object(o) = slot {
+            if let Some(Value::Object(o)) = arr.borrow().get(idx) {
                 return Some(o.clone());
             }
+            let mut elems = crate::provenance::write(&arr)?;
+            let slot = elems.get_mut(idx)?;
             let ty = field.get().declaring_type.upgrade()?;
             let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
             *slot = Value::Object(obj.clone());
@@ -92,7 +92,18 @@ pub(super) fn field_receiver(
         }
         Value::FieldRef(obj, slot_field) => {
             let ty = field.get().declaring_type.upgrade()?;
-            Some(obj.borrow_mut().field_object(&slot_field, ty))
+            let held = obj
+                .borrow()
+                .fields
+                .iter()
+                .find_map(|(f, value)| match value {
+                    Value::Object(held) if f.ptr_eq(&slot_field) => Some(held.clone()),
+                    _ => None,
+                });
+            if held.is_some() {
+                return held;
+            }
+            Some(crate::provenance::write(&obj)?.field_object(&slot_field, ty))
         }
         // The struct inside a box, through `unbox`.
         Value::BoxRef(b) => match &b.value {

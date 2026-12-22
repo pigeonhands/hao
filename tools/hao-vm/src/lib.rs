@@ -124,7 +124,9 @@
 //! - [`external`] — the [`ExternalModules`] hook that finds members of other
 //!   assemblies, so a call into a loaded dependency runs that method's IL.
 //! - [`purity`] — [`Purity::Strict`] runs, which stop on unmodeled calls,
-//!   effects and environment reads, so their result can replace the call.
+//!   effects and environment reads, so their result can replace the call,
+//!   and [`Purity::ArgumentsOnly`] runs, which also stop on static writes,
+//!   writes to storage they were handed and reads of mutable statics.
 //! - `pinvoke_native` — marshals an `ExternCall` into the `native` crate so a
 //!   handler can call the real library (the `native` feature).
 //! - `intrinsics` — the BCL methods the interpreter models directly, one
@@ -148,6 +150,7 @@ mod bcl_value;
 mod enums;
 mod intrinsics;
 mod opcodes;
+mod provenance;
 mod raw;
 mod runtime_type;
 mod statics;

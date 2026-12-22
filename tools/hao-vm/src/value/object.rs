@@ -12,7 +12,7 @@ pub type Object = std::rc::Rc<std::cell::RefCell<ObjectState>>;
 
 /// The state of a modeled [`Object`](Value::Object): the concrete type it was
 /// constructed as, and its instance fields (those written so far).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct ObjectState {
     /// The instance's concrete type — drives field identity and virtual dispatch.
     pub ty: Entry<TypeDef>,
@@ -26,6 +26,35 @@ pub struct ObjectState {
     /// The type arguments of a generic type's instance (`int` of a
     /// `Box<int>`), which its methods run under; empty otherwise.
     pub type_args: Vec<TypeSig>,
+    born: u64,
+}
+
+impl Clone for ObjectState {
+    /// A new instance holding the same fields.
+    fn clone(&self) -> Self {
+        Self {
+            ty: self.ty.clone(),
+            fields: self.fields.clone(),
+            native_base: self.native_base.clone(),
+            type_args: self.type_args.clone(),
+            born: crate::provenance::now(),
+        }
+    }
+}
+
+impl PartialEq for ObjectState {
+    fn eq(&self, other: &Self) -> bool {
+        self.ty == other.ty
+            && self.fields == other.fields
+            && self.native_base == other.native_base
+            && self.type_args == other.type_args
+    }
+}
+
+impl crate::provenance::Stamped for ObjectState {
+    fn born(&self) -> u64 {
+        self.born
+    }
 }
 
 impl ObjectState {
@@ -36,6 +65,7 @@ impl ObjectState {
             fields: Vec::new(),
             native_base: None,
             type_args: Vec::new(),
+            born: crate::provenance::now(),
         }
     }
 
@@ -98,6 +128,7 @@ impl ObjectState {
                 .collect(),
             native_base: self.native_base.clone(),
             type_args: self.type_args.clone(),
+            born: crate::provenance::now(),
         }
     }
 

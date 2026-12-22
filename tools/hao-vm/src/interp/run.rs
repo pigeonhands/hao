@@ -63,8 +63,10 @@ impl<'a> Run<'a> {
     }
 
     /// A run of a body on its own. Without a [store](Self::statics) it may
-    /// not touch static fields (see [`is_interpretable`]): the value it
-    /// computes then replaces a call without dropping a write.
+    /// not touch static fields (see [`is_interpretable`]), and gives no value
+    /// when a method it calls writes one
+    /// ([`Impurity::StaticWrite`](crate::Impurity::StaticWrite)): the value
+    /// it computes then replaces a call without dropping a write.
     pub fn body(body: &'a MethodBody) -> Self {
         Self::of(Target::Body(body))
     }
@@ -147,11 +149,29 @@ impl<'a> Run<'a> {
         if !runnable {
             return Err(VmError::NotInterpretable);
         }
+        // A bare body with no store has nowhere to keep a static write, so
+        // one made anywhere in the run costs it its value.
+        let keeps_statics = method.is_some() || statics.is_some();
+        let guard = match options.purity {
+            Purity::ArgumentsOnly => Some(crate::provenance::guard_run(true)),
+            Purity::Permissive | Purity::Strict => {
+                (!keeps_statics).then(|| crate::provenance::guard_run(false))
+            }
+        };
         let mut fresh = StaticStore::new();
         let statics = statics.unwrap_or(&mut fresh);
         let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
         let run = &mut RunCtx::new(options, statics, &mut report, &mut caches);
-        let value = run_top(method, body, args, instantiation, run).filter(Value::is_known);
+        let mut value = run_top(method, body, args, instantiation, run).filter(Value::is_known);
+        if guard.is_some() {
+            if let Some(refused) = crate::provenance::refused() {
+                report.impurity.get_or_insert_with(|| Box::new(refused));
+            }
+            if report.impurity.is_some() {
+                value = None;
+            }
+        }
+        drop(guard);
         Ok((value, report))
     }
 }

@@ -27,8 +27,8 @@ impl Emulator {
     /// stop rather than drop the write; a box's value can't be replaced.
     pub fn store_through(&mut self, pointer: &Value, value: Value) -> Option<()> {
         match pointer {
-            Value::ElemRef(a, i) => *a.borrow_mut().get_mut(*i)? = value,
-            Value::FieldRef(o, f) => o.borrow_mut().store(f, value),
+            Value::ElemRef(a, i) => *crate::provenance::write(a)?.get_mut(*i)? = value,
+            Value::FieldRef(o, f) => crate::provenance::write(o)?.store(f, value),
             Value::LocalRef(n) => self.set_local(*n, value),
             Value::ArgRef(n) => self.set_arg(*n, value),
             _ => return None,

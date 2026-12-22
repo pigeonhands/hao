@@ -11,6 +11,11 @@
 //! environment into the output. Under [`Purity::Strict`] the run stops on
 //! the first such call instead, and says which (see [`Impurity`]).
 //!
+//! A strict run can still write a static field or an array it was handed,
+//! and read a static another method changes. [`Purity::ArgumentsOnly`] stops
+//! on those as well: its value is a function of the arguments alone, and the
+//! run leaves nothing behind.
+//!
 //! ```
 //! use hao::dotnet::il::{Emitter, Instruction};
 //! use hao::prelude::well_known::{EnvironmentMethod, WellKnownMethod};
@@ -54,10 +59,53 @@ pub enum Purity {
     /// [`has_effect_or_reads_environment`]), and a P/Invoke call: a value it
     /// computes depends only on its arguments and the module.
     Strict,
+    /// What [`Strict`](Purity::Strict) refuses, and the state a run could
+    /// change or depend on: the value is a function of the arguments alone,
+    /// and the run leaves nothing behind. It gives no value (and says why in
+    /// [`VmReport::impurity`](crate::VmReport::impurity)) once the entry
+    /// method or anything it reaches:
+    ///
+    /// - writes a static field ([`Impurity::StaticWrite`]);
+    /// - writes an array, object or modeled BCL object that the run didn't
+    ///   allocate, whether it came in as an argument or through a static
+    ///   ([`Impurity::HeapWrite`]);
+    /// - reads a static field that isn't `initonly` or `const` and that
+    ///   [`VmOptions::invariant_statics`](crate::VmOptions::invariant_statics)
+    ///   doesn't vouch for ([`Impurity::StaticRead`]).
+    ///
+    /// A type initializer the run triggers
+    /// ([`VmOptions::init_types`](crate::VmOptions::init_types)) sets up its
+    /// own type: it may read and write the statics of the types being
+    /// initialized and whatever it allocates. Once it has finished, what it
+    /// allocated belongs to those statics and is no longer the run's to
+    /// write.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, OpCode};
+    /// use hao_vm::{Impurity, Purity, Run, Value, VmError, VmOptions};
+    ///
+    /// // static int First(int[] a) { a[0] = a[0] + 1; return a[0]; }
+    /// let body = Emitter::build(|e| {
+    ///     e.ldarg(0).ldc_i4(0);
+    ///     e.ldarg(0).ldc_i4(0).op(OpCode::Ldelem_I4);
+    ///     e.ldc_i4(1).op(OpCode::Add).op(OpCode::Stelem_I4);
+    ///     e.ldarg(0).ldc_i4(0).op(OpCode::Ldelem_I4).ret();
+    /// });
+    /// let args = [Value::array(None, vec![Value::I32(1)])];
+    /// let options = VmOptions { purity: Purity::ArgumentsOnly, ..VmOptions::default() };
+    /// let run = Run::body(&body).args(&args).options(options);
+    /// assert!(matches!(run.explained(), Err(VmError::Impure(Impurity::HeapWrite))));
+    /// // Any other run changes the caller's array.
+    /// assert_eq!(Run::body(&body).args(&args).value(), Some(Value::I32(2)));
+    /// ```
+    ArgumentsOnly,
 }
 
-/// The call a [`Purity::Strict`] run stopped on (see
-/// [`VmReport::impurity`](crate::VmReport::impurity)).
+/// What a run was refused (see
+/// [`VmReport::impurity`](crate::VmReport::impurity)): the call a
+/// [`Purity::Strict`] run stopped on, the write or read a
+/// [`Purity::ArgumentsOnly`] run stopped on, or the static write of a run
+/// with no [static store](crate::Run::statics) to keep it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum Impurity {
@@ -70,6 +118,15 @@ pub enum Impurity {
     EffectOrEnvironment(WellKnownMethod),
     /// A P/Invoke (`extern`) method, as `Namespace.Type::Name`.
     Extern(String),
+    /// A write to a static field, as `Namespace.Type::Name`, outside the
+    /// initializer of the type that declares it.
+    StaticWrite(String),
+    /// A read of a static field, as `Namespace.Type::Name`, that other code
+    /// may write.
+    StaticRead(String),
+    /// A write to an array, object or modeled BCL object the run didn't
+    /// allocate.
+    HeapWrite,
 }
 
 impl std::fmt::Display for Impurity {
@@ -82,13 +139,17 @@ impl std::fmt::Display for Impurity {
                 UnmodeledCall::WellKnown(*method)
             ),
             Impurity::Extern(name) => write!(f, "P/Invoke call to {name}"),
+            Impurity::StaticWrite(field) => write!(f, "write to static field {field}"),
+            Impurity::StaticRead(field) => write!(f, "read of mutable static field {field}"),
+            Impurity::HeapWrite => f.write_str("write to storage the run did not allocate"),
         }
     }
 }
 
 /// Whether a catalog method has an effect outside the run, or a result that
 /// depends on the machine or the moment rather than on its arguments: the
-/// calls a [`Purity::Strict`] run refuses even though they are modeled.
+/// calls a [`Purity::Strict`] or [`Purity::ArgumentsOnly`] run refuses even
+/// though they are modeled.
 ///
 /// Console and file IO, the environment, the debugger, the garbage
 /// collector, unmanaged memory, the platform, the current app domain,

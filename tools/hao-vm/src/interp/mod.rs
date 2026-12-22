@@ -103,8 +103,8 @@ pub struct VmReport {
     /// Where the run stopped: the first instruction that couldn't be
     /// interpreted, in the innermost frame (its callers stop because it did).
     pub stop: Option<Box<StopSite>>,
-    /// Set when a [`Purity::Strict`] run stopped on a
-    /// call whose result or effect isn't the run's own.
+    /// Set when the run was refused something its [`Purity`] rules out, or
+    /// wrote a static with no [static store](Run::statics) to keep it.
     pub impurity: Option<Box<Impurity>>,
 }
 
@@ -263,8 +263,8 @@ pub enum VmError {
     /// The method threw an exception it doesn't catch, described as
     /// `System.FormatException: bad input`.
     Threw(String),
-    /// A [`Purity::Strict`] run reached a call whose
-    /// result or effect isn't the run's own (see [`VmReport::impurity`]).
+    /// The run was refused something its [`Purity`] rules out, or wrote a
+    /// static with no store to keep it (see [`VmReport::impurity`]).
     Impure(Impurity),
 }
 
@@ -724,15 +724,16 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
     Exit::Bail
 }
 
-/// Under [`Purity::Strict`], records that the run reached `impurity` and
-/// returns `true`: the caller stops the run. Permissive runs go on.
+/// Unless the run is [`Purity::Permissive`], records that it reached
+/// `impurity` and returns `true`: the caller stops the run.
 pub(crate) fn refuse_impure(
     opts: VmOptions<'_>,
     report: &mut VmReport,
     impurity: impl FnOnce() -> Impurity,
 ) -> bool {
-    if opts.purity != Purity::Strict {
-        return false;
+    match opts.purity {
+        Purity::Permissive => return false,
+        Purity::Strict | Purity::ArgumentsOnly => {}
     }
     report.impurity.get_or_insert_with(|| Box::new(impurity()));
     true
@@ -762,6 +763,10 @@ pub(crate) fn unmodeled_callee_of(
 pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
     report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
     report.heap_bytes += std::mem::take(&mut emu.heap_spent);
+    if let Some(refused) = crate::provenance::refused() {
+        report.impurity.get_or_insert_with(|| Box::new(refused));
+        return Step::Bail;
+    }
     if std::mem::take(&mut emu.heap_exhausted) {
         report.limit_hit = Some(Limit::HeapBytes);
         return Step::Bail;

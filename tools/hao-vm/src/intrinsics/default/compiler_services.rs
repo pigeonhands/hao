@@ -62,7 +62,9 @@ fn field_rva_before(code: &[Instruction], pc: usize) -> Option<Vec<u8>> {
 /// Fills `array` with `bytes`, unpacking little-endian per the element width
 /// implied by `bytes.len() / array.len()` (1/2/4 → i32, 8 → i64).
 fn fill_array(array: &Array, bytes: &[u8]) {
-    let mut a = array.borrow_mut();
+    let Some(mut a) = crate::provenance::write(array) else {
+        return;
+    };
     if a.is_empty() {
         return;
     }

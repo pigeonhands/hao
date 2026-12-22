@@ -176,7 +176,7 @@ pub(crate) fn write(pointer: &Value, width: Width, value: &Value) -> Option<()> 
         _ => return None,
     };
     let size = width.size();
-    let mut items = array.borrow_mut();
+    let mut items = crate::provenance::write(&array)?;
     let slots = items.get_mut(at..at.checked_add(size)?)?;
     for (slot, byte) in slots.iter_mut().zip(raw.to_le_bytes()) {
         *slot = Value::I32(byte as i32);
@@ -190,7 +190,7 @@ pub(crate) fn copy(destination: &Value, source: &Value, len: usize) -> Option<()
     let (from, at) = byte_pointer(source)?;
     let block: Vec<Value> = from.borrow().get(at..at.checked_add(len)?)?.to_vec();
     let (to, at) = byte_pointer(destination)?;
-    let mut items = to.borrow_mut();
+    let mut items = crate::provenance::write(&to)?;
     items
         .get_mut(at..at.checked_add(len)?)?
         .clone_from_slice(&block);
@@ -200,7 +200,7 @@ pub(crate) fn copy(destination: &Value, source: &Value, len: usize) -> Option<()
 /// `initblk`: sets `len` bytes at `destination` to `byte`.
 pub(crate) fn fill(destination: &Value, byte: u8, len: usize) -> Option<()> {
     let (to, at) = byte_pointer(destination)?;
-    let mut items = to.borrow_mut();
+    let mut items = crate::provenance::write(&to)?;
     for slot in items.get_mut(at..at.checked_add(len)?)? {
         *slot = Value::I32(byte as i32);
     }

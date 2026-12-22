@@ -234,10 +234,17 @@ pub struct VmOptions<'a> {
     /// and a static no one wrote reads as `Unknown`.
     pub init_types: bool,
     /// Whether the run may skip unmodeled calls, accept effects and read the
-    /// environment ([`Purity::Permissive`], the default), or stops on them
+    /// environment ([`Purity::Permissive`], the default), stops on them
     /// ([`Purity::Strict`]) so the value it computes depends only on its
-    /// arguments and the module. See [`purity`](crate::purity).
+    /// arguments and the module, or also on any use of state that outlives
+    /// it ([`Purity::ArgumentsOnly`]). See [`purity`](crate::purity).
     pub purity: Purity,
+    /// The static fields a [`Purity::ArgumentsOnly`] run may read besides
+    /// the `initonly` and `const` ones: those the function answers `true`
+    /// for, because the caller knows nothing writes them once their type is
+    /// initialized. `None` (the default) vouches for no field. Other runs
+    /// read every static.
+    pub invariant_statics: Option<&'a dyn Fn(&StaticField) -> bool>,
 }
 
 impl std::fmt::Debug for VmOptions<'_> {
@@ -249,6 +256,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("on_missing", &self.on_missing)
             .field("init_types", &self.init_types)
             .field("purity", &self.purity)
+            .field("invariant_statics", &self.invariant_statics.is_some())
             .finish()
     }
 }

@@ -60,7 +60,9 @@ fn sort_array(method: ArrayMethod, call: &mut IntrinsicCall<'_>) -> Result<Intri
             }
         }
     }
-    array.borrow_mut().items = items;
+    crate::provenance::write(&array)
+        .ok_or(Stop::Unevaluable)?
+        .items = items;
     Ok(Intrinsic::Applied)
 }
 

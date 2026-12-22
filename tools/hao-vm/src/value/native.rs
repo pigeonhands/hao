@@ -68,12 +68,21 @@ pub enum ObjectVirtual {
 /// how the CLR compares reference types — two separately-built objects are never
 /// equal even with identical contents.
 #[derive(Clone)]
-pub struct Native(std::rc::Rc<std::cell::RefCell<dyn NativeObject>>);
+pub struct Native(std::rc::Rc<NativeCell<dyn NativeObject>>);
+
+/// A native object's state, and when it was allocated.
+struct NativeCell<T: ?Sized> {
+    born: u64,
+    state: std::cell::RefCell<T>,
+}
 
 impl Native {
     /// Wraps `value` as a shared native handle.
     pub fn new<T: NativeObject>(value: T) -> Self {
-        Native(std::rc::Rc::new(std::cell::RefCell::new(value)))
+        Native(std::rc::Rc::new(NativeCell {
+            born: crate::provenance::now(),
+            state: std::cell::RefCell::new(value),
+        }))
     }
 
     /// Whether both handles are the same object.
@@ -84,15 +93,20 @@ impl Native {
     /// Runs `f` with a shared reference to the state as `T`, or returns `None`
     /// if this handle holds some other native type.
     pub fn with<T: NativeObject, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
-        let borrow = self.0.borrow();
+        let borrow = self.0.state.borrow();
         let any: &dyn std::any::Any = &*borrow;
         any.downcast_ref::<T>().map(f)
     }
 
     /// Runs `f` with a mutable reference to the state as `T`, or returns `None`
-    /// if this handle holds some other native type.
+    /// if this handle holds some other native type. Also `None`, without
+    /// running `f`, inside a [`Purity::ArgumentsOnly`](crate::Purity::ArgumentsOnly)
+    /// run for an object that run didn't create.
     pub fn with_mut<T: NativeObject, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let mut borrow = self.0.borrow_mut();
+        if !crate::provenance::may_write_heap(self.0.born) {
+            return None;
+        }
+        let mut borrow = self.0.state.borrow_mut();
         let any: &mut dyn std::any::Any = &mut *borrow;
         any.downcast_mut::<T>().map(f)
     }
@@ -100,14 +114,14 @@ impl Native {
     /// Dispatches a `System.Object` virtual `method` to the held object's
     /// override, or `None` if it models none.
     pub fn object_virtual(&self, method: ObjectVirtual, args: &[Value]) -> Option<Value> {
-        let borrow = self.0.borrow();
+        let borrow = self.0.state.borrow();
         borrow.as_object_virtual()?.dispatch(method, args)
     }
 
     /// Runs `f` over the held object viewed as a [`Collection`], or returns
     /// `None` if it isn't one.
     pub fn collection<R>(&self, f: impl FnOnce(&dyn Collection) -> R) -> Option<R> {
-        let borrow = self.0.borrow();
+        let borrow = self.0.state.borrow();
         borrow.as_collection().map(f)
     }
 }
@@ -120,7 +134,7 @@ impl PartialEq for Native {
 
 impl std::fmt::Debug for Native {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Native({})", self.0.borrow().type_name())
+        write!(f, "Native({})", self.0.state.borrow().type_name())
     }
 }
 
@@ -176,7 +190,7 @@ impl ByteStream {
         if !self.writable {
             return None;
         }
-        let mut buf = self.buf.borrow_mut();
+        let mut buf = crate::provenance::write(&self.buf)?;
         match self.pos.cmp(&buf.len()) {
             std::cmp::Ordering::Less => buf[self.pos] = Value::I32(byte as i32),
             std::cmp::Ordering::Equal => buf.push(Value::I32(byte as i32)),

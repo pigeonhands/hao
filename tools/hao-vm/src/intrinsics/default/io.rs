@@ -86,7 +86,10 @@ pub(super) fn call(
                     if byte < 0 {
                         break; // end of stream
                     }
-                    match dst.borrow_mut().get_mut(offset + k) {
+                    let Some(mut dst) = crate::provenance::write(&dst) else {
+                        break;
+                    };
+                    match dst.get_mut(offset + k) {
                         Some(slot) => *slot = Value::I32(byte),
                         None => break, // past the destination buffer
                     }

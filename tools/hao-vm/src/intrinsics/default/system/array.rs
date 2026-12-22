@@ -52,7 +52,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
                 .iter()
                 .map(|item| item.clone().value_copy())
                 .collect();
-            dst.borrow_mut()
+            crate::provenance::write(&dst)?
                 .get_mut(dst_at..dst_at.checked_add(length)?)?
                 .clone_from_slice(&slice);
         }
@@ -64,7 +64,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             let at = index(emu.pop())?;
             let a = array(emu.pop())?;
             emu.charge_elements(length);
-            let mut a = a.borrow_mut();
+            let mut a = crate::provenance::write(&a)?;
             let zero = a.elem.clone();
             for slot in a.get_mut(at..at.checked_add(length)?)? {
                 *slot = zero.as_ref().map_or(Value::Unknown, zero_default);
@@ -79,7 +79,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             };
             let a = array(emu.pop())?;
             emu.charge_elements(a.borrow().len());
-            let mut a = a.borrow_mut();
+            let mut a = crate::provenance::write(&a)?;
             let (at, length) = range.unwrap_or((0, a.len()));
             a.get_mut(at..at.checked_add(length)?)?.reverse();
         }
@@ -125,7 +125,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             let value = emu.pop();
             let a = array(emu.pop())?;
             emu.charge_elements(a.borrow().len());
-            for slot in a.borrow_mut().iter_mut() {
+            for slot in crate::provenance::write(&a)?.iter_mut() {
                 *slot = value.clone().value_copy();
             }
         }

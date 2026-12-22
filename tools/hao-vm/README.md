@@ -220,6 +220,41 @@ assert_eq!(eval_pure(&body, &[]), None);           // so it can't replace the ca
 Modeled value computations (strings, math, collections, streams of the run's own, the
 module's manifest resources) still run.
 
+A strict run may still read and write state that outlives it: static fields, and arrays or
+objects it was handed. `Purity::ArgumentsOnly` refuses those too, so the value is a function of
+the arguments alone and the run leaves nothing behind. On top of what `Strict` refuses, the run
+gives no value once the entry method or anything it reaches (a callee, a constructor, an
+override) does one of these:
+
+| The run | `VmReport::impurity` |
+|---|---|
+| writes a static field | `Impurity::StaticWrite("Ns.Type::Field")` |
+| writes an array, object or modeled BCL object it didn't allocate (an argument, or something reached through a static) | `Impurity::HeapWrite` |
+| reads a static field that isn't `initonly` or `const`, unless `VmOptions::invariant_statics` vouches for it | `Impurity::StaticRead("Ns.Type::Field")` |
+
+A type initializer the run triggers (`VmOptions::init_types`) may set up the statics of the
+types being initialized and write what it allocates; once it has finished, what it left in
+those statics is no longer the run's to write.
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao_vm::{Impurity, Purity, Run, Value, VmError, VmOptions};
+
+// static int Poke(int[] a) { a[0] = 9; return 1; }
+let body = Emitter::build(|e| {
+    e.ldarg(0).ldc_i4(0).ldc_i4(9).op(OpCode::Stelem_I4);
+    e.ldc_i4(1).ret();
+});
+let args = [Value::array(None, vec![Value::I32(0)])];
+let options = VmOptions { purity: Purity::ArgumentsOnly, ..VmOptions::default() };
+let run = Run::body(&body).args(&args).options(options);
+assert!(matches!(run.explained(), Err(VmError::Impure(Impurity::HeapWrite))));
+```
+
+A run of a bare body with no static store (`eval`, `Run::body` without `statics`) has nowhere
+to keep a static write, so whatever its purity it gives no value, and reports
+`Impurity::StaticWrite`, when a method it calls writes one.
+
 ## Capabilities — sandbox, override, trace
 
 A `Vm` decides, per opcode, how a run handles it, and you install it through
@@ -916,7 +951,7 @@ Runnable, each building its module in memory with `hao`:
 | `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
 | `external`   | the `ExternalModules` hook that runs the code of other assemblies     |
-| `purity`     | strict pure runs: stop on unmodeled calls, effects, environment reads |
+| `purity`     | pure runs: stop on unmodeled calls, effects, environment reads, and (`ArgumentsOnly`) on state that outlives the run |
 | `intrinsics` | the BCL methods modeled directly — the extension point for new support |
 | `opcodes`    | opcode classification driving interpretability                        |
 

@@ -164,6 +164,9 @@ pub(super) fn builtin_step_inner(
             ) {
                 return Some(Step::Throw(exception));
             }
+            if !may_read_static(&field, opts, report) {
+                return None;
+            }
             let value = statics.get_field(&field);
             emu.push(value);
             pc + 1
@@ -176,6 +179,9 @@ pub(super) fn builtin_step_inner(
                 depth,
             ) {
                 return Some(Step::Throw(exception));
+            }
+            if !may_read_static(&field, opts, report) {
+                return None;
             }
             emu.push(Value::StaticRef(Box::new(field)));
             pc + 1
@@ -208,7 +214,7 @@ pub(super) fn builtin_step_inner(
             let value = emu.pop().value_copy();
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
-            obj.borrow_mut().store(&field, value);
+            crate::provenance::write(&obj)?.store(&field, value);
             pc + 1
         }
         // `ldflda` — the address of a field, as a FieldRef pointer. Used to
@@ -596,6 +602,33 @@ pub(super) fn cmp_int(a: i64, b: i64, cmp: Cmp, unsigned: bool, bits: u32) -> bo
             Cmp::Ge => a >= b,
         }
     }
+}
+
+/// Whether the run may read static `field`: any run but a
+/// [`Purity::ArgumentsOnly`] one, which reads a field nothing writes once
+/// its type is initialized (`initonly`, `const`, or one the caller vouches
+/// for) and the statics of a type it is initializing. A refusal is recorded.
+fn may_read_static(field: &StaticField, opts: VmOptions<'_>, report: &mut VmReport) -> bool {
+    match opts.purity {
+        Purity::Permissive | Purity::Strict => return true,
+        Purity::ArgumentsOnly => {}
+    }
+    let fixed = {
+        use hao::prelude::FieldFlags;
+        let flags = field.field.get().flags;
+        flags.intersects(FieldFlags::InitOnly | FieldFlags::Literal)
+    };
+    if fixed
+        || opts.invariant_statics.is_some_and(|vouch| vouch(field))
+        || crate::provenance::initializing_owner_of(&field.field)
+    {
+        return true;
+    }
+    report.impurity.get_or_insert_with(|| {
+        let name = MemberToken::Field(field.field.clone()).display_name();
+        Box::new(Impurity::StaticRead(name))
+    });
+    false
 }
 
 /// The absolute instruction index a single-target branch jumps to.

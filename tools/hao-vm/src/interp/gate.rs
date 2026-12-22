@@ -106,9 +106,10 @@ pub(super) fn call_ok(insn: &Instruction) -> bool {
 
 /// For a non-intrinsic call/`newobj` token: an in-module callee is always
 /// admitted — it is recurse-interpreted when it runs (in both the stateless and
-/// stateful modes), and its own interpretability, including any static access, is
-/// checked there; whether the *caller* may touch statics directly (`ldsfld`/
-/// `stsfld`) is a separate gate in [`interpretable`]. An unmodeled BCL callee —
+/// stateful modes), and its own interpretability is checked there. It may
+/// read statics; a run with no store stops when it writes one. Whether the
+/// *caller* may touch statics directly (`ldsfld`/`stsfld`) is a separate
+/// gate in [`interpretable`]. An unmodeled BCL callee —
 /// one with a signature but no in-module body — is likewise admitted, since
 /// [`intrinsics::unmodeled_call`] handles it without touching static state.
 pub(super) fn call_target_ok(insn: &Instruction) -> bool {

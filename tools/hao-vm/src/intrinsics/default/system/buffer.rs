@@ -26,7 +26,7 @@ pub(super) fn call(m: BufferMethod, emu: &mut Emulator) -> Option<Intrinsic> {
             let slice = to_bytes(&src.borrow())?
                 .get(src_off..src_off.checked_add(count)?)?
                 .to_vec();
-            let mut dst = dst.borrow_mut();
+            let mut dst = crate::provenance::write(&dst)?;
             let mut bytes = to_bytes(&dst)?;
             bytes
                 .get_mut(dst_off..dst_off.checked_add(count)?)?
@@ -49,7 +49,7 @@ pub(super) fn call(m: BufferMethod, emu: &mut Emulator) -> Option<Intrinsic> {
             let value = emu.pop().as_i32()? as u8;
             let index = usize::try_from(emu.pop().as_i32()?).ok()?;
             let a = array(emu.pop())?;
-            let mut a = a.borrow_mut();
+            let mut a = crate::provenance::write(&a)?;
             let mut bytes = to_bytes(&a)?;
             *bytes.get_mut(index)? = value;
             write_bytes(&mut a, &bytes)?;

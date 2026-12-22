@@ -17,11 +17,12 @@ fn array_of(value: &Value) -> Option<&Array> {
 
 /// Makes every element of `array` unknown: any of them may have been written.
 pub(super) fn havoc_array(array: &Array) {
-    array
-        .borrow_mut()
-        .items
-        .iter_mut()
-        .for_each(|item| *item = Value::Unknown);
+    if let Some(mut array) = crate::provenance::write(array) {
+        array
+            .items
+            .iter_mut()
+            .for_each(|item| *item = Value::Unknown);
+    }
 }
 
 /// Makes every element of `array`, and of each array reachable from it,

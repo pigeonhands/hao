@@ -11,19 +11,49 @@ pub type Array = std::rc::Rc<std::cell::RefCell<ArrayData>>;
 
 /// A single-dimension array's elements and element type. Derefs to its
 /// elements, so it reads like the `Vec<Value>` it wraps.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug)]
 pub struct ArrayData {
     /// The element type, when known (`None` for an array built without one).
     /// It is what gives the array a byte layout for `Buffer` operations.
     pub elem: Option<TypeSig>,
     /// The elements.
     pub items: Vec<Value>,
+    born: u64,
+}
+
+impl Clone for ArrayData {
+    /// A new array holding the same elements.
+    fn clone(&self) -> Self {
+        Self::new(self.elem.clone(), self.items.clone())
+    }
+}
+
+impl Default for ArrayData {
+    fn default() -> Self {
+        Self::new(None, Vec::new())
+    }
+}
+
+impl PartialEq for ArrayData {
+    fn eq(&self, other: &Self) -> bool {
+        self.elem == other.elem && self.items == other.items
+    }
+}
+
+impl crate::provenance::Stamped for ArrayData {
+    fn born(&self) -> u64 {
+        self.born
+    }
 }
 
 impl ArrayData {
     /// An array of `items` whose elements are of type `elem`.
     pub fn new(elem: Option<TypeSig>, items: Vec<Value>) -> Self {
-        Self { elem, items }
+        Self {
+            elem,
+            items,
+            born: crate::provenance::now(),
+        }
     }
 
     /// A `byte[]` holding `bytes`.
@@ -53,7 +83,7 @@ impl ArrayData {
 impl From<Vec<Value>> for ArrayData {
     /// An array of unknown element type.
     fn from(items: Vec<Value>) -> Self {
-        Self { elem: None, items }
+        Self::new(None, items)
     }
 }
 

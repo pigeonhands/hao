@@ -60,10 +60,14 @@ pub(super) fn keep(
 ) -> Option<Option<Step>> {
     match constructed {
         Some(Some(Step::Advance)) => match emu.pop() {
-            Value::Native(base) => {
-                object.borrow_mut().native_base = Some(base);
-                Some(Some(Step::Advance))
-            }
+            // An instance the run may not write keeps no base: the run stops.
+            Value::Native(base) => match crate::provenance::write(&object) {
+                Some(mut instance) => {
+                    instance.native_base = Some(base);
+                    Some(Some(Step::Advance))
+                }
+                None => Some(None),
+            },
             // A base that isn't a modeled object can't be kept: the run stops.
             _ => Some(None),
         },

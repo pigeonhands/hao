@@ -133,7 +133,15 @@ impl StaticStore {
     /// Sets static `field` in the instantiation of its declaring type with
     /// `type_args` to `value`, as the field's type holds it (an `int32`
     /// stored to a `byte` static keeps its low byte).
+    ///
+    /// Inside a run that may not write statics (a
+    /// [`Purity::ArgumentsOnly`](crate::Purity::ArgumentsOnly) run, or one
+    /// with no store of its own to keep them) the store is left unchanged
+    /// and the run stops, unless it is initializing the field's type.
     pub fn set_in(&mut self, field: &Entry<Field>, type_args: &[TypeSig], value: Value) {
+        if !crate::provenance::may_write_static(field) {
+            return;
+        }
         let value = {
             let declared = &field.get().signature.ty;
             if declared.is_open() {
@@ -303,7 +311,10 @@ pub(crate) fn ensure_init(
         return TypeInit::Ready;
     };
     let generics = Instantiation::new(type_args.to_vec(), Vec::new());
-    match run_initializer(&cctor, body, generics, run, depth + 1) {
+    crate::provenance::initializer_started(ty);
+    let outcome = run_initializer(&cctor, body, generics, run, depth + 1);
+    crate::provenance::initializer_done();
+    match outcome {
         InitOutcome::Completed => TypeInit::Ready,
         InitOutcome::Stopped => {
             run.statics
