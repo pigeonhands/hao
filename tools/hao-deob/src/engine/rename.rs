@@ -139,11 +139,13 @@ pub fn rename_back(module: &mut Module, symbols: &SymbolMap) -> usize {
 /// use hao::Module;
 /// use hao_deob::{Pipeline, SymbolMap, SymbolRename};
 ///
-/// let map = SymbolMap::parse(&std::fs::read_to_string("symbols.map")?);
-/// let module = Module::from_path("Obfuscated.dll")?;
-/// let clean = Pipeline::with_builtins().with(SymbolRename::new(map)).run(module)?;
-/// # let _ = clean;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let map = SymbolMap::parse(&std::fs::read_to_string("symbols.map")?);
+///     let module = Module::from_path("Obfuscated.dll")?;
+///     let clean = Pipeline::with_builtins().with(SymbolRename::new(map)).run(module)?;
+///     let _ = clean;
+///     Ok(())
+/// }
 /// ```
 pub struct SymbolRename {
     symbols: SymbolMap,

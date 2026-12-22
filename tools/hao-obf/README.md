@@ -49,7 +49,7 @@ feature gate; feature `(default)` is on unless you build with
 | Resources | — | — | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
 | Anti-tamper | — | — | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash in a self-describing frame trailer (via a writer hook) and injects a `HaoAntiTamper` `<Module>` check that re-hashes the on-disk image and runs the tamper response on mismatch. The response is configurable via `AntiTamper::on_tamper` — `TamperAction::Exit(code)` (default `Exit(0)`) or `TamperAction::FailFast(message)` (an uncatchable abort). Requires `Obfuscator::write`. |
 | Integrity | — | `integrity` (default) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-3072 key (generated on first use; SHA-256 / PKCS#1 v1.5), appends the signature in a frame trailer (writer hook), and injects a `HaoIntegrity` RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. The tamper response is configurable via `Integrity::on_tamper` (see `TamperAction`). Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
-| VM (per-method) | — | — | `protections::vm::Vm` | Virtualizes eligible methods into custom bytecode run by an emitted interpreter. Modeled subset: the integer core, 32- *and* 64-bit (`ldc.i4`/`ldc.i8`, the integer conversions `conv.i4`/`conv.i8`/`conv.u1`/`conv.u2`/`conv.u4`/`conv.u8`), **floating point** (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`, float arithmetic and ordered/unordered compares), and arithmetic/bitwise/comparison/branch opcodes that dispatch on each boxed operand's run-time type (`int`/`long`/`float`/`double`); reflection-invoked method calls (`call`/`callvirt`/`newobj`), `ldstr`, and field access — instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`). The virtualizable signature is no longer `int(int…)`: params and the non-void return may be the int-family, `long`, `float`/`double`, or a reference type (`string`/`object`/a class), and instance methods with a reference `this` are allowed. Each build ships a shuffled opcode-tag alphabet, per-build-keyed operands, and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Each call allocates its own locals and operand stack, sized by the frame header in front of the method's bytecode, so concurrent, recursive and exception-unwound calls can't disturb one another. Heavy; register via `add_protection_for` against a narrow `Scope`. `Vm::report_skipped(true)` reports how many target methods were left un-virtualized as ineligible. |
+| VM (per-method) | — | — | `protections::vm::Vm` | Virtualizes eligible methods into custom bytecode run by an emitted interpreter. Modeled subset: the integer core, 32- *and* 64-bit (`ldc.i4`/`ldc.i8`, the integer conversions `conv.i4`/`conv.i8`/`conv.u1`/`conv.u2`/`conv.u4`/`conv.u8`), **floating point** (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`, float arithmetic and ordered/unordered compares), and arithmetic/bitwise/comparison/branch opcodes that dispatch on each boxed operand's run-time type (`int`/`long`/`float`/`double`); reflection-invoked method calls (`call`/`callvirt`/`newobj`), `ldstr`, and field access — instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`). In a virtualizable signature, params and the non-void return may be the int-family, `long`, `float`/`double`, or a reference type (`string`/`object`/a class), and instance methods with a reference `this` are allowed. Each build ships a shuffled opcode-tag alphabet, per-build-keyed operands, and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Each call allocates its own locals and operand stack, sized by the frame header in front of the method's bytecode, so concurrent, recursive and exception-unwound calls can't disturb one another. Heavy; register via `add_protection_for` against a narrow `Scope`. `Vm::report_skipped(true)` reports how many target methods were left un-virtualized as ineligible. |
 | Compressor | — | `compressor` (default) | `protections::compressor::Compressor` | Packs the whole (already-obfuscated) assembly: serializes the module, raw-DEFLATE compresses it (via `flate2`, matching .NET `DeflateStream`), **encrypts** the compressed bytes with an LCG XOR keystream seeded by a fresh per-build 32-bit key (the same keystream the VM protection uses for its bytecode, `interp_emit::encrypt_blob`), and embeds the result as a `payload` manifest resource inside a tiny **stub** whose `int Main` reads the resource into a `byte[]`, **decrypts it** with the key (reconstructed at runtime from a value-preserving arithmetic chain, not a plaintext `ldc.i4`), decompresses the blob, `Assembly.Load`s the inner image, invokes its original entry point and **propagates its exit code** (handling `Main()` vs `Main(string[])`; an inner `int Main`'s return becomes the stub's, else 0). The original types and metadata no longer sit in the shipped file. Runs last and rewrites the module into the stub, so it's opt-in and composes after the other passes. Behind the default-on `compressor` feature. A library (no entry point) is left untouched. Targets both **.NET (Core)** — `DeflateStream`/`CompressionMode` from the `System.IO.Compression` facade — and **.NET Framework**, where those types live in `System.dll` (v4.0.0.0, ECMA-key signed); the stub references the right assembly for the packed image's runtime. The stub keeps the original image **kind/subsystem** (a WinExe stays a GUI app, no console-window flash) and the original assembly **version/culture/flags/public key**, deep-imports the inner module's **assembly/module custom attributes** (e.g. `TargetFrameworkAttribute`) so they survive the pack, and is itself stamped **anti-ILDasm**. For a strong-named input the stub is **delay-signed** (slot + `STRONG_NAME_SIGNED` reserved for a later `sn -R`), or fully signed from a supplied SNK (`Obfuscator::with_signing_key`, the `signing` feature). **Incompatible with Integrity**: that pass's cctor hashes the running assembly's own file via `Assembly.Location`, which is empty for a memory-loaded inner module, so enabling both is rejected with a clear error rather than emitting a binary that throws at launch. The embedded `payload` resource is **encrypted** (see above), so it is not a standalone DEFLATE stream — inflating it directly fails until the loader's keystream decrypts it. |
 | Body encryption | — | `body_encryption` | `protections::body_encryption::BodyEncryption` | Encrypts eligible method IL **bodies at rest**: each body's CIL is XOR-encrypted with the shared LCG keystream (`interp_emit::encrypt_blob`, the same one the VM/compressor use) and stored as a `byte[]` in an injected `HaoBodies` type; the shipped method keeps its name/signature but its body becomes a small reflection stub. An injected `<Module>` initializer (`HaoBodies.Build`, run at load before any body is JIT-compiled) decrypts each blob and rebuilds the real body as a `DynamicMethod` via `DynamicILInfo.SetCode` — a supported CoreCLR reflection API — so the plaintext IL never sits in the file. **Scope: .NET Core / CoreCLR only.** Rather than patch the JIT's in-memory view of a body (which depends on runtime internals and is fragile), v1 rebuilds via `DynamicMethod`, which constrains eligibility to the shape that rebuilds with **no metadata-token fixups**: `static int(int…)` methods whose body is **token-free** (pure integer arithmetic, locals, branches, `switch` — no `call`/`newobj`/`ldstr`/`ldsfld`/`ldtoken`/…), with only `int` locals and no exception handlers. Anything else is left untouched. Methods that call into the BCL are out of scope for v1; broader coverage (token remapping via `DynamicILInfo.GetTokenFor`) is future work. Behind the `body_encryption` feature (off by default); register via `add_protection`/`add_protection_for`. |
 
@@ -66,13 +66,16 @@ metadata tricks (the shadow-heap and data-directory-shrink tricks are done — s
 *Write-time options* — with heavier shapes still on the roadmap); x86/native
 modes (out of scope).
 
-```rust
+```rust,no_run
 use hao::prelude::*;
 use hao_obf::Obfuscator;
 
-let mut module = Module::from_path_no_resolve("input.dll")?;
-Obfuscator::all().obfuscate(&mut module)?;   // every built-in protection
-module.write_to_path("protected.dll")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut module = Module::from_path_no_resolve("input.dll")?;
+    Obfuscator::all().obfuscate(&mut module)?;   // every built-in protection
+    module.write_to_path("protected.dll")?;
+    Ok(())
+}
 ```
 
 ## Choosing which protections to run
@@ -111,7 +114,7 @@ A protection is any type that implements [`pipeline::Protection`]. Its `run` rec
 random generator (`cx.rng`). Register it with `add_protection`; it runs after the built-ins (or on
 its own, if you disable them).
 
-```rust
+```rust,no_run
 use hao::prelude::*;
 use hao_obf::pipeline::{Context, Protection};
 use hao_obf::{Obfuscator, Result};
@@ -138,13 +141,17 @@ impl Protection for Nopper {
     }
 }
 
-let mut module = Module::from_path_no_resolve("input.dll")?;
-Obfuscator::all()
-    .add_protection(Nopper)          // appended after the built-ins
-    .obfuscate(&mut module)?;
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut module = Module::from_path_no_resolve("input.dll")?;
+    Obfuscator::all()
+        .add_protection(Nopper)          // appended after the built-ins
+        .obfuscate(&mut module)?;
 
-// ...or run only your own pass:
-let only_mine = Obfuscator::new().add_protection(Nopper);
+    // ...or run only your own pass:
+    let only_mine = Obfuscator::new().add_protection(Nopper);
+    only_mine.obfuscate(&mut module)?;
+    Ok(())
+}
 ```
 
 Draw any randomness from `cx.rng.stream("your-pass-name")` so your choices are reproducible and
@@ -157,7 +164,6 @@ pipeline, so they are configured on the `Obfuscator` and take effect through
 `Obfuscator::write` (all off/none by default):
 
 ```rust
-use hao::dotnet::SnkKey;
 use hao_obf::Obfuscator;
 
 let obfuscator = Obfuscator::all()
@@ -165,8 +171,14 @@ let obfuscator = Obfuscator::all()
     .with_decoy_stream()           // append an unreferenced decoy metadata stream
     .with_shadow_heap()            // shadow #Strings with a wrong, same-named decoy
     .with_shrink_data_directories(); // drop the CLR-header data directory
+```
 
-// Strong-name sign the output with a full SNK (the `signing` feature):
+Strong-name sign the output with a full SNK (the `signing` feature):
+
+```rust,ignore
+use hao::dotnet::SnkKey;
+use hao_obf::Obfuscator;
+
 let key = SnkKey::from_snk(&snk_bytes)?;
 let signed = Obfuscator::all().with_signing_key(key);
 ```

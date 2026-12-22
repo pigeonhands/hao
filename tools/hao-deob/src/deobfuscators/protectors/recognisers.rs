@@ -29,16 +29,18 @@ use crate::prelude::*;
 /// use hao::prelude::*;
 /// use hao_deob::{Detection, MarkerProtector, Pipeline};
 ///
-/// let acme = || MarkerProtector::new("Acme", &["Acme.ProtectedByAcmeAttribute"]);
+/// fn main() -> Result<(), hao_deob::Error> {
+///     let acme = || MarkerProtector::new("Acme", &["Acme.ProtectedByAcmeAttribute"]);
 ///
-/// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// assert!(Pipeline::new().with(acme()).detect(&module).is_empty());
+///     let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     assert!(Pipeline::new().with(acme()).detect(&module).is_empty());
 ///
-/// module.add_static_class("Acme", "ProtectedByAcmeAttribute")?;
-/// let found = Pipeline::new().with(acme()).detect(&module);
-/// assert_eq!(found[0].name, "Acme");
-/// assert_eq!(found[0].confidence, Detection::Certain);
-/// # Ok::<(), hao_deob::Error>(())
+///     module.add_static_class("Acme", "ProtectedByAcmeAttribute")?;
+///     let found = Pipeline::new().with(acme()).detect(&module);
+///     assert_eq!(found[0].name, "Acme");
+///     assert_eq!(found[0].confidence, Detection::Certain);
+///     Ok(())
+/// }
 /// ```
 pub struct MarkerProtector {
     name: &'static str,

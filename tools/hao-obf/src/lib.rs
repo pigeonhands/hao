@@ -24,10 +24,12 @@
 //! use hao::prelude::*;
 //! use hao_obf::Obfuscator;
 //!
-//! let mut module = Module::from_path_no_resolve("input.dll")?;
-//! Obfuscator::all().obfuscate(&mut module)?;
-//! module.write_to_path("protected.dll")?;
-//! # Ok::<(), hao_obf::Error>(())
+//! fn main() -> Result<(), hao_obf::Error> {
+//!     let mut module = Module::from_path_no_resolve("input.dll")?;
+//!     Obfuscator::all().obfuscate(&mut module)?;
+//!     module.write_to_path("protected.dll")?;
+//!     Ok(())
+//! }
 //! ```
 //!
 //! # Scope
@@ -352,3 +354,8 @@ impl Report {
         lines.join("\n")
     }
 }
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

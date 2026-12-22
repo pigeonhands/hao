@@ -299,10 +299,12 @@ fn generic_leaves_decrypting_with(
 /// use hao::prelude::*;
 /// use hao_deob::{generic_engine, Deobfuscator, NoProgress};
 ///
-/// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let changed = generic_engine().deobfuscate(&mut module, &mut NoProgress)?;
-/// assert!(!changed, "nothing to undo in an empty module");
-/// # Ok::<(), hao_deob::Error>(())
+/// fn main() -> Result<(), hao_deob::Error> {
+///     let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let changed = generic_engine().deobfuscate(&mut module, &mut NoProgress)?;
+///     assert!(!changed, "nothing to undo in an empty module");
+///     Ok(())
+/// }
 /// ```
 pub fn generic_engine() -> Group {
     generic_engine_of(generic_leaves())

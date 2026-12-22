@@ -12,12 +12,15 @@ own code is run in [`hao-vm`](../hao-vm)'s interpreter, in a strict purity mode 
 call-depth and allocation limits, so a hostile input can neither reach the machine nor hang the
 run.
 
-```rust
+```rust,no_run
 use hao::Module;
 
-let module = Module::from_path("Protected.dll")?;
-let clean = hao_deob::deobfuscate(module)?;
-clean.write_to_path("Clean.dll")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = Module::from_path("Protected.dll")?;
+    let clean = hao_deob::deobfuscate(module)?;
+    clean.write_to_path("Clean.dll")?;
+    Ok(())
+}
 ```
 
 hao-deob is measured against the output of real protectors. The sibling obfuscator
@@ -153,28 +156,34 @@ reason.
 the deobfuscators you want. Each runs only if it detects the module; the generic cleanup of
 every method runs each round unless `cleanup(false)` turns it off.
 
-```rust
+```rust,no_run
 use hao::Module;
 use hao_deob::{ConfuserEx, Pipeline};
 
-let module = Module::from_path("Protected.dll")?;
-let clean = Pipeline::new()   // start empty; `with_builtins()` starts with all of them
-    .with(ConfuserEx)
-    .run(module)?;
-clean.write_to_path("Clean.dll")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = Module::from_path("Protected.dll")?;
+    let clean = Pipeline::new()   // start empty; `with_builtins()` starts with all of them
+        .with(ConfuserEx)
+        .run(module)?;
+    clean.write_to_path("Clean.dll")?;
+    Ok(())
+}
 ```
 
 When a protector's marker has been stripped but you know what produced the sample, add its
 deobfuscator with `force` to run it regardless of detection. A forced deobfuscator still only
 changes what it recognizes, so forcing the wrong one normally does nothing.
 
-```rust
+```rust,no_run
 use hao::Module;
 use hao_deob::{ConfuserEx, Pipeline};
 
-let module = Module::from_path("Stripped.dll")?;
-let clean = Pipeline::new().force(ConfuserEx).run(module)?;
-clean.write_to_path("Clean.dll")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = Module::from_path("Stripped.dll")?;
+    let clean = Pipeline::new().force(ConfuserEx).run(module)?;
+    clean.write_to_path("Clean.dll")?;
+    Ok(())
+}
 ```
 
 ### Seeing what a run did
@@ -183,30 +192,33 @@ clean.write_to_path("Clean.dll")?;
 `run_with` reports each event of a run to a `Progress` sink (a closure will do), and
 `run_reporting` also returns a report, and the module even when a deobfuscator failed:
 
-```rust
+```rust,no_run
 use hao::Module;
 use hao_deob::{Pipeline, ProgressEvent};
 
-let module = Module::from_path("Protected.dll")?;
-let mut pipeline = Pipeline::with_builtins()
-    .max_rounds(4)                 // default 8
-    .max_inflated_bytes(64 << 20)  // cap for unpacking, default 512 MiB
-    .keep_debug_info(true);        // re-pin sequence points of rewritten methods
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = Module::from_path("Protected.dll")?;
+    let mut pipeline = Pipeline::with_builtins()
+        .max_rounds(4)                 // default 8
+        .max_inflated_bytes(64 << 20)  // cap for unpacking, default 512 MiB
+        .keep_debug_info(true);        // re-pin sequence points of rewritten methods
 
-for detection in pipeline.detect(&module) {
-    println!("{} ({:?})", detection.name, detection.confidence);
-}
-
-let outcome = pipeline.run_reporting(module, &mut |event: &ProgressEvent| {
-    if let ProgressEvent::StringsDecrypted { count } = event {
-        println!("decrypted {count} constants");
+    for detection in pipeline.detect(&module) {
+        println!("{} ({:?})", detection.name, detection.confidence);
     }
-});
-println!("{} rounds, ran {:?}", outcome.report.rounds, outcome.report.ran);
-if let Some(error) = &outcome.error {
-    println!("stopped early: {error}");
+
+    let outcome = pipeline.run_reporting(module, &mut |event: &ProgressEvent| {
+        if let ProgressEvent::StringsDecrypted { count } = event {
+            println!("decrypted {count} constants");
+        }
+    });
+    println!("{} rounds, ran {:?}", outcome.report.rounds, outcome.report.ran);
+    if let Some(error) = &outcome.error {
+        println!("stopped early: {error}");
+    }
+    outcome.module.write_to_path("Clean.dll")?;
+    Ok(())
 }
-outcome.module.write_to_path("Clean.dll")?;
 ```
 
 A round runs every deobfuscator that detects the module, then the cleanup. Rounds repeat until
@@ -221,14 +233,17 @@ hostile or oscillating input can't loop forever; a run that stops at the cap say
 If you kept the symbols map written when an assembly was renamed (one `original<TAB>generated`
 pair per line), `SymbolRename` puts the original type, method and field names back:
 
-```rust
+```rust,no_run
 use hao::Module;
 use hao_deob::{Pipeline, SymbolMap, SymbolRename};
 
-let map = SymbolMap::parse(&std::fs::read_to_string("symbols.map")?);
-let module = Module::from_path("Obfuscated.dll")?;
-let clean = Pipeline::with_builtins().with(SymbolRename::new(map)).run(module)?;
-clean.write_to_path("Clean.dll")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let map = SymbolMap::parse(&std::fs::read_to_string("symbols.map")?);
+    let module = Module::from_path("Obfuscated.dll")?;
+    let clean = Pipeline::with_builtins().with(SymbolRename::new(map)).run(module)?;
+    clean.write_to_path("Clean.dll")?;
+    Ok(())
+}
 ```
 
 ### Adding your own deobfuscator
@@ -245,7 +260,7 @@ trait has a `name`, a `detect` returning how sure it is (`NotDetected` / `Heuris
 
 `use hao_deob::prelude::*;` brings in the trait and the engine pieces a strategy drives.
 
-```rust
+```rust,no_run
 use hao_deob::prelude::*;
 
 struct MyProtector;
@@ -273,9 +288,12 @@ impl Deobfuscator for MyProtector {
     }
 }
 
-let module = Module::from_path("Protected.dll")?;
-let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
-clean.write_to_path("Clean.dll")?;
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let module = Module::from_path("Protected.dll")?;
+    let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
+    clean.write_to_path("Clean.dll")?;
+    Ok(())
+}
 ```
 
 For a protector that only needs identifying, `MarkerProtector::new("Acme",

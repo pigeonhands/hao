@@ -11,11 +11,13 @@
 //! use hao::Module;
 //! use hao_deob::{ConfuserEx, Pipeline};
 //!
-//! let module = Module::from_path("Protected.dll")?;
-//! // Pick exactly the deobfuscators you want:
-//! let clean = Pipeline::new().with(ConfuserEx).run(module)?;
-//! clean.write_to_path("Clean.dll")?;
-//! # Ok::<(), hao_deob::Error>(())
+//! fn main() -> Result<(), hao_deob::Error> {
+//!     let module = Module::from_path("Protected.dll")?;
+//!     // Pick exactly the deobfuscators you want:
+//!     let clean = Pipeline::new().with(ConfuserEx).run(module)?;
+//!     clean.write_to_path("Clean.dll")?;
+//!     Ok(())
+//! }
 //! ```
 
 use hao::Module;
@@ -398,26 +400,28 @@ impl Pipeline {
     /// use hao::prelude::*;
     /// use hao_deob::Pipeline;
     ///
-    /// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// let class = module.add_static_class("App", "C")?;
-    /// let line = SourceSpan { start_line: 3, start_column: 1, end_line: 3, end_column: 9 };
-    /// let method = class.add_method(
-    ///     Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
-    ///         Emitter::build(|e| {
-    ///             e.set_document(Document::new("C.cs"));
-    ///             e.sequence_point(line);
-    ///             e.ldc_i4(1).ldc_i4(2).op(OpCode::Add).ret();
-    ///         }),
-    ///     ),
-    /// );
+    /// fn main() -> Result<(), hao_deob::Error> {
+    ///     let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     let class = module.add_static_class("App", "C")?;
+    ///     let line = SourceSpan { start_line: 3, start_column: 1, end_line: 3, end_column: 9 };
+    ///     let method = class.add_method(
+    ///         Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+    ///             Emitter::build(|e| {
+    ///                 e.set_document(Document::new("C.cs"));
+    ///                 e.sequence_point(line);
+    ///                 e.ldc_i4(1).ldc_i4(2).op(OpCode::Add).ret();
+    ///             }),
+    ///         ),
+    ///     );
     ///
-    /// // Cleanup folds `1 + 2`; the method keeps its sequence point.
-    /// let _clean = Pipeline::new().keep_debug_info(true).run(module)?;
-    /// let method = method.get();
-    /// let body = method.body.as_ref().unwrap();
-    /// assert_eq!(body.instructions.len(), 2);
-    /// assert_eq!(body.debug.as_ref().unwrap().sequence_points.len(), 1);
-    /// # Ok::<(), hao_deob::Error>(())
+    ///     // Cleanup folds `1 + 2`; the method keeps its sequence point.
+    ///     let _clean = Pipeline::new().keep_debug_info(true).run(module)?;
+    ///     let method = method.get();
+    ///     let body = method.body.as_ref().unwrap();
+    ///     assert_eq!(body.instructions.len(), 2);
+    ///     assert_eq!(body.debug.as_ref().unwrap().sequence_points.len(), 1);
+    ///     Ok(())
+    /// }
     /// ```
     pub fn keep_debug_info(mut self, keep: bool) -> Self {
         self.keep_debug_info = keep;

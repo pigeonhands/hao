@@ -10,20 +10,21 @@
 //! handler is a one-liner and never names the `native` crate:
 //!
 //! ```
-//! # #[cfg(any(target_arch = "x86", target_arch = "x86_64"))] {
-//! use hao_vm::{ExternCall, ExternHandler, ExternOutcome};
+//! #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+//! mod real_libraries {
+//!     use hao_vm::{ExternCall, ExternHandler, ExternOutcome};
 //!
-//! struct Native;
-//! impl ExternHandler for Native {
-//!     fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
-//!         // SAFETY: we intend to really run this import's native library.
-//!         match unsafe { call.call_native() } {
-//!             Ok(value) => ExternOutcome::Value(value),
-//!             Err(_) => ExternOutcome::Bail,
+//!     struct Native;
+//!     impl ExternHandler for Native {
+//!         fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
+//!             // SAFETY: we intend to really run this import's native library.
+//!             match unsafe { call.call_native() } {
+//!                 Ok(value) => ExternOutcome::Value(value),
+//!                 Err(_) => ExternOutcome::Bail,
+//!             }
 //!         }
 //!     }
 //! }
-//! # }
 //! ```
 //!
 //! The pieces are available separately when you need them: the pure marshalling —

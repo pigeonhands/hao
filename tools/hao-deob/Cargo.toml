@@ -18,7 +18,7 @@ thiserror.workspace = true
 facet = { workspace = true, optional = true }
 
 [features]
-# Expose reflection roots (facet shapes) for consumers like xur.
+# Expose reflection roots (facet shapes), for a consumer such as a scripting runtime.
 reflect = ["dep:facet", "hao/reflect"]
 
 [dev-dependencies]

@@ -67,10 +67,12 @@ impl UnpackOutcome {
     /// use hao::prelude::*;
     /// use hao_deob::engine::compressor::unpack_with_limit;
     ///
-    /// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// let unpacked = unpack_with_limit(&mut module, 1 << 20).into_result()?;
-    /// assert!(!unpacked, "not a loader stub");
-    /// # Ok::<(), hao_deob::Error>(())
+    /// fn main() -> Result<(), hao_deob::Error> {
+    ///     let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     let unpacked = unpack_with_limit(&mut module, 1 << 20).into_result()?;
+    ///     assert!(!unpacked, "not a loader stub");
+    ///     Ok(())
+    /// }
     /// ```
     pub fn into_result(self) -> crate::Result<bool> {
         match self {

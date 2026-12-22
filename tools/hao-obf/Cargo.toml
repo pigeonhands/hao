@@ -39,7 +39,7 @@ signing = ["hao/signing"]
 hao = { version = "0.0.25", path = "../../core/hao", features = ["testing"] }
 # For inspecting the written PE's COR20 header (strong-name flag) in tests.
 pewter.workspace = true
-# For asserting the compressor's embedded payload is encrypted (no longer a
+# For asserting the compressor's embedded payload is encrypted (not a
 # standalone raw-DEFLATE stream).
 flate2.workspace = true
 

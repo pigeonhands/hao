@@ -492,7 +492,7 @@ crate as `hao_vm::native`, so you depend on hao-vm alone. The one-call path is `
 it marshals the arguments, loads the library, binds the function, calls it, and marshals the return,
 so a handler never names the `native` crate:
 
-```rust
+```rust,ignore
 impl ExternHandler for RealLibraries {
     fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
         // SAFETY: we mean to actually run this import's native library.
@@ -555,8 +555,8 @@ let options = VmOptions {
   `LoadedDependencies::ALL` runs it anyway.
 - A method with no IL (an internal call, an abstract method) stays an unmodeled call. A P/Invoke
   goes to the `ExternHandler`, as one in the module does.
-- Engine code that reaches native code stops there. A run that used to pass over an engine call
-  with an `Unknown` result may now stop inside the engine instead.
+- Engine code that reaches native code stops there: with the engine's assemblies loaded, a run
+  can stop inside an engine call that would otherwise be passed over with an `Unknown` result.
 
 Implement `ExternalModules` yourself to choose which assemblies run, or to answer from modules
 loaded some other way.
@@ -596,8 +596,10 @@ use hao_vm::{Run, Value};
 
 // `caller` interprets `Counter c = new Counter(40); c.Inc(); c.Inc(); return c.Get();`
 // over an in-module class — see examples/objects.rs for the full module build.
-let result = Run::method(&caller).value();
-assert_eq!(result, Some(Value::I32(42)));
+fn count(caller: &hao::dotnet::entries::Entry<hao::dotnet::entries::Method>) {
+    let result = Run::method(caller).value();
+    assert_eq!(result, Some(Value::I32(42)));
+}
 ```
 
 A `callvirt` runs the override for the receiver's own type. It is found through the receiver's
@@ -654,8 +656,11 @@ A collection a method returns can be read back from Rust:
 ```rust
 use hao_vm::{List, Value};
 
-if let Some(Value::Native(list)) = result {
-    let items = list.with(|l: &List| l.items.clone());
+fn items(result: Option<Value>) -> Option<Vec<Value>> {
+    match result {
+        Some(Value::Native(list)) => list.with(|l: &List| l.items.clone()),
+        _ => None,
+    }
 }
 ```
 
@@ -1081,8 +1086,10 @@ struct Counter {
 
 // `module` holds `Demo.Counter { int N { get; } }`, and `get_n` is its getter — see
 // examples/object_input.rs for the full module build.
-let counter = Counter { N: 42 }.into_vm_object(&module).unwrap();
-assert_eq!(Run::method(&get_n).args(&[counter]).value(), Some(Value::I32(42)));
+fn read_back(module: &hao::Module, get_n: &hao::dotnet::entries::Entry<hao::dotnet::entries::Method>) {
+    let counter = Counter { N: 42 }.into_vm_object(module).unwrap();
+    assert_eq!(Run::method(get_n).args(&[counter]).value(), Some(Value::I32(42)));
+}
 ```
 
 ## Features

@@ -299,3 +299,8 @@ pub use value::{
 };
 pub use vm::{Inspector, OnMissing, OpCodeHandle, OpHandler, Vm};
 pub use vm_string::VmString;
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -37,25 +37,27 @@ pub trait IntoVmValue {
 /// use hao::prelude::*;
 /// use hao_vm::{IntoVmObject, Run, Value};
 ///
-/// // A module with `Demo.Counter { int N { get; } }` — built here; a module
-/// // loaded with `Module::from_path(..)` works exactly the same.
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let counter = hao::dotnet_class! { &mut module =>
-///     class "Demo".Counter { prop N: i32; }
-/// }?;
-/// let get_n = counter.get().find_method("get_N").unwrap();
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     // A module with `Demo.Counter { int N { get; } }` — built here; a module
+///     // loaded with `Module::from_path(..)` works exactly the same.
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let counter = hao::dotnet_class! { &mut module =>
+///         class "Demo".Counter { prop N: i32; }
+///     }?;
+///     let get_n = counter.get().find_method("get_N").unwrap();
 ///
-/// #[derive(DotnetObject)]
-/// #[dotnet(name = "Demo.Counter")]
-/// #[allow(non_snake_case)]
-/// struct Counter {
-///     N: i32,
+///     #[derive(DotnetObject)]
+///     #[dotnet(name = "Demo.Counter")]
+///     #[allow(non_snake_case)]
+///     struct Counter {
+///         N: i32,
+///     }
+///
+///     // Resolve the Rust value against the module, then call `get_N()` on it.
+///     let obj = Counter { N: 42 }.into_vm_object(&module).unwrap();
+///     assert_eq!(Run::method(&get_n).args(&[obj]).value(), Some(Value::I32(42)));
+///     Ok(())
 /// }
-///
-/// // Resolve the Rust value against the module, then call `get_N()` on it.
-/// let obj = Counter { N: 42 }.into_vm_object(&module).unwrap();
-/// assert_eq!(Run::method(&get_n).args(&[obj]).value(), Some(Value::I32(42)));
-/// # Ok::<(), hao::error::HaoError>(())
 /// ```
 pub trait IntoVmObject {
     /// Builds the [`Value::Object`] for `self`, resolving its .NET type and

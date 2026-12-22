@@ -9,10 +9,12 @@
 //! ```no_run
 //! use hao::Module;
 //!
-//! let module = Module::from_path("Protected.dll")?;
-//! let clean = hao_deob::deobfuscate(module)?;
-//! clean.write_to_path("Clean.dll")?;
-//! # Ok::<(), hao_deob::Error>(())
+//! fn main() -> Result<(), hao_deob::Error> {
+//!     let module = Module::from_path("Protected.dll")?;
+//!     let clean = hao_deob::deobfuscate(module)?;
+//!     clean.write_to_path("Clean.dll")?;
+//!     Ok(())
+//! }
 //! ```
 //!
 //! [`deobfuscate`] runs every [built-in](builtins) deobfuscator that detects
@@ -75,3 +77,8 @@ pub use pipeline::{
     builtins, deobfuscate, Detection, DetectionResult, NoProgress, Pipeline, PipelineOutcome,
     PipelineReport, Progress, ProgressEvent, ProgressEventValue,
 };
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1,4 +1,4 @@
-//! Build a method with the new bound-arg macro forms — `new(..)` to construct a
+//! Build a method with the bound-arg macro forms — `new(..)` to construct a
 //! `#[derive(DotnetObject)]` type, plus field read and a field-write binop — and
 //! run it in the hao-vm interpreter. No input file and no `dotnet`: the VM
 //! executes the emitted `newobj`/`ldfld`/`stfld` directly. Run with:

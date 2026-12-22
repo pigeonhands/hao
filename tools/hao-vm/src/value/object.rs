@@ -203,14 +203,14 @@ impl From<ObjectState> for Value {
 /// object's type, then [`build`](ObjectBuilder::build).
 ///
 /// ```no_run
-/// # use hao_vm::{ObjectBuilder, Value};
-/// # fn demo(ty: hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>) -> Option<Value> {
-/// let this = ObjectBuilder::new(ty)
-///     .field_named("Health", Value::I32(100))?
-///     .field_named("Name", Value::Str("hero".into()))?
-///     .build();
-/// # Some(this)
-/// # }
+/// use hao_vm::{ObjectBuilder, Value};
+/// fn demo(ty: hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>) -> Option<Value> {
+///     let this = ObjectBuilder::new(ty)
+///         .field_named("Health", Value::I32(100))?
+///         .field_named("Name", Value::Str("hero".into()))?
+///         .build();
+///     Some(this)
+/// }
 /// ```
 pub struct ObjectBuilder {
     state: ObjectState,
