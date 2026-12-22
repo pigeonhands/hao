@@ -7,12 +7,14 @@
 //! ```no_run
 //! use hao_il2cpp::{generate, Game};
 //!
-//! let game = Game::open("path/to/game")?;
-//! for assembly in generate(game.metadata(), game.binary())? {
-//!     println!("{}: {} types", assembly.file_name, assembly.module.types.len());
-//!     assembly.module.write_to_path(format!("out/{}", assembly.file_name))?;
+//! fn main() -> Result<(), hao_il2cpp::Error> {
+//!     let game = Game::open("path/to/game")?;
+//!     for assembly in generate(game.metadata(), game.binary())? {
+//!         println!("{}: {} types", assembly.file_name, assembly.module.types.len());
+//!         assembly.module.write_to_path(format!("out/{}", assembly.file_name))?;
+//!     }
+//!     Ok(())
 //! }
-//! # Ok::<(), hao_il2cpp::Error>(())
 //! ```
 
 use std::collections::HashMap;

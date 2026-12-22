@@ -7,16 +7,18 @@
 //! ```no_run
 //! use hao_il2cpp::Game;
 //!
-//! let game = Game::open("path/to/game")?;
-//! let player = game.find_type("PlayerController").expect("no such type");
-//! println!("{} : {:?}", player.full_name(), player.base_type_name());
-//! for field in player.fields() {
-//!     println!("    {field}"); // `float speed`, `static int count = 3`
+//! fn main() -> Result<(), hao_il2cpp::Error> {
+//!     let game = Game::open("path/to/game")?;
+//!     let player = game.find_type("PlayerController").expect("no such type");
+//!     println!("{} : {:?}", player.full_name(), player.base_type_name());
+//!     for field in player.fields() {
+//!         println!("    {field}"); // `float speed`, `static int count = 3`
+//!     }
+//!     if let Some(update) = player.find_method("Update") {
+//!         println!("Update is at {:#x?}", update.code_address());
+//!     }
+//!     Ok(())
 //! }
-//! if let Some(update) = player.find_method("Update") {
-//!     println!("Update is at {:#x?}", update.code_address());
-//! }
-//! # Ok::<(), hao_il2cpp::Error>(())
 //! ```
 
 use std::{
@@ -321,13 +323,15 @@ impl<'g> TypeView<'g> {
     /// The properties the type declares, in declaration order.
     ///
     /// ```no_run
-    /// let game = hao_il2cpp::Game::open("path/to/Game")?;
-    /// let player = game.find_type("Player").unwrap();
-    /// for property in player.properties() {
-    ///     let getter = property.getter().map(|m| m.name());
-    ///     println!("{} (get: {getter:?})", property.name());
+    /// fn main() -> Result<(), hao_il2cpp::Error> {
+    ///     let game = hao_il2cpp::Game::open("path/to/Game")?;
+    ///     let player = game.find_type("Player").unwrap();
+    ///     for property in player.properties() {
+    ///         let getter = property.getter().map(|m| m.name());
+    ///         println!("{} (get: {getter:?})", property.name());
+    ///     }
+    ///     Ok(())
     /// }
-    /// # Ok::<(), hao_il2cpp::Error>(())
     /// ```
     pub fn properties(&self) -> impl Iterator<Item = PropertyView<'g>> + 'g {
         let game = self.game;

@@ -13,21 +13,21 @@
 //! [`hao::TypeRegistry`]) variant:
 //!
 //! ```no_run
-//! # mod demo {
-//! use hao_mono_unity::field;
-//! use hao_mono_unity::field::FieldOf;
-//! use hao_mono_unity::Vector3;
-//! use hao_mono_unity::unity::UnityType;
-//! use hao_runtime::{Result, Runtime};
+//! mod demo {
+//!     use hao_mono_unity::field;
+//!     use hao_mono_unity::field::FieldOf;
+//!     use hao_mono_unity::Vector3;
+//!     use hao_mono_unity::unity::UnityType;
+//!     use hao_runtime::{Result, Runtime};
 //!
-//! static LOCAL_SCALE: FieldOf<Vector3> = field!(UnityType::Transform, "m_LocalScale");
+//!     static LOCAL_SCALE: FieldOf<Vector3> = field!(UnityType::Transform, "m_LocalScale");
 //!
-//! /// # Safety
-//! /// `transform` must be a live `UnityEngine.Transform`.
-//! pub unsafe fn set_scale(rt: &Runtime, transform: usize, scale: Vector3) -> Result<()> {
-//!     unsafe { LOCAL_SCALE.bind(rt, transform) }?.set(scale)
+//!     /// # Safety
+//!     /// `transform` must be a live `UnityEngine.Transform`.
+//!     pub unsafe fn set_scale(rt: &Runtime, transform: usize, scale: Vector3) -> Result<()> {
+//!         unsafe { LOCAL_SCALE.bind(rt, transform) }?.set(scale)
+//!     }
 //! }
-//! # }
 //! ```
 
 use std::marker::PhantomData;
@@ -95,9 +95,9 @@ impl<T: Copy> FieldOf<T> {
 /// the binding's declared type.
 ///
 /// ```no_run
-/// # use hao_mono_unity::{field, Vector3};
-/// # use hao_mono_unity::field::FieldOf;
-/// # use hao_mono_unity::unity::UnityType;
+/// use hao_mono_unity::{field, Vector3};
+/// use hao_mono_unity::field::FieldOf;
+/// use hao_mono_unity::unity::UnityType;
 /// static LOCAL_SCALE: FieldOf<Vector3> = field!(UnityType::Transform, "m_LocalScale");
 /// ```
 #[macro_export]

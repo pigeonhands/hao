@@ -16,14 +16,15 @@ impl Method {
     /// original or returns.
     ///
     /// ```no_run
-    /// # use hao_il2cpp_runtime::Il2Cpp;
-    /// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
-    /// let damage = il2cpp
-    ///     .class("Assembly-CSharp", "Actors", "PlayerHealth")?
-    ///     .method("DamagePlayer", 3)?;
-    /// let hook = damage.hook_void_block()?;
-    /// hook.set_blocked(true); // godmode — DamagePlayer is now a no-op
-    /// # Ok(()) }
+    /// use hao_il2cpp_runtime::Il2Cpp;
+    /// fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+    ///     let damage = il2cpp
+    ///         .class("Assembly-CSharp", "Actors", "PlayerHealth")?
+    ///         .method("DamagePlayer", 3)?;
+    ///     let hook = damage.hook_void_block()?;
+    ///     hook.set_blocked(true); // godmode — DamagePlayer is now a no-op
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// Only on x86_64, where the hook saves and restores the argument

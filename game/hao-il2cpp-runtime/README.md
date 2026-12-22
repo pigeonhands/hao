@@ -54,9 +54,13 @@ assemblies, and what `Binary::method_pointer` maps to a static address offline. 
 mirror, so a token read from those assemblies (or shown in ILSpy) calls live:
 
 ```rust
+use hao_il2cpp_runtime::{Il2Cpp, Object, Result};
+
 // `token` is the MethodDef token hao-il2cpp emits for the method.
-let heal = il2cpp.method("Assembly-CSharp", token)?;
-let healed: i32 = heal.call((player, 10.0f32, true))?; // instance first, typed + checked
+fn heal(il2cpp: &'static Il2Cpp, token: u32, player: Object) -> Result<i32> {
+    let heal = il2cpp.method("Assembly-CSharp", token)?;
+    heal.call((player, 10.0f32, true)) // instance first, typed + checked
+}
 ```
 
 This crate is the engine-agnostic layer. [`hao-il2cpp-unity`](../hao-il2cpp-unity) builds typed
@@ -83,6 +87,8 @@ options. Class, method and field names come from the game's metadata, which
 Managed structs are passed as `#[repr(C)]` Rust structs that implement `Il2CppValue`:
 
 ```rust
+use hao_il2cpp_runtime::{Il2CppValue, TypeInfo};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vector2 { x: f32, y: f32 }
@@ -122,8 +128,8 @@ is made with the `unsafe` `Object::from_ptr`.
 The game binary is found at runtime, whatever it's called (`GameAssembly.so`, `GameAssembly.dll`):
 `find_game_assembly(dir)` in a game folder, `loaded_game_assembly()` in the running process.
 
-Status: native Linux games with `LD_PRELOAD` so far. A Windows build of a game running under
-Proton is detected and reported as unsupported for now: its `GameAssembly.dll` is loaded by
+Status: native Linux games with `LD_PRELOAD`. A Windows build of a game running under
+Proton is detected and reported as unsupported: its `GameAssembly.dll` is loaded by
 Wine rather than `dlopen`, and uses the Windows calling convention.
 
 ## Logging
@@ -133,7 +139,9 @@ installed and removed, lookups) go through [`tracing`](https://crates.io/crates/
 is printed unless the mod installs a subscriber, e.g. with `tracing-subscriber`:
 
 ```rust
-let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+use tracing_subscriber::EnvFilter;
+
+let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
 let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
 ```
 

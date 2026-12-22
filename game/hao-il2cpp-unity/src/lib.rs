@@ -37,12 +37,14 @@ pub mod egui {
     //! ```no_run
     //! use hao_il2cpp_unity::egui;
     //!
-    //! egui::on_egui(|ctx| {
-    //!     egui::Window::new("my mod").show(ctx, |ui| {
-    //!         ui.label("hello from Rust");
-    //!     });
-    //! })?;
-    //! # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+    //! fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+    //!     egui::on_egui(|ctx| {
+    //!         egui::Window::new("my mod").show(ctx, |ui| {
+    //!             ui.label("hello from Rust");
+    //!         });
+    //!     })?;
+    //!     Ok(())
+    //! }
     //! ```
     pub use crate::egui_backend::{
         on_egui, register_user_texture, set_ui_scale, ui_scale, unregister_user_texture,
@@ -169,14 +171,16 @@ pub mod screen {
 /// ```no_run
 /// use hao_il2cpp_unity::{input, on_update, time, KeyCode};
 ///
-/// on_update(|| {
-///     // F2 toggles slow motion.
-///     if input::key_down(KeyCode::F2).unwrap_or(false) {
-///         let scale = time::scale().unwrap_or(1.0);
-///         let _ = time::set_scale(if scale < 1.0 { 1.0 } else { 0.25 });
-///     }
-/// })?;
-/// # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+/// fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+///     on_update(|| {
+///         // F2 toggles slow motion.
+///         if input::key_down(KeyCode::F2).unwrap_or(false) {
+///             let scale = time::scale().unwrap_or(1.0);
+///             let _ = time::set_scale(if scale < 1.0 { 1.0 } else { 0.25 });
+///         }
+///     })?;
+///     Ok(())
+/// }
 /// ```
 pub mod input {
     use super::*;
@@ -235,3 +239,8 @@ pub fn check_bindings() -> Vec<(String, Error)> {
     application::application_bindings_check(&mut out);
     out
 }
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -4,16 +4,18 @@
 //! ```no_run
 //! use hao_il2cpp_unity::{gl, on_render, Color, Vector3};
 //!
-//! on_render(|_camera| {
-//!     gl::load_pixel_matrix(0.0, 1920.0, 0.0, 1080.0);
-//!     gl::draw(gl::Mode::Triangles, || {
-//!         gl::color(Color::rgb(1.0, 0.0, 0.0));
-//!         gl::vertex(16.0, 16.0);
-//!         gl::vertex(216.0, 16.0);
-//!         gl::vertex(16.0, 116.0);
-//!     });
-//! })?;
-//! # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+//! fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+//!     on_render(|_camera| {
+//!         gl::load_pixel_matrix(0.0, 1920.0, 0.0, 1080.0);
+//!         gl::draw(gl::Mode::Triangles, || {
+//!             gl::color(Color::rgb(1.0, 0.0, 0.0));
+//!             gl::vertex(16.0, 16.0);
+//!             gl::vertex(216.0, 16.0);
+//!             gl::vertex(16.0, 116.0);
+//!         });
+//!     })?;
+//!     Ok(())
+//! }
 //! ```
 //!
 //! An egui (or other GPU UI) backend would translate its tessellated output into

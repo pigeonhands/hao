@@ -47,3 +47,8 @@ pub use field::FieldOf;
 pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
 pub use hao_runtime::{runtime, set_runtime, Runtime};
 pub use unity::UnityType;
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

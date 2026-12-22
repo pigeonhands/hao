@@ -15,14 +15,15 @@ const ARRAY_LENGTH_OFFSET: usize = 3 * std::mem::size_of::<usize>();
 /// ```no_run
 /// use hao_il2cpp_runtime::{Array, Il2Cpp};
 ///
-/// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
-/// let bytes = il2cpp.byte_array(&[1, 2, 3])?;
-/// // SAFETY: a `byte[]`, just made.
-/// let bytes = unsafe { Array::<u8>::from_object(bytes) };
-/// assert_eq!(bytes.len(), 3);
-/// assert_eq!(bytes.get(1), Some(2));
-/// assert_eq!(bytes.to_vec(), [1, 2, 3]);
-/// # Ok(()) }
+/// fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+///     let bytes = il2cpp.byte_array(&[1, 2, 3])?;
+///     // SAFETY: a `byte[]`, just made.
+///     let bytes = unsafe { Array::<u8>::from_object(bytes) };
+///     assert_eq!(bytes.len(), 3);
+///     assert_eq!(bytes.get(1), Some(2));
+///     assert_eq!(bytes.to_vec(), [1, 2, 3]);
+///     Ok(())
+/// }
 /// ```
 #[repr(transparent)]
 pub struct Array<T> {
@@ -51,12 +52,13 @@ impl<T: Copy> Array<T> {
     /// ```no_run
     /// use hao_il2cpp_runtime::{Array, Il2Cpp};
     ///
-    /// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
-    /// let int32 = il2cpp.class("mscorlib", "System", "Int32")?;
-    /// // SAFETY: an `int` is laid out as an `i32`.
-    /// let triangle = unsafe { Array::new(il2cpp, int32, &[0i32, 1, 2]) }?;
-    /// assert_eq!(triangle.to_vec(), [0, 1, 2]);
-    /// # Ok(()) }
+    /// fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+    ///     let int32 = il2cpp.class("mscorlib", "System", "Int32")?;
+    ///     // SAFETY: an `int` is laid out as an `i32`.
+    ///     let triangle = unsafe { Array::new(il2cpp, int32, &[0i32, 1, 2]) }?;
+    ///     assert_eq!(triangle.to_vec(), [0, 1, 2]);
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// # Safety

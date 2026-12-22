@@ -156,13 +156,14 @@ impl Method {
     /// original code with.
     ///
     /// ```no_run
-    /// # use hao_il2cpp_runtime::{Il2Cpp, Object, Original};
-    /// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
-    /// let heal = il2cpp.class("Assembly-CSharp", "Game", "PlayerHealth")?.method("Heal", 2)?;
-    /// heal.hook(|this: Object, amount: f32, overheal: bool, original: Original<_, i32>| {
-    ///     original.call((this, amount * 2.0, overheal))
-    /// })?;
-    /// # Ok(()) }
+    /// use hao_il2cpp_runtime::{Il2Cpp, Object, Original};
+    /// fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+    ///     let heal = il2cpp.class("Assembly-CSharp", "Game", "PlayerHealth")?.method("Heal", 2)?;
+    ///     heal.hook(|this: Object, amount: f32, overheal: bool, original: Original<_, i32>| {
+    ///         original.call((this, amount * 2.0, overheal))
+    ///     })?;
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// A managed exception thrown by the original method passes through the

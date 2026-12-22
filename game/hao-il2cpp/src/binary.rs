@@ -7,17 +7,19 @@
 //! ```no_run
 //! use hao_il2cpp::{AnyImage, Binary, Metadata};
 //!
-//! let metadata = Metadata::from_path("Game_Data/il2cpp_data/Metadata/global-metadata.dat")?;
-//! let bytes = std::fs::read("GameAssembly.so")?;
-//! let image = AnyImage::load(&bytes).expect("not an ELF or PE file");
-//! let binary = Binary::read(&image, &metadata)?;
+//! fn main() -> Result<(), hao_il2cpp::Error> {
+//!     let metadata = Metadata::from_path("Game_Data/il2cpp_data/Metadata/global-metadata.dat")?;
+//!     let bytes = std::fs::read("GameAssembly.so")?;
+//!     let image = AnyImage::load(&bytes).expect("not an ELF or PE file");
+//!     let binary = Binary::read(&image, &metadata)?;
 //!
-//! // A field's type index points into the binary's type table.
-//! let field = &metadata.fields[0];
-//! if let Some(ty) = binary.type_at(field.type_index) {
-//!     println!("{} {}", ty.name(&metadata), metadata.string(field.name_index));
+//!     // A field's type index points into the binary's type table.
+//!     let field = &metadata.fields[0];
+//!     if let Some(ty) = binary.type_at(field.type_index) {
+//!         println!("{} {}", ty.name(&metadata), metadata.string(field.name_index));
+//!     }
+//!     Ok(())
 //! }
-//! # Ok::<(), hao_il2cpp::Error>(())
 //! ```
 
 pub use pewter::image::{ElfImage, LoadedImage, PeImage};

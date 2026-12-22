@@ -220,15 +220,17 @@ object_type!(
     /// ```no_run
     /// use hao_il2cpp_unity::{ComponentType, GameObject, Transform, Vector3};
     ///
-    /// // A new object, parented under the game's player.
-    /// let marker = GameObject::new("marker")?;
-    /// if let Some(player) = GameObject::find("Player")? {
-    ///     marker.transform()?.set_parent(player.transform()?, false)?;
-    ///     marker.transform()?.set_local_position(Vector3::UP * 2.0)?;
-    ///     let tf: Option<Transform> = player.get_component()?;
-    ///     println!("player at {:?}", tf.unwrap().position()?);
+    /// fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+    ///     // A new object, parented under the game's player.
+    ///     let marker = GameObject::new("marker")?;
+    ///     if let Some(player) = GameObject::find("Player")? {
+    ///         marker.transform()?.set_parent(player.transform()?, false)?;
+    ///         marker.transform()?.set_local_position(Vector3::UP * 2.0)?;
+    ///         let tf: Option<Transform> = player.get_component()?;
+    ///         println!("player at {:?}", tf.unwrap().position()?);
+    ///     }
+    ///     Ok(())
     /// }
-    /// # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
     /// ```
     GameObject = "UnityEngine.CoreModule" "UnityEngine" "GameObject"
 );

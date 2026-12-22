@@ -5,10 +5,10 @@
 Read Unity Il2Cpp games and regenerate their .NET assemblies with [`hao`](../hao): typed
 declaration ("dummy") DLLs to browse in ILSpy and compile against. Calling the game at runtime is
 done from Rust with [`hao-il2cpp-runtime`](../hao-il2cpp-runtime), not a managed C# host — so
-these assemblies are reference artifacts, and the execution path is Rust rather than
-Il2CppInterop-style managed proxies.
+these assemblies are reference artifacts, and the execution path is Rust rather than managed
+proxy classes.
 
-**Work in progress.** What's here so far:
+**Work in progress.** What's here:
 
 - [x] `global-metadata.dat` reader for metadata **v29** (Unity 2021.2 – 2023.x) and **v39**
       (Unity 6): images, assemblies, types, methods, fields, parameters, properties, events and
@@ -31,34 +31,37 @@ Il2CppInterop-style managed proxies.
       and hooks run through [`hao-il2cpp-runtime`](../hao-il2cpp-runtime)'s typed `call`/`hook`,
       and the `(image, token)` identity each method carries resolves to a live `MethodInfo` with
       `Il2Cpp::method(image, token)` — the online mirror of `Binary::method_pointer`. A managed
-      C#-consumer stack à la Il2CppInterop is intentionally out of scope.
+      C# stack that consumes the assemblies at runtime is intentionally out of scope.
 
-```rust
+```rust,no_run
 use hao_il2cpp::Game;
 
-let game = Game::open("path/to/game")?; // the folder with GameAssembly.so and <Game>_Data
+fn main() -> hao_il2cpp::Result<()> {
+    let game = Game::open("path/to/game")?; // the folder with GameAssembly.so and <Game>_Data
 
-let health = game.find_type("Assets.Scripts.Inventory__Items__Pickups.PlayerHealth").unwrap();
-println!("{} in {}", health.full_name(), health.image_name());
-for field in health.fields() {
-    println!("    {}", field); // `static int maxMaxHp`, `float shield`, ...
-}
-for method in health.methods() {
-    // The whole signature via Display...
-    println!("    {}", method); // `int Heal(float amount, bool allowOverheal)`
-
-    // ...or each part on its own: name, static flag, return type, and the
-    // parameters with their own names and types.
-    println!("      name:    {}", method.name());        // "Heal"
-    println!("      static:  {}", method.is_static());
-    println!("      returns: {}", method.return_type_name());
-    for parameter in method.parameters() {
-        println!("      param:   {} {}", parameter.type_name(), parameter.name());
+    let health = game.find_type("Assets.Scripts.Inventory__Items__Pickups.PlayerHealth").unwrap();
+    println!("{} in {}", health.full_name(), health.image_name());
+    for field in health.fields() {
+        println!("    {}", field); // `static int maxMaxHp`, `float shield`, ...
     }
-}
+    for method in health.methods() {
+        // The whole signature via Display...
+        println!("    {}", method); // `int Heal(float amount, bool allowOverheal)`
 
-// One declaration assembly per image, for ILSpy or to compile against.
-game.write_assemblies("out")?;
+        // ...or each part on its own: name, static flag, return type, and the
+        // parameters with their own names and types.
+        println!("      name:    {}", method.name());        // "Heal"
+        println!("      static:  {}", method.is_static());
+        println!("      returns: {}", method.return_type_name());
+        for parameter in method.parameters() {
+            println!("      param:   {} {}", parameter.type_name(), parameter.name());
+        }
+    }
+
+    // One declaration assembly per image, for ILSpy or to compile against.
+    game.write_assemblies("out")?;
+    Ok(())
+}
 ```
 
 ### Declaration assemblies

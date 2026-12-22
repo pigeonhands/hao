@@ -13,24 +13,24 @@
 //! `hao::TypeRegistry`) variant:
 //!
 //! ```no_run
-//! # mod demo {
-//! use hao_mono_unity::unity::UnityType;
-//! use hao_mono_unity::Vector3;
-//! use hao_runtime::{Result, Runtime};
+//! mod demo {
+//!     use hao_mono_unity::unity::UnityType;
+//!     use hao_mono_unity::Vector3;
+//!     use hao_runtime::{Result, Runtime};
 //!
-//! hao_runtime::bindings! {
-//!     TRANSFORM_GET_POSITION: UnityType::Transform, "get_position" 0;
-//!     TRANSFORM_SET_POSITION: UnityType::Transform, "set_position" 1;
-//!     // Blit(Texture, RenderTexture), not Blit(Texture, Material).
-//!     BLIT: UnityType::Graphics, "Blit" ("UnityEngine.Texture", "UnityEngine.RenderTexture");
-//! }
+//!     hao_runtime::bindings! {
+//!         TRANSFORM_GET_POSITION: UnityType::Transform, "get_position" 0;
+//!         TRANSFORM_SET_POSITION: UnityType::Transform, "set_position" 1;
+//!         // Blit(Texture, RenderTexture), not Blit(Texture, Material).
+//!         BLIT: UnityType::Graphics, "Blit" ("UnityEngine.Texture", "UnityEngine.RenderTexture");
+//!     }
 //!
-//! /// # Safety
-//! /// `transform` is the address of a live `UnityEngine.Transform`.
-//! pub unsafe fn get_position(rt: &Runtime, transform: usize) -> Result<Vector3> {
-//!     TRANSFORM_GET_POSITION.call_vector3(rt, transform as u64)
+//!     /// # Safety
+//!     /// `transform` is the address of a live `UnityEngine.Transform`.
+//!     pub unsafe fn get_position(rt: &Runtime, transform: usize) -> Result<Vector3> {
+//!         TRANSFORM_GET_POSITION.call_vector3(rt, transform as u64)
+//!     }
 //! }
-//! # }
 //! ```
 
 pub use hao_runtime::binding::{Binding, FromReturnRegister};

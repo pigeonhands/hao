@@ -152,20 +152,21 @@ impl Method {
     /// layout of their fields.
     ///
     /// ```no_run
-    /// # use hao_il2cpp_runtime::Il2Cpp;
-    /// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
-    /// let heal = il2cpp
-    ///     .class("Assembly-CSharp", "Game", "PlayerHealth")?
-    ///     .method("Heal", 2)?;
-    /// heal.hook_generic(|original, meta, regs| {
-    ///     // Read the second declared parameter (index 1 if instance method,
-    ///     // since index 0 is `this`).
-    ///     let amount = regs.read_int(1);
-    ///     // Double it and pass through to the original.
-    ///     regs.write_int(1, amount * 2);
-    ///     hooking::DispatchResult::Passthrough
-    /// })?;
-    /// # Ok(()) }
+    /// use hao_il2cpp_runtime::Il2Cpp;
+    /// fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+    ///     let heal = il2cpp
+    ///         .class("Assembly-CSharp", "Game", "PlayerHealth")?
+    ///         .method("Heal", 2)?;
+    ///     heal.hook_generic(|original, meta, regs| {
+    ///         // Read the second declared parameter (index 1 if instance method,
+    ///         // since index 0 is `this`).
+    ///         let amount = regs.read_int(1);
+    ///         // Double it and pass through to the original.
+    ///         regs.write_int(1, amount * 2);
+    ///         hooking::DispatchResult::Passthrough
+    ///     })?;
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// Parameters are placed by the calling convention of the game's code

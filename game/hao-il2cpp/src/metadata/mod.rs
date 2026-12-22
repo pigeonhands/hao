@@ -23,16 +23,18 @@
 //! ```no_run
 //! use hao_il2cpp::Metadata;
 //!
-//! let metadata = Metadata::from_path("Game_Data/il2cpp_data/Metadata/global-metadata.dat")?;
-//! println!("metadata v{}", metadata.version);
-//! for image in &metadata.images {
-//!     println!("{}:", metadata.image_name(image));
-//!     for index in metadata.image_types(image) {
-//!         let ty = &metadata.type_definitions[index as usize];
-//!         println!("    {} ({} methods)", metadata.type_full_name(index), ty.method_count);
+//! fn main() -> Result<(), hao_il2cpp::Error> {
+//!     let metadata = Metadata::from_path("Game_Data/il2cpp_data/Metadata/global-metadata.dat")?;
+//!     println!("metadata v{}", metadata.version);
+//!     for image in &metadata.images {
+//!         println!("{}:", metadata.image_name(image));
+//!         for index in metadata.image_types(image) {
+//!             let ty = &metadata.type_definitions[index as usize];
+//!             println!("    {} ({} methods)", metadata.type_full_name(index), ty.method_count);
+//!         }
 //!     }
+//!     Ok(())
 //! }
-//! # Ok::<(), hao_il2cpp::Error>(())
 //! ```
 
 use std::collections::HashMap;

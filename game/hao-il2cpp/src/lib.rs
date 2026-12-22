@@ -9,13 +9,15 @@
 //! ```no_run
 //! use hao_il2cpp::Game;
 //!
-//! let game = Game::open("path/to/game")?;
-//! let string = game.find_type("System.String").unwrap();
-//! for method in string.methods() {
-//!     println!("{}", method); // `static string Concat(string str0, string str1)`
+//! fn main() -> Result<(), hao_il2cpp::Error> {
+//!     let game = Game::open("path/to/game")?;
+//!     let string = game.find_type("System.String").unwrap();
+//!     for method in string.methods() {
+//!         println!("{}", method); // `static string Concat(string str0, string str1)`
+//!     }
+//!     game.write_assemblies("out")?;
+//!     Ok(())
 //! }
-//! game.write_assemblies("out")?;
-//! # Ok::<(), hao_il2cpp::Error>(())
 //! ```
 //!
 //! Underneath, [`Metadata`] reads `global-metadata.dat`, [`Binary`] reads the
@@ -43,3 +45,8 @@ pub use game::{FieldView, Game, MethodView, ParameterView, PropertyView, TypeVie
 pub use generate::{generate, GeneratedAssembly};
 pub use metadata::Metadata;
 pub use pewter::image::{AnyImage, ElfImage, PeImage};
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

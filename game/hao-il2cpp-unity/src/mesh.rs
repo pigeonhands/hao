@@ -8,21 +8,23 @@
 //! ```no_run
 //! use hao_il2cpp_unity::{gl, on_render, Color, Material, Matrix4x4, Mesh, Shader, Vector3};
 //!
-//! let material = Material::new(Shader::find("Sprites/Default")?.unwrap())?;
-//! let triangle = Mesh::new()?;
-//! triangle.set_vertices(&[
-//!     Vector3::new(16.0, 16.0, 0.0),
-//!     Vector3::new(216.0, 16.0, 0.0),
-//!     Vector3::new(16.0, 116.0, 0.0),
-//! ])?;
-//! triangle.set_colors(&[Color::RED; 3])?;
-//! triangle.set_triangles(&[0, 1, 2])?;
-//! on_render(move |_camera| {
-//!     let _ = gl::load_pixel_matrix(0.0, 1920.0, 0.0, 1080.0);
-//!     let _ = material.set_pass(0);
-//!     let _ = triangle.draw_now(Matrix4x4::IDENTITY);
-//! })?;
-//! # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+//! fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+//!     let material = Material::new(Shader::find("Sprites/Default")?.unwrap())?;
+//!     let triangle = Mesh::new()?;
+//!     triangle.set_vertices(&[
+//!         Vector3::new(16.0, 16.0, 0.0),
+//!         Vector3::new(216.0, 16.0, 0.0),
+//!         Vector3::new(16.0, 116.0, 0.0),
+//!     ])?;
+//!     triangle.set_colors(&[Color::RED; 3])?;
+//!     triangle.set_triangles(&[0, 1, 2])?;
+//!     on_render(move |_camera| {
+//!         let _ = gl::load_pixel_matrix(0.0, 1920.0, 0.0, 1080.0);
+//!         let _ = material.set_pass(0);
+//!         let _ = triangle.draw_now(Matrix4x4::IDENTITY);
+//!     })?;
+//!     Ok(())
+//! }
 //! ```
 //!
 //! (Objects kept between frames, as the two above are, need a

@@ -55,21 +55,23 @@ impl OverlayCanvas {
 /// use hao_il2cpp_unity::{gl, on_render, screen, Color, OverlaySurface};
 /// use std::sync::Mutex;
 ///
-/// let surface = Mutex::new(OverlaySurface::new("my-overlay"));
-/// on_render(move |_camera| {
-///     let (w, h) = screen::size().unwrap();
-///     let mut surface = surface.lock().unwrap();
-///     let _ = surface.draw((w, h), Color::CLEAR, || {
-///         gl::load_pixel_matrix(0.0, w as f32, 0.0, h as f32);
-///         gl::draw(gl::Mode::Quads, || {
-///             gl::color(Color::RED);
-///             for (x, y) in [(10.0, 10.0), (110.0, 10.0), (110.0, 60.0), (10.0, 60.0)] {
-///                 let _ = gl::vertex(x, y);
-///             }
-///         })
-///     });
-/// })?;
-/// # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+/// fn main() -> Result<(), hao_il2cpp_unity::runtime::Error> {
+///     let surface = Mutex::new(OverlaySurface::new("my-overlay"));
+///     on_render(move |_camera| {
+///         let (w, h) = screen::size().unwrap();
+///         let mut surface = surface.lock().unwrap();
+///         let _ = surface.draw((w, h), Color::CLEAR, || {
+///             gl::load_pixel_matrix(0.0, w as f32, 0.0, h as f32);
+///             gl::draw(gl::Mode::Quads, || {
+///                 gl::color(Color::RED);
+///                 for (x, y) in [(10.0, 10.0), (110.0, 10.0), (110.0, 60.0), (10.0, 60.0)] {
+///                     let _ = gl::vertex(x, y);
+///                 }
+///             })
+///         });
+///     })?;
+///     Ok(())
+/// }
 /// ```
 pub struct OverlaySurface {
     name: String,

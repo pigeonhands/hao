@@ -27,19 +27,19 @@
 //! ```no_run
 //! use hao_il2cpp_runtime::{Il2Cpp, Il2CppString};
 //!
-//! # fn main() -> hao_il2cpp_runtime::Result<()> {
-//! let il2cpp = Il2Cpp::load("Game/GameAssembly.so")?;
-//! il2cpp.init_standalone("Game/Game_Data/il2cpp_data")?;
+//! fn main() -> hao_il2cpp_runtime::Result<()> {
+//!     let il2cpp = Il2Cpp::load("Game/GameAssembly.so")?;
+//!     il2cpp.init_standalone("Game/Game_Data/il2cpp_data")?;
 //!
-//! let concat = il2cpp
-//!     .class("mscorlib", "System", "String")?
-//!     .methods()
-//!     .find(|m| m.signature() == "static System.String Concat(System.String, System.String)")
-//!     .expect("String.Concat(string, string)");
-//! let joined: Il2CppString = concat.call((il2cpp.string("Kia ")?, il2cpp.string("ora")?))?;
-//! assert_eq!(joined.to_rust().as_deref(), Some("Kia ora"));
-//! # Ok(())
-//! # }
+//!     let concat = il2cpp
+//!         .class("mscorlib", "System", "String")?
+//!         .methods()
+//!         .find(|m| m.signature() == "static System.String Concat(System.String, System.String)")
+//!         .expect("String.Concat(string, string)");
+//!     let joined: Il2CppString = concat.call((il2cpp.string("Kia ")?, il2cpp.string("ora")?))?;
+//!     assert_eq!(joined.to_rust().as_deref(), Some("Kia ora"));
+//!     Ok(())
+//! }
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -885,7 +885,7 @@ pub unsafe fn write_field<T: Copy>(object: Object, offset: usize, value: T) {
 
 /// Inside a detour from [`Method::hook_raw`], gets the function that calls the
 /// original method. Must be the first thing the detour does. Re-exported from
-/// [`hooking`], where the macro now lives.
+/// [`hooking`].
 pub use hooking::original;
 
 #[cfg(test)]
@@ -1167,3 +1167,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
