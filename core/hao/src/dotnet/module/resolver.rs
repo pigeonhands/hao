@@ -180,7 +180,7 @@ impl PathAssemblyResolver {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.is_dir())
-            .max_by_key(|p| parse_version(p))
+            .max_by_key(|p| framework_version_key(p))
     }
 
     fn find_path_for(&self, assembly_name: &str) -> Option<PathBuf> {
@@ -221,15 +221,28 @@ pub fn find_dotnet_root() -> Option<PathBuf> {
         .find(|root| root.join("shared").join("Microsoft.NETCore.App").is_dir())
 }
 
-fn parse_version(path: &Path) -> Vec<u32> {
-    path.file_name()
+/// The ordering key of a framework directory named by its version, such as
+/// `9.0.0` or `9.0.0-rc.1`: the numeric parts, then a release above its
+/// pre-releases, then the pre-release identifiers (numeric ones by value).
+fn framework_version_key(path: &Path) -> (Vec<u32>, bool, Vec<std::result::Result<u32, String>>) {
+    let name = path
+        .file_name()
         .and_then(|n| n.to_str())
-        .map(|n| {
-            n.split(['.', '-'])
-                .map(|p| p.parse().unwrap_or(0))
-                .collect()
-        })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let (numbers, prerelease) = match name.split_once('-') {
+        Some((numbers, prerelease)) => (numbers, Some(prerelease)),
+        None => (name, None),
+    };
+    let numbers = numbers
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect();
+    let identifiers = prerelease
+        .into_iter()
+        .flat_map(|prerelease| prerelease.split('.'))
+        .map(|part| part.parse().map_err(|_| part.to_string()))
+        .collect();
+    (numbers, prerelease.is_none(), identifiers)
 }
 
 impl AssemblyResolver for PathAssemblyResolver {
@@ -302,6 +315,16 @@ mod tests {
         };
         assert!(Shared::ptr_eq(&first, &second));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn framework_versions_order_releases_above_their_prereleases() {
+        let key = |name: &str| framework_version_key(Path::new(name));
+        assert!(key("9.0.0-rc.1") < key("9.0.0"));
+        assert!(key("9.0.0-preview.7") < key("9.0.0-rc.1"));
+        assert!(key("9.0.0-rc.2") < key("9.0.0-rc.10"));
+        assert!(key("8.0.11") < key("9.0.0-rc.1"));
+        assert!(key("9.0.2") < key("10.0.0"));
     }
 
     #[test]
