@@ -98,6 +98,7 @@ impl Protection for Arithmetic {
 ///
 /// Uses the default chain-length ceiling; [`mutate_constant_with_depth`] takes
 /// an explicit one.
+#[cfg(any(feature = "compressor", test))]
 pub(crate) fn mutate_constant(rng: &mut Random, value: i32) -> Vec<Instruction> {
     mutate_constant_with_depth(rng, value, MAX_DEPTH)
 }

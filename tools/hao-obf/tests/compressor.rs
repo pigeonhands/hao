@@ -6,6 +6,8 @@
 //! does not depend on any deobfuscator. Skips when the dotnet SDK (or the
 //! fixture) is unavailable.
 
+#![cfg(feature = "compressor")]
+
 use std::path::PathBuf;
 use std::process::Command;
 
