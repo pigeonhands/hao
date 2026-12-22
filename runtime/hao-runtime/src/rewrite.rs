@@ -93,30 +93,46 @@ pub use intercept::{arm as arm_interception, intercept_assembly};
 mod intercept {
     use std::{
         cell::Cell,
+        collections::HashMap,
         ffi::{c_char, c_int, c_void, CStr, CString, OsStr},
         os::unix::ffi::OsStrExt,
+        path::{Path, PathBuf},
         ptr::NonNull,
         sync::{
             atomic::{AtomicBool, Ordering},
-            Arc, OnceLock, RwLock,
+            Arc, Mutex, OnceLock, RwLock,
         },
     };
-
-    unsafe extern "C" {
-        fn memfd_create(name: *const c_char, flags: c_int) -> c_int;
-    }
 
     use crate::Result;
 
     type PatchFn = Box<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync>;
 
     struct Target {
-        /// The file name (not path) to match, e.g. `sts2.dll`.
-        basename: String,
+        /// Which files to rewrite: every file with this name (`sts2.dll`), or,
+        /// when it has a directory part, the one file at this path.
+        file: String,
         patch: PatchFn,
-        /// A `/proc/self/fd/{fd}` path to the rewritten copy, built on first
-        /// open (`None` if the rewrite failed: the original is served).
-        patched: OnceLock<Option<CString>>,
+        /// For each file rewritten so far, by canonical path: a
+        /// `/proc/self/fd/{fd}` path to its rewritten copy, built on first open
+        /// (`None` if the rewrite failed: the original is served).
+        patched: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<CString>>>>>,
+    }
+
+    impl Target {
+        /// Whether an open of `opened` (whose canonical path is `canonical`)
+        /// is for a file this target rewrites.
+        fn matches(&self, opened: &Path, canonical: &Path) -> bool {
+            let file = Path::new(&self.file);
+            if file
+                .parent()
+                .is_some_and(|parent| !parent.as_os_str().is_empty())
+            {
+                std::fs::canonicalize(file).is_ok_and(|file| file == canonical)
+            } else {
+                opened.file_name() == Some(file.as_os_str())
+            }
+        }
     }
 
     /// Registered targets. Held only to find a target, never while building,
@@ -147,26 +163,36 @@ mod intercept {
         }
     }
 
-    /// Serves a rewritten copy of `basename` (matched by file name) whenever the
-    /// runtime opens it. `patch` receives the original bytes and returns the
-    /// replacement (see [`patch_call`](super::patch_call)). Call it from a mod's
-    /// entry point, before the runtime loads the assembly.
+    /// Serves a rewritten copy of `file` whenever the runtime opens it. A bare
+    /// file name (`Game.dll`) matches every file of that name, each rewritten
+    /// from its own bytes; a path matches that one file, however the open spells
+    /// it. `patch` receives the original bytes and returns the replacement (see
+    /// [`patch_call`](super::patch_call)). Call it from a mod's entry point,
+    /// before the runtime loads the assembly.
+    ///
+    /// ```no_run
+    /// use hao_runtime::rewrite::{intercept_assembly, patch_call};
+    ///
+    /// intercept_assembly("Game.dll", |original| {
+    ///     patch_call(original, "Game.Loop", "Tick", "libmymod.so", "my_mod_tick")
+    /// });
+    /// ```
     ///
     /// The file-open hooks are NOT installed immediately — they are armed by
     /// [`arm`] (called automatically from `coreclr_init_detour` after
     /// `coreclr_initialize` returns). This avoids the open/openat hooks
     /// interfering with `dlopen` during early game startup.
     pub fn intercept_assembly(
-        basename: &str,
+        file: &str,
         patch: impl Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync + 'static,
     ) {
         TARGETS
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::new(Target {
-                basename: basename.to_string(),
+                file: file.to_string(),
                 patch: Box::new(patch),
-                patched: OnceLock::new(),
+                patched: Mutex::new(HashMap::new()),
             }));
     }
 
@@ -258,18 +284,31 @@ mod intercept {
             return None;
         }
         let path = unsafe { CStr::from_ptr(path) };
-        let bytes = path.to_bytes();
-        let name = bytes.rsplit(|&b| b == b'/').next().unwrap_or(bytes);
-        let target = TARGETS
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let opened = Path::new(OsStr::from_bytes(path.to_bytes()));
+        let targets = TARGETS.read().unwrap_or_else(|e| e.into_inner());
+        // Most opens are for a file no target names: decide that from the
+        // name alone, without touching the file system.
+        let name = opened.file_name()?;
+        if !targets
             .iter()
-            .find(|target| target.basename.as_bytes() == name)?
+            .any(|target| Path::new(&target.file).file_name() == Some(name))
+        {
+            return None;
+        }
+        let canonical = std::fs::canonicalize(opened).unwrap_or_else(|_| opened.to_path_buf());
+        let target = targets
+            .iter()
+            .find(|target| target.matches(opened, &canonical))?
             .clone();
-        target
+        drop(targets);
+        let patched = target
             .patched
-            .get_or_init(|| build(path, &target.patch))
-            .clone()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(canonical)
+            .or_default()
+            .clone();
+        patched.get_or_init(|| build(path, &target.patch)).clone()
     }
 
     /// Reads the original assembly, rewrites it, and serves the copy from an
@@ -292,7 +331,8 @@ mod intercept {
                     return None;
                 }
             };
-        let fd = unsafe { memfd_create(c"hao-rewrite".as_ptr(), 0) };
+        // Close-on-exec: the copy is this process's, not its children's.
+        let fd = unsafe { libc::memfd_create(c"hao-rewrite".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             tracing::error!("memfd_create failed for {shown_path}");
             return None;
@@ -401,6 +441,76 @@ mod intercept {
             // Later opens reuse the rewritten copy.
             assert_eq!(redirect(path.as_ptr()), Some(served));
             assert_eq!(builds.load(Ordering::SeqCst), 1);
+            let _ = std::fs::remove_file(path.to_str().unwrap());
+        }
+
+        #[test]
+        fn files_sharing_a_name_are_each_rewritten_from_their_own_bytes() {
+            let name = format!("hao-rewrite-shared-{}.dll", std::process::id());
+            let directories = ["first", "second"].map(|directory| {
+                let directory = std::env::temp_dir()
+                    .join(format!("hao-rewrite-{directory}-{}", std::process::id()));
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(
+                    directory.join(&name),
+                    directory.to_string_lossy().as_bytes(),
+                )
+                .unwrap();
+                directory
+            });
+            intercept_assembly(&name, |original| Ok([original, b" patched"].concat()));
+            for directory in &directories {
+                let path = CString::new(directory.join(&name).to_string_lossy().into_owned());
+                let served = redirect(path.unwrap().as_ptr()).expect("the target is redirected");
+                assert_eq!(
+                    std::fs::read(served.to_str().unwrap()).unwrap(),
+                    [directory.to_string_lossy().as_bytes(), b" patched"].concat()
+                );
+            }
+            for directory in &directories {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+        }
+
+        #[test]
+        fn a_target_given_by_path_matches_that_file_only() {
+            let (name, path) = temp_assembly("by-path", b"original");
+            let elsewhere =
+                std::env::temp_dir().join(format!("hao-rewrite-elsewhere-{}", std::process::id()));
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::write(elsewhere.join(&name), b"other").unwrap();
+            intercept_assembly(path.to_str().unwrap(), |original| {
+                Ok([original, b" patched"].concat())
+            });
+            let served = redirect(path.as_ptr()).expect("the named file is redirected");
+            assert_eq!(
+                std::fs::read(served.to_str().unwrap()).unwrap(),
+                b"original patched"
+            );
+            let other = CString::new(elsewhere.join(&name).to_string_lossy().into_owned()).unwrap();
+            assert!(redirect(other.as_ptr()).is_none());
+            let _ = std::fs::remove_file(path.to_str().unwrap());
+            let _ = std::fs::remove_dir_all(elsewhere);
+        }
+
+        #[test]
+        fn the_rewritten_copy_is_not_inherited_by_child_processes() {
+            let (name, path) = temp_assembly("cloexec", b"original");
+            intercept_assembly(&name, |original| Ok(original.to_vec()));
+            let served = redirect(path.as_ptr()).expect("the target is redirected");
+            let fd: c_int = served
+                .to_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(
+                flags >= 0 && flags & libc::FD_CLOEXEC != 0,
+                "flags {flags:#x}"
+            );
             let _ = std::fs::remove_file(path.to_str().unwrap());
         }
 
