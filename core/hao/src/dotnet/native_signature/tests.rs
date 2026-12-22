@@ -1,9 +1,12 @@
-use native::{Signature, Struct, Type};
+use std::ffi::c_void;
+
+use native::abi::{CallPlan, Flavor, Loc, RetPlan};
+use native::{CallConv, Signature, Struct, Type};
 
 use crate::dotnet::entries::well_known::SystemType;
 use crate::dotnet::entries::{ClassLayout, Field, Method, TypeDef, TypeDefOrRef};
 use crate::dotnet::md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes};
-use crate::dotnet::signature::{FieldSig, MethodSig, SignatureFlags, TypeSig};
+use crate::dotnet::signature::{CallingConvention, FieldSig, MethodSig, SignatureFlags, TypeSig};
 use crate::error::HaoError;
 use crate::prelude::*;
 
@@ -265,19 +268,186 @@ fn shared_generic_code_is_refused() {
     assert!(why.starts_with("Method: a generic method"), "{why}");
 }
 
-#[test]
-fn a_struct_returned_through_memory_is_refused_only_with_this() {
-    let mut module = module();
-    let big = sequential(
-        &mut module,
+/// `struct Big { long a, b, c; }`: returned through a hidden pointer under
+/// every convention.
+fn big(module: &mut Module) -> Entry<TypeDef> {
+    sequential(
+        module,
         "Big",
         &[TypeSig::INT64, TypeSig::INT64, TypeSig::INT64],
-    );
-    let ret: Signature = static_method(by_value(&big), vec![TypeSig::INT32])
+    )
+}
+
+/// A function pointer's signature with the unmanaged `thiscall` convention:
+/// `this` is its first parameter.
+fn unmanaged_thiscall(ret: TypeSig, params: Vec<TypeSig>) -> MethodSig {
+    let mut signature = MethodSig::new_static(ret, params);
+    signature.calling_convention = CallingConvention::ThisCall;
+    signature
+}
+
+fn first_location(plan: &CallPlan, argument: usize) -> Loc {
+    plan.args[argument].pieces()[0].loc
+}
+
+#[test]
+fn a_static_method_takes_the_hidden_return_pointer_first() {
+    let mut module = module();
+    let big = big(&mut module);
+    let signature: Signature = static_method(by_value(&big), vec![TypeSig::INT32])
         .native_signature()
         .unwrap();
-    assert_eq!(ret.args(), [Type::I32]);
+    assert_eq!(signature.args(), [Type::I32]);
+    assert!(!signature.this_before_hidden_return());
+}
 
-    let why = refusal(instance_method(by_value(&big), vec![]).native_signature());
-    assert!(why.contains("passes `this` first"), "{why}");
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn an_instance_method_takes_this_before_the_hidden_return_pointer() {
+    let mut module = module();
+    let big = big(&mut module);
+    let signature = instance_method(by_value(&big), vec![TypeSig::INT32])
+        .native_signature()
+        .unwrap();
+    assert_eq!(signature.args(), [Type::Pointer, Type::I32]);
+    assert!(signature.this_before_hidden_return());
+
+    // `this`, the pointer, then the argument: the first three integer
+    // registers of either 64-bit convention.
+    let plan = CallPlan::new(&signature, Flavor::host());
+    assert_eq!(first_location(&plan, 0), Loc::Gpr(0));
+    assert_eq!(plan.ret, RetPlan::Indirect { loc: Loc::Gpr(1) });
+    assert_eq!(first_location(&plan, 1), Loc::Gpr(2));
+
+    // A value that comes back in a register is placed as it is without `this`.
+    let small = sequential(&mut module, "Small", &[TypeSig::INT32, TypeSig::INT32]);
+    let signature = instance_method(by_value(&small), vec![TypeSig::INT32])
+        .native_signature()
+        .unwrap();
+    let plan = CallPlan::new(&signature, Flavor::host());
+    assert!(matches!(plan.ret, RetPlan::Regs(_)), "{:?}", plan.ret);
+    assert_eq!(first_location(&plan, 1), Loc::Gpr(1));
+}
+
+#[test]
+fn an_explicit_this_goes_before_the_hidden_return_pointer() {
+    let mut module = module();
+    let big = big(&mut module);
+    let mut signature = MethodSig::new_static(by_value(&big), vec![TypeSig::OBJECT]);
+    signature.flags |= SignatureFlags::HAS_THIS | SignatureFlags::EXPLICIT_THIS;
+    let signature = signature.native_signature().unwrap();
+    assert_eq!(signature.args(), [Type::Pointer]);
+    assert!(signature.this_before_hidden_return());
+}
+
+#[repr(C)]
+#[derive(Debug, Default, PartialEq)]
+struct BigValue {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+/// What a compiler makes of an instance method `Big Scale(long factor)` on
+/// an object holding one `long`: `this`, the pointer the result is written
+/// through, then the argument.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn scale(this: *const i64, result: *mut BigValue, factor: i64) -> *mut BigValue {
+    let held = unsafe { *this };
+    unsafe {
+        result.write(BigValue {
+            a: held,
+            b: held * factor,
+            c: factor,
+        })
+    };
+    result
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn an_instance_method_returning_a_struct_through_memory_is_called() {
+    let mut module = module();
+    let big = big(&mut module);
+    let signature = instance_method(by_value(&big), vec![TypeSig::INT64])
+        .native_signature()
+        .unwrap();
+    let function = unsafe { native::Function::builder_at(scale as *const c_void) }
+        .signature(signature)
+        .build()
+        .unwrap();
+
+    let held = 7i64;
+    let (this, factor) = (&raw const held, 6i64);
+    let mut result = BigValue::default();
+    let arguments = [(&raw const this).cast(), (&raw const factor).cast()];
+    unsafe { function.call_raw(&arguments, (&raw mut result).cast()) }.unwrap();
+    assert_eq!(result, BigValue { a: 7, b: 42, c: 6 });
+}
+
+#[test]
+fn an_unmanaged_thiscall_is_a_member_function_on_windows() {
+    let mut module = module();
+    let big = big(&mut module);
+    let small = sequential(&mut module, "Small", &[TypeSig::INT32, TypeSig::INT32]);
+    let this = TypeSig::Ptr(Box::new(TypeSig::VOID));
+    let returning = |ret: &Entry<TypeDef>| {
+        unmanaged_thiscall(by_value(ret), vec![this.clone(), TypeSig::INT32])
+    };
+
+    // Win64: `this` in rcx, the pointer in rdx.
+    let signature = returning(&big)
+        .native_signature_for(CallConv::Win64, Flavor::Msvc)
+        .unwrap();
+    assert!(signature.this_before_hidden_return());
+    let plan = CallPlan::new(&signature, Flavor::Msvc);
+    assert_eq!(first_location(&plan, 0), Loc::Gpr(0));
+    assert_eq!(plan.ret, RetPlan::Indirect { loc: Loc::Gpr(1) });
+    assert_eq!(first_location(&plan, 1), Loc::Gpr(2));
+
+    // 32-bit `thiscall`: `this` in ecx, the pointer the first stack argument.
+    let signature = returning(&big)
+        .native_signature_for(CallConv::Cdecl, Flavor::Msvc)
+        .unwrap();
+    assert_eq!(signature.conv(), CallConv::Thiscall);
+    let plan = CallPlan::new(&signature, Flavor::Msvc);
+    assert_eq!(first_location(&plan, 0), Loc::Gpr(0));
+    assert_eq!(plan.ret, RetPlan::Indirect { loc: Loc::Stack(0) });
+    assert_eq!(first_location(&plan, 1), Loc::Stack(4));
+
+    // A member function returns even a small struct through the pointer,
+    // where a native signature returns it in a register.
+    for flavor in [Flavor::Msvc, Flavor::Windows] {
+        let why = refusal(returning(&small).native_signature_for(CallConv::Win64, flavor));
+        assert!(
+            why.contains("member function returns every struct"),
+            "{why}"
+        );
+    }
+    let scalar = unmanaged_thiscall(TypeSig::INT32, vec![this.clone()]);
+    assert!(scalar
+        .native_signature_for(CallConv::Win64, Flavor::Msvc)
+        .is_ok());
+}
+
+#[test]
+fn an_unmanaged_thiscall_is_a_c_function_elsewhere() {
+    let mut module = module();
+    let big = big(&mut module);
+    let small = sequential(&mut module, "Small", &[TypeSig::INT32, TypeSig::INT32]);
+    let this = TypeSig::Ptr(Box::new(TypeSig::VOID));
+
+    let signature = unmanaged_thiscall(by_value(&big), vec![this.clone()])
+        .native_signature_for(CallConv::SysV64, Flavor::Unix)
+        .unwrap();
+    assert!(!signature.this_before_hidden_return());
+    let plan = CallPlan::new(&signature, Flavor::Unix);
+    assert_eq!(plan.ret, RetPlan::Indirect { loc: Loc::Gpr(0) });
+    assert_eq!(first_location(&plan, 0), Loc::Gpr(1));
+
+    let signature = unmanaged_thiscall(by_value(&small), vec![this])
+        .native_signature_for(CallConv::SysV64, Flavor::Unix)
+        .unwrap();
+    let plan = CallPlan::new(&signature, Flavor::Unix);
+    assert!(matches!(plan.ret, RetPlan::Regs(_)), "{:?}", plan.ret);
 }

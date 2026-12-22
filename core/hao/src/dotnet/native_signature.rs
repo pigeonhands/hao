@@ -27,6 +27,23 @@
 //! - an explicit layout whose offsets aren't the C ones (a union, say);
 //! - a `Pack` or `Size` that changes the C layout (other than `Pack = 1`).
 //!
+//! # Methods
+//!
+//! An instance method takes `this` first. When its return value comes back
+//! through a hidden pointer, `this` still comes first and the pointer
+//! second, where a C function takes the pointer first: the signature says so
+//! with [`this_before_hidden_return`](native::SignatureBuilder::this_before_hidden_return),
+//! which every instance method's signature carries (it changes nothing for a
+//! value returned in registers). A signature whose `this` is written out as
+//! its first parameter (`explicit this`) is described the same way.
+//!
+//! An unmanaged `thiscall` signature, a function pointer's, is a C++ member
+//! function. On Windows it takes `this` before the hidden pointer too, and
+//! returns every struct through that pointer: one small enough for a
+//! register fails with [`HaoError::NotNative`], because a native signature
+//! returns it in the register. Elsewhere a member function is called as the
+//! C function with `this` as its first argument.
+//!
 //! A generic struct is laid out with its type arguments. A method of a
 //! generic type or a generic method, whose own signature uses type
 //! parameters, fails: its compiled code is shared between instantiations and
@@ -101,8 +118,21 @@ impl Method {
 impl MethodSig {
     /// The native signature of a method with this signature, in the
     /// platform's convention: `this` (for an instance method) is a pointer
-    /// argument before the others. See [`Method::native_signature`].
+    /// argument before the others, and before a hidden return pointer. See
+    /// [`Method::native_signature`].
     pub fn native_signature(&self) -> Result<Signature> {
+        self.native_signature_for(CallConv::default(), Flavor::host())
+    }
+
+    /// [`native_signature`](Self::native_signature) on a platform whose C
+    /// convention is `platform_convention` and whose compilers follow
+    /// `flavor`.
+    fn native_signature_for(
+        &self,
+        platform_convention: CallConv,
+        flavor: Flavor,
+    ) -> Result<Signature> {
+        let is_x86 = platform_convention.bits() == 32;
         let not_native = |reason: &str| HaoError::NotNative {
             type_name: String::new(),
             reason: reason.to_owned(),
@@ -126,21 +156,21 @@ impl MethodSig {
         }
         let conv = match self.calling_convention {
             CallingConvention::Default | CallingConvention::C => {
-                if cfg!(target_arch = "x86") && self.calling_convention == CallingConvention::C {
+                if is_x86 && self.calling_convention == CallingConvention::C {
                     CallConv::Cdecl
                 } else {
-                    CallConv::default()
+                    platform_convention
                 }
             }
-            CallingConvention::StdCall if cfg!(target_arch = "x86") => CallConv::Stdcall,
-            CallingConvention::ThisCall if cfg!(target_arch = "x86") => CallConv::Thiscall,
-            CallingConvention::FastCall if cfg!(target_arch = "x86") => CallConv::Fastcall,
+            CallingConvention::StdCall if is_x86 => CallConv::Stdcall,
+            CallingConvention::ThisCall if is_x86 => CallConv::Thiscall,
+            CallingConvention::FastCall if is_x86 => CallConv::Fastcall,
             // On x86-64 every one of these is the platform's convention, as
             // an unmanaged function pointer's default is everywhere.
             CallingConvention::StdCall
             | CallingConvention::ThisCall
             | CallingConvention::FastCall
-            | CallingConvention::Unmanaged => CallConv::default(),
+            | CallingConvention::Unmanaged => platform_convention,
             CallingConvention::VarArg => {
                 return Err(not_native("a vararg method has no fixed signature"));
             }
@@ -152,25 +182,43 @@ impl MethodSig {
                 return Err(not_native("not a method signature"));
             }
         };
-        let signature = Signature::builder()
-            .conv(conv)
-            .args(args)
-            .ret(self.ret.native_type()?)
-            .build()
-            .map_err(|e| not_native(&e.to_string()))?;
-        // The runtime passes `this` before a hidden return pointer; C, which
-        // `native` follows, passes the return pointer first.
-        if has_this
-            && matches!(
-                CallPlan::new(&signature, Flavor::host()).ret,
-                RetPlan::Indirect { .. }
-            )
-        {
-            return Err(not_native(
-                "an instance method returning a struct through a hidden pointer passes `this` first, which a native signature can't express",
-            ));
+        let ret = self.ret.native_type()?;
+        let returns_struct = matches!(ret, Type::Struct(_));
+        let mut builder = Signature::builder().conv(conv).args(args).ret(ret);
+        // A method's `this`, written out or not, is passed before a hidden
+        // return pointer. So is a member function's on Windows; elsewhere a
+        // member function takes the two in C's order.
+        let is_member_function =
+            self.calling_convention == CallingConvention::ThisCall && is_windows(flavor)?;
+        if self.flags.contains(SignatureFlags::HAS_THIS) || is_member_function {
+            builder = builder.this_before_hidden_return();
+        }
+        let signature = builder.build().map_err(|e| not_native(&e.to_string()))?;
+        if is_member_function && returns_struct {
+            match CallPlan::new(&signature, flavor).ret {
+                RetPlan::Indirect { .. } => {}
+                RetPlan::Void | RetPlan::Regs(_) | RetPlan::X87 { .. } => {
+                    return Err(not_native(
+                        "a member function returns every struct through a hidden pointer, and a native signature returns one this small in a register",
+                    ));
+                }
+                _ => return Err(not_native("its return value has no known place")),
+            }
         }
         Ok(signature)
+    }
+}
+
+/// Whether `flavor` is one of Windows's, where a `thiscall` function pointer
+/// is called as a C++ member function.
+fn is_windows(flavor: Flavor) -> Result<bool> {
+    match flavor {
+        Flavor::Unix => Ok(false),
+        Flavor::Windows | Flavor::Msvc => Ok(true),
+        _ => Err(HaoError::NotNative {
+            type_name: String::new(),
+            reason: "a member function's convention isn't known for this platform".to_owned(),
+        }),
     }
 }
 

@@ -438,9 +438,16 @@ let teleport = player.get().find_method("Teleport").unwrap(); // void Teleport(V
 let signature = teleport.get().native_signature()?; // (Pointer, {F32, F32, F32}, I32) -> Void
 ```
 
+An instance method's signature carries `this_before_hidden_return`: `this` is the first argument,
+and a struct returned through a hidden pointer has that pointer second (C passes it first). An
+unmanaged `thiscall` function pointer is a C++ member function: on Windows it takes `this` the
+same way and returns every struct through the pointer; elsewhere it is the C function with `this`
+as its first argument.
+
 A layout the runtime chooses itself (an auto-layout struct, or one holding an object reference
-next to other fields), one C can't express (a union), and shared generic code fail with
-`HaoError::NotNative` instead of describing the method wrongly.
+next to other fields), one C can't express (a union), a Windows member function returning a
+struct small enough for a register, and shared generic code fail with `HaoError::NotNative`
+instead of describing the method wrongly.
 
 ## Documentation
 
