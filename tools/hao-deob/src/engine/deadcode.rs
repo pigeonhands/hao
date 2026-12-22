@@ -14,7 +14,8 @@
 //! generic parameter constraints, properties and events, every type named by a
 //! method/field signature, a method's local-variable signatures and catch
 //! types, every type named by an IL token (including the generic arguments of
-//! a `TypeSpec`/`MethodSpec`), and every attribute (on the type, its members,
+//! a `TypeSpec`/`MethodSpec`) or by the signature of an indirect call, and
+//! every attribute (on the type, its members,
 //! parameters, return values and generic parameters) with the types its
 //! arguments name (`typeof(T)`, enum types). Only a non-visible type that
 //! nothing reachable mentions is removed, so no public contract and nothing
@@ -35,7 +36,7 @@ use hao::dotnet::entries::{
     CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MemberRef, MethodDefOrRef,
     MethodSpec, TypeDef,
 };
-use hao::dotnet::il::{HandlerKind, MemberToken};
+use hao::dotnet::il::{HandlerKind, MemberToken, Operand};
 use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
 use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
@@ -209,8 +210,21 @@ pub(crate) fn collect_type_refs(
                 push_sig(local, out);
             }
             for insn in &body.instructions {
-                if let hao::dotnet::il::Operand::Token(tok) = &insn.operand {
-                    push_token(tok, out);
+                match &insn.operand {
+                    Operand::Token(tok) => push_token(tok, out),
+                    // The signature of an indirect call.
+                    Operand::Sig(sig) => push_method_sig(sig, out),
+                    Operand::None
+                    | Operand::Int32(_)
+                    | Operand::Int64(_)
+                    | Operand::Float32(_)
+                    | Operand::Float64(_)
+                    | Operand::Target(_)
+                    | Operand::Switch(_)
+                    | Operand::Local(_)
+                    | Operand::Arg(_)
+                    | Operand::String(_)
+                    | Operand::RawString(_) => {}
                 }
             }
             for handler in &body.exception_handlers {
