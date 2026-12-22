@@ -260,3 +260,113 @@ pub(crate) fn is_exception_flow(op: OpCode) -> bool {
         Throw | Rethrow | Leave | Leave_S | Endfinally | Endfilter
     )
 }
+
+/// What the interpreter asks about an opcode on every step it runs, looked
+/// up in a table filled in once from the classifications above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepTraits(u8);
+
+impl StepTraits {
+    const EMULATED: u8 = 1 << 0;
+    const READS_THROUGH_POINTER: u8 = 1 << 1;
+    const WRITES_THROUGH_POINTER: u8 = 1 << 2;
+    const ACCESSES_BYTES: u8 = 1 << 3;
+    const DEREFERENCES: u8 = 1 << 4;
+
+    fn compute(op: OpCode) -> StepTraits {
+        let mut bits = 0;
+        let mut set = |on: bool, bit: u8| {
+            if on {
+                bits |= bit;
+            }
+        };
+        set(is_emulated(op), Self::EMULATED);
+        set(
+            is_pointer_read(op) && !matches!(op, OpCode::Ldelema | OpCode::Ldflda),
+            Self::READS_THROUGH_POINTER,
+        );
+        set(is_pointer_write(op), Self::WRITES_THROUGH_POINTER);
+        set(
+            crate::raw::Width::of_load(op).is_some() || crate::raw::Width::of_store(op).is_some(),
+            Self::ACCESSES_BYTES,
+        );
+        set(crate::interp::dereferences(op), Self::DEREFERENCES);
+        StepTraits(bits)
+    }
+
+    /// The traits of `op`.
+    pub(crate) fn of(op: OpCode) -> StepTraits {
+        static TABLE: std::sync::OnceLock<[StepTraits; 0x200]> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let mut table = [StepTraits(0); 0x200];
+            for value in (0..=0xFFu16).chain(0xFE00..=0xFEFF) {
+                if let Some(op) = OpCode::from_repr(value) {
+                    table[slot(op)] = StepTraits::compute(op);
+                }
+            }
+            table
+        });
+        table[slot(op)]
+    }
+
+    /// [`is_emulated`].
+    pub(crate) fn is_emulated(self) -> bool {
+        self.0 & Self::EMULATED != 0
+    }
+
+    /// Reads through a pointer on the stack (the `ldind` family, `ldobj`).
+    pub(crate) fn reads_through_pointer(self) -> bool {
+        self.0 & Self::READS_THROUGH_POINTER != 0
+    }
+
+    /// [`is_pointer_write`].
+    pub(crate) fn writes_through_pointer(self) -> bool {
+        self.0 & Self::WRITES_THROUGH_POINTER != 0
+    }
+
+    /// An `ldind`/`stind` of a fixed width, which can read or write raw bytes.
+    pub(crate) fn accesses_bytes(self) -> bool {
+        self.0 & Self::ACCESSES_BYTES != 0
+    }
+
+    /// Dereferences an object or array the runtime checks first.
+    pub(crate) fn dereferences(self) -> bool {
+        self.0 & Self::DEREFERENCES != 0
+    }
+}
+
+/// The index of `op` in a table of every opcode: the one-byte opcodes, then
+/// the `0xFE`-prefixed ones.
+pub(crate) fn slot(op: OpCode) -> usize {
+    let value = usize::from(op.value());
+    if value < 0x100 {
+        value
+    } else {
+        0x100 + (value & 0xFF)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_agrees_with_the_classifications() {
+        for op in (0..=0xFFu16)
+            .chain(0xFE00..=0xFEFF)
+            .filter_map(OpCode::from_repr)
+        {
+            let traits = StepTraits::of(op);
+            assert_eq!(traits, StepTraits::compute(op), "{op}");
+            assert_eq!(traits.is_emulated(), is_emulated(op), "{op}");
+            assert_eq!(
+                traits.writes_through_pointer(),
+                is_pointer_write(op),
+                "{op}"
+            );
+        }
+        assert!(StepTraits::of(OpCode::Ldfld).dereferences());
+        assert!(StepTraits::of(OpCode::Ldind_I4).accesses_bytes());
+        assert!(!StepTraits::of(OpCode::Add).dereferences());
+    }
+}

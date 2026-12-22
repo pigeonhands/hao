@@ -28,12 +28,10 @@ impl Value {
     /// This value as assigning it stores it: an instance of a struct is
     /// copied, so a later write to one copy isn't seen through the other;
     /// anything else (a scalar, or a reference) is itself.
+    #[inline]
     pub fn value_copy(self) -> Value {
         match self {
-            Value::Object(o) if o.borrow().is_value_type() => {
-                let copy = o.borrow().copy_value();
-                Value::Object(Rc::new(std::cell::RefCell::new(copy)))
-            }
+            Value::Object(object) => Value::Object(copy_of_struct(object)),
             other => other,
         }
     }
@@ -170,4 +168,13 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
         },
         _ => Value::Unknown,
     }
+}
+
+/// `object` itself, or a copy of it when it is an instance of a struct.
+fn copy_of_struct(object: Object) -> Object {
+    if !object.borrow().is_value_type() {
+        return object;
+    }
+    let copy = object.borrow().copy_value();
+    Rc::new(std::cell::RefCell::new(copy))
 }

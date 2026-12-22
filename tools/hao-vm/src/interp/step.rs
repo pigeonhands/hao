@@ -10,7 +10,10 @@ use crate::vm_string::VmString;
 /// (`run`) and, later, the abstract emulator — a `Bail` is the "couldn't
 /// evaluate; abandon the run" (`None`-is-a-bail) contract.
 pub fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
-    builtin_step_inner(insn, emu, ctx).unwrap_or(Step::Bail)
+    match builtin_step_inner(insn, emu, ctx) {
+        Some(step) => step,
+        None => Step::Bail,
+    }
 }
 
 pub(super) fn builtin_step_inner(
@@ -33,10 +36,17 @@ pub(super) fn builtin_step_inner(
     // In a generic frame, a type the instruction names in terms of the
     // frame's type parameters (`box !T`, `newarr !!0`) is the type they stand
     // for here.
-    let resolved = caches.resolve_instruction(generics, insn);
+    let resolved = if generics.is_empty() {
+        None
+    } else {
+        caches.resolve_instruction(generics, insn)
+    };
     let insn = resolved.as_ref().unwrap_or(insn);
-    if let Some(exception) = faults::dereference_fault(insn, emu) {
-        return Some(Step::Throw(exception));
+    let traits = opcodes::StepTraits::of(insn.opcode);
+    if traits.dereferences() {
+        if let Some(exception) = faults::dereference_fault(insn, emu) {
+            return Some(Step::Throw(exception));
+        }
     }
     let next = match insn.opcode {
         // Reaching `ret` is a successful completion: return the value on the
@@ -470,21 +480,25 @@ pub(super) fn builtin_step_inner(
             // array and pointer ops. An opcode left over isn't modeled and stops
             // the run. An operation that faults on known operands throws
             // instead.
-            if !opcodes::is_emulated(insn.opcode) {
+            if !traits.is_emulated() {
                 report.not_modeled = Some(insn.opcode);
                 return None;
             }
             // Through a pointer into bytes, at the access's width.
-            if let Some(done) = indirect::byte_access(insn, emu) {
-                done?;
-                return Some(Step::Advance);
+            if traits.accesses_bytes() {
+                if let Some(done) = indirect::byte_access(insn, emu) {
+                    done?;
+                    return Some(Step::Advance);
+                }
             }
             // Through a static field's address: the static store.
-            if static_pointer_access(insn, emu, statics) {
+            if (traits.reads_through_pointer() || traits.writes_through_pointer())
+                && static_pointer_access(traits, insn.opcode, emu, statics)
+            {
                 return Some(Step::Advance);
             }
             // A write through a pointer we can't resolve would be dropped.
-            if opcodes::is_pointer_write(insn.opcode)
+            if traits.writes_through_pointer()
                 && !matches!(
                     emu.stack.iter().rev().nth(1),
                     Some(
@@ -657,13 +671,13 @@ pub(super) fn target(insn: &Instruction) -> Option<usize> {
 /// `ldind`/`stind` through a static field's address ([`Value::StaticRef`]),
 /// done against the static store. `false` when the instruction isn't one.
 fn static_pointer_access(
-    insn: &Instruction,
+    traits: opcodes::StepTraits,
+    op: OpCode,
     emu: &mut Emulator,
     statics: &mut StaticStore,
 ) -> bool {
-    let op = insn.opcode;
-    let reads = opcodes::is_pointer_read(op) && !matches!(op, OpCode::Ldelema | OpCode::Ldflda);
-    let writes = opcodes::is_pointer_write(op);
+    let reads = traits.reads_through_pointer();
+    let writes = traits.writes_through_pointer();
     if reads {
         if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
             emu.pop();

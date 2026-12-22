@@ -20,9 +20,16 @@ enum Access {
     Element(usize),
 }
 
-fn access(insn: &Instruction) -> Option<Access> {
+/// Whether an instruction of `opcode` dereferences an operand the runtime
+/// checks before it runs.
+pub(crate) fn dereferences(opcode: OpCode) -> bool {
+    opcode == OpCode::Callvirt || fixed_access(opcode).is_some()
+}
+
+/// The access of an opcode that makes the same one on every operand.
+fn fixed_access(opcode: OpCode) -> Option<Access> {
     use OpCode as O;
-    Some(match insn.opcode {
+    Some(match opcode {
         O::Ldfld | O::Ldflda | O::Ldlen | O::Ldvirtftn => Access::Object(0),
         O::Stfld => Access::Object(1),
         O::Ldelem
@@ -47,13 +54,18 @@ fn access(insn: &Instruction) -> Option<Access> {
         | O::Stelem_R4
         | O::Stelem_R8
         | O::Stelem_Ref => Access::Element(2),
-        // `callvirt` checks its receiver, which is below the arguments.
-        O::Callvirt => match &insn.operand {
-            Operand::Token(token) => Access::Object(token.with_method_sig(|sig| sig.params.len())?),
-            _ => return None,
-        },
         _ => return None,
     })
+}
+
+fn access(insn: &Instruction) -> Option<Access> {
+    match (insn.opcode, &insn.operand) {
+        // `callvirt` checks its receiver, which is below the arguments.
+        (OpCode::Callvirt, Operand::Token(token)) => Some(Access::Object(
+            token.with_method_sig(|sig| sig.params.len())?,
+        )),
+        (opcode, _) => fixed_access(opcode),
+    }
 }
 
 /// The exception `insn` throws on the stack as it is, before it runs.

@@ -115,14 +115,7 @@ pub struct Vm {
 const SLOTS: usize = 0x200;
 
 /// The index of `op`'s handle in [`Vm::handles`].
-fn slot(op: OpCode) -> usize {
-    let value = usize::from(op.value());
-    if value < 0x100 {
-        value
-    } else {
-        0x100 + (value & 0xFF)
-    }
-}
+use crate::opcodes::slot;
 
 /// Every opcode: the one-byte ones, then the `0xFE`-prefixed ones.
 fn all_opcodes() -> impl Iterator<Item = OpCode> {

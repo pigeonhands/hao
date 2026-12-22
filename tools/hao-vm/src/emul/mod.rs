@@ -180,13 +180,18 @@ impl Emulator {
     }
 
     /// Pushes a value onto the model stack.
+    #[inline]
     pub fn push(&mut self, value: Value) {
         self.stack.push(value);
     }
 
     /// Pops a value; an empty stack yields [`Value::Unknown`].
+    #[inline]
     pub fn pop(&mut self) -> Value {
-        self.stack.pop().unwrap_or(Value::Unknown)
+        match self.stack.pop() {
+            Some(value) => value,
+            None => Value::Unknown,
+        }
     }
 
     /// Pops `count` values, returned in the order they were pushed (a call's
@@ -205,7 +210,10 @@ impl Emulator {
 
     /// The top of the stack without removing it.
     pub fn peek(&self) -> Value {
-        self.stack.last().cloned().unwrap_or(Value::Unknown)
+        match self.stack.last() {
+            Some(value) => value.clone(),
+            None => Value::Unknown,
+        }
     }
 
     /// Clears the model stack.
@@ -230,12 +238,18 @@ impl Emulator {
     }
 
     fn arg(&self, i: usize) -> Value {
-        self.args.get(i).cloned().unwrap_or(Value::Unknown)
+        match self.args.get(i) {
+            Some(value) => value.clone(),
+            None => Value::Unknown,
+        }
     }
 
     /// The current value of local `index` (`Unknown` if out of range).
     pub fn local(&self, index: usize) -> Value {
-        self.locals.get(index).cloned().unwrap_or(Value::Unknown)
+        match self.locals.get(index) {
+            Some(value) => value.clone(),
+            None => Value::Unknown,
+        }
     }
 
     /// Emulates a single instruction, updating the stack/locals/args. An

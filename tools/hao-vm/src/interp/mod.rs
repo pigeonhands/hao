@@ -59,6 +59,7 @@ use call::*;
 pub(crate) use casts::instance_of;
 pub(crate) use delegates::{delegate_of, invocation_list};
 pub use delegates::{Delegate, FunctionPointer};
+pub(crate) use faults::dereferences;
 pub(crate) use gate::interpretable;
 pub use gate::{is_interpretable, is_interpretable_with_statics};
 pub(crate) use generics::type_token;
@@ -754,9 +755,11 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
         };
         // A handler took an exception that left callees: their blocks run
         // first, before any of this frame's.
-        let caught = eh.take_finish();
-        if !finish_all(caught, &mut RunCtx::new(opts, statics, report, caches)) {
-            return Exit::Bail;
+        if eh.has_frames_to_finish() {
+            let caught = eh.take_finish();
+            if !finish_all(caught, &mut RunCtx::new(opts, statics, report, caches)) {
+                return Exit::Bail;
+            }
         }
         match resume {
             eh::Resume::At(to) => frame.pc = to,
@@ -815,14 +818,22 @@ pub(crate) fn unmodeled_callee_of(
 /// extra work it did to the step count (the next step's budget check sees
 /// it). A step that was refused an allocation stops the run on the heap
 /// limit.
+#[inline]
 pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
-    report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
-    report.heap_bytes += std::mem::take(&mut emu.heap_spent);
-    if let Some(refused) = crate::provenance::refused() {
-        report.impurity.get_or_insert_with(|| Box::new(refused));
-        return Step::Bail;
+    if emu.work != 0 {
+        report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
     }
-    if std::mem::take(&mut emu.heap_exhausted) {
+    if emu.heap_spent != 0 {
+        report.heap_bytes += std::mem::take(&mut emu.heap_spent);
+    }
+    if crate::provenance::is_guarded() {
+        if let Some(refused) = crate::provenance::refused() {
+            report.impurity.get_or_insert_with(|| Box::new(refused));
+            return Step::Bail;
+        }
+    }
+    if emu.heap_exhausted {
+        emu.heap_exhausted = false;
         report.limit_hit = Some(Limit::HeapBytes);
         return Step::Bail;
     }

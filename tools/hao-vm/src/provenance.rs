@@ -153,6 +153,12 @@ pub(crate) fn refuse(impurity: impl FnOnce() -> Impurity) {
     });
 }
 
+/// Whether a guarded run is under way on this thread.
+#[inline]
+pub(crate) fn is_guarded() -> bool {
+    GUARDED.with(Cell::get) != 0
+}
+
 /// What the guarded run was refused, if anything.
 pub(crate) fn refused() -> Option<Impurity> {
     with_guard(|guard| guard.refused.clone()).flatten()

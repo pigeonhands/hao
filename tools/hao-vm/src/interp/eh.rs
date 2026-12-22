@@ -144,6 +144,11 @@ impl FrameEh {
         self.search(handlers, pc, exception, 0, pending, emu)
     }
 
+    /// Whether [`take_finish`](Self::take_finish) has frames to give.
+    pub(super) fn has_frames_to_finish(&self) -> bool {
+        !self.finish.is_empty()
+    }
+
     /// The suspended frames to finish before this frame goes on.
     pub(super) fn take_finish(&mut self) -> Vec<Suspended> {
         std::mem::take(&mut self.finish)
