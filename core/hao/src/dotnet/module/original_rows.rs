@@ -103,11 +103,13 @@ impl Module {
     /// ```no_run
     /// use hao::prelude::*;
     ///
-    /// let module = Module::from_path("Example.dll")?;
-    /// if let Some(MemberToken::Method(method)) = module.lookup_token(0x0600_0001) {
-    ///     println!("first method: {}", method.get().name);
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let module = Module::from_path("Example.dll")?;
+    ///     if let Some(MemberToken::Method(method)) = module.lookup_token(0x0600_0001) {
+    ///         println!("first method: {}", method.get().name);
+    ///     }
+    ///     Ok(())
     /// }
-    /// # Ok::<(), hao::error::HaoError>(())
     /// ```
     pub fn lookup_token(&self, token: u32) -> Option<MemberToken> {
         self.original_rows.lookup(MDToken::from(token))

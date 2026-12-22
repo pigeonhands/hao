@@ -18,16 +18,18 @@ use crate::dotnet::signature::StandAloneSig;
 /// use hao::dotnet::signature::StandAloneSig;
 /// use hao::prelude::*;
 ///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let obsolete = module.corlib_attribute(("System", "ObsoleteAttribute"))?;
-/// module.stand_alone_sig_attributes.push(StandAloneSigAttributes {
-///     signature: StandAloneSig::Locals(vec![TypeSig::INT32]),
-///     custom_attributes: vec![CustomAttribute::without_arguments(obsolete)],
-/// });
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let obsolete = module.corlib_attribute(("System", "ObsoleteAttribute"))?;
+///     module.stand_alone_sig_attributes.push(StandAloneSigAttributes {
+///         signature: StandAloneSig::Locals(vec![TypeSig::INT32]),
+///         custom_attributes: vec![CustomAttribute::without_arguments(obsolete)],
+///     });
 ///
-/// let reloaded = Module::from_bytes(&module.write()?)?;
-/// assert_eq!(reloaded.stand_alone_sig_attributes.len(), 1);
-/// # Ok::<(), hao::error::HaoError>(())
+///     let reloaded = Module::from_bytes(&module.write()?)?;
+///     assert_eq!(reloaded.stand_alone_sig_attributes.len(), 1);
+///     Ok(())
+/// }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]

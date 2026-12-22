@@ -47,20 +47,22 @@ pub trait AssemblyResolver: Debug {
     /// use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver};
     /// use hao::prelude::*;
     ///
-    /// /// Resolves nothing older than a minimum major version.
-    /// #[derive(Debug)]
-    /// struct AtLeast(u16);
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     /// Resolves nothing older than a minimum major version.
+    ///     #[derive(Debug)]
+    ///     struct AtLeast(u16);
     ///
-    /// impl AssemblyResolver for AtLeast {
-    ///     fn load(&mut self, reference: &AssemblyRef) -> hao::error::Result<AssemblyLoadResult> {
-    ///         assert!(reference.version.major >= self.0, "{} is too old", reference.name);
-    ///         Ok(AssemblyLoadResult::Ignore)
+    ///     impl AssemblyResolver for AtLeast {
+    ///         fn load(&mut self, reference: &AssemblyRef) -> hao::error::Result<AssemblyLoadResult> {
+    ///             assert!(reference.version.major >= self.0, "{} is too old", reference.name);
+    ///             Ok(AssemblyLoadResult::Ignore)
+    ///         }
     ///     }
-    /// }
     ///
-    /// let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// module.load_dependencies(&mut AtLeast(9))?;
-    /// # Ok::<(), hao::error::HaoError>(())
+    ///     let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     module.load_dependencies(&mut AtLeast(9))?;
+    ///     Ok(())
+    /// }
     /// ```
     fn load(&mut self, reference: &AssemblyRef) -> Result<AssemblyLoadResult>;
 }

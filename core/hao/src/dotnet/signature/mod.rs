@@ -475,7 +475,7 @@ impl TypeSig {
     /// given stays as it is.
     ///
     /// ```
-    /// # use hao::prelude::*;
+    /// use hao::prelude::*;
     /// // `List<!!0>[]` in a method instantiated with `int`.
     /// let open = TypeSig::SzArray(Box::new(TypeSig::MVar(0)));
     /// let closed = open.instantiate(&[], &[TypeSig::INT32]);
@@ -548,8 +548,8 @@ impl TypeSig {
     /// value type when the well-known catalog says so.
     ///
     /// ```
-    /// # use hao::prelude::*;
-    /// # use hao::prelude::well_known::SystemType;
+    /// use hao::prelude::*;
+    /// use hao::prelude::well_known::SystemType;
     /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
     /// let int = module.corlib_type(SystemType::Int32).unwrap();
     /// assert_eq!(TypeSig::of_type(&int), TypeSig::INT32);

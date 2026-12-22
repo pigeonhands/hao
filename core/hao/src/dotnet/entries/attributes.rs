@@ -135,13 +135,15 @@ impl CustomAttribute {
 /// ```
 /// use hao::prelude::*;
 ///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// // `[Serializable]` on a field, attached while building the field.
-/// let serializable = module.corlib_attribute(("System", "SerializableAttribute"))?;
-/// let field = Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
-///     .with_attribute(serializable);
-/// assert_eq!(field.custom_attributes.len(), 1);
-/// # Ok::<(), hao::error::HaoError>(())
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     // `[Serializable]` on a field, attached while building the field.
+///     let serializable = module.corlib_attribute(("System", "SerializableAttribute"))?;
+///     let field = Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
+///         .with_attribute(serializable);
+///     assert_eq!(field.custom_attributes.len(), 1);
+///     Ok(())
+/// }
 /// ```
 ///
 /// The argument form, [`with_attribute_args`](Self::with_attribute_args), takes a

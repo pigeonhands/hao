@@ -12,20 +12,22 @@
 //! use hao::dotnet::signature::{MethodSig, SigComparer, TypeSig};
 //! use hao::prelude::{well_known::SystemType, *};
 //!
-//! let mut first = Module::new("First", ModuleKind::Dll, TargetRuntime::NetCore(9));
-//! let mut second = Module::new("Second", ModuleKind::Dll, TargetRuntime::NetCore(9));
-//! let uri_in_first = TypeSig::class(first.corlib_type(SystemType::Uri)?);
-//! let uri_in_second = TypeSig::class(second.corlib_type(SystemType::Uri)?);
+//! fn main() -> Result<(), hao::error::HaoError> {
+//!     let mut first = Module::new("First", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!     let mut second = Module::new("Second", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!     let uri_in_first = TypeSig::class(first.corlib_type(SystemType::Uri)?);
+//!     let uri_in_second = TypeSig::class(second.corlib_type(SystemType::Uri)?);
 //!
-//! // Different entries, so `==` says no; the comparer sees the same type.
-//! assert_ne!(uri_in_first, uri_in_second);
-//! let comparer = SigComparer::default();
-//! assert!(comparer.eq_type(&uri_in_first, &uri_in_second));
-//! assert_eq!(comparer.hash_type(&uri_in_first), comparer.hash_type(&uri_in_second));
+//!     // Different entries, so `==` says no; the comparer sees the same type.
+//!     assert_ne!(uri_in_first, uri_in_second);
+//!     let comparer = SigComparer::default();
+//!     assert!(comparer.eq_type(&uri_in_first, &uri_in_second));
+//!     assert_eq!(comparer.hash_type(&uri_in_first), comparer.hash_type(&uri_in_second));
 //!
-//! let parse = |uri: TypeSig| MethodSig::new_static(uri, vec![TypeSig::STRING]);
-//! assert!(comparer.eq_method_sig(&parse(uri_in_first), &parse(uri_in_second)));
-//! # Ok::<(), hao::error::HaoError>(())
+//!     let parse = |uri: TypeSig| MethodSig::new_static(uri, vec![TypeSig::STRING]);
+//!     assert!(comparer.eq_method_sig(&parse(uri_in_first), &parse(uri_in_second)));
+//!     Ok(())
+//! }
 //! ```
 
 use std::hash::{DefaultHasher, Hash, Hasher};

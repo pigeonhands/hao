@@ -96,22 +96,24 @@ impl HookSlot<'_> {
 /// use hao::dotnet::{WriterHook, WriterOptions};
 /// use hao::prelude::{well_known::SystemType, *};
 ///
-/// // A hook that appends a loader-ignored trailer to the final image.
-/// struct Trailer;
-/// impl WriterHook for Trailer {
-///     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
-///         bytes.extend_from_slice(b"stamp");
-///         Ok(())
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     // A hook that appends a loader-ignored trailer to the final image.
+///     struct Trailer;
+///     impl WriterHook for Trailer {
+///         fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
+///             bytes.extend_from_slice(b"stamp");
+///             Ok(())
+///         }
 ///     }
+///
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let _ = module.corlib_type(SystemType::Object)?;
+///
+///     let mut hook = Trailer;
+///     let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+///     assert!(bytes.ends_with(b"stamp"));
+///     Ok(())
 /// }
-///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let _ = module.corlib_type(SystemType::Object)?;
-///
-/// let mut hook = Trailer;
-/// let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
-/// assert!(bytes.ends_with(b"stamp"));
-/// # Ok::<(), hao::error::HaoError>(())
 /// ```
 ///
 /// Strong-name signing rides the same options via

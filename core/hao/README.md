@@ -15,17 +15,20 @@ A library for reading, editing and writing .NET assemblies in Rust.
 
 ## Loading
 
-```rust
+```rust,no_run
 use hao::Module;
 
-let module = Module::from_path("Example.dll")?;
+fn main() -> hao::error::Result<()> {
+    let module = Module::from_path("Example.dll")?;
 
-for ty in module.all_types() {
-    let ty = ty.get();
-    println!("{}", ty.full_name());
-    for method in &ty.methods {
-        println!("    {}", method.get().name);
+    for ty in module.all_types() {
+        let ty = ty.get();
+        println!("{}", ty.full_name());
+        for method in &ty.methods {
+            println!("    {}", method.get().name);
+        }
     }
+    Ok(())
 }
 ```
 
@@ -60,36 +63,42 @@ malformed or deliberately obfuscated assembly may need. `ModuleLoadOptions` embe
 ```rust
 use hao::prelude::*;
 
-// Load untrusted bytes conservatively, then read a single method's body on demand.
-let options = ModuleLoadOptions::default()
-    .with_skip_method_bodies(true)
-    .with_max_table_rows(Some(100_000));
-let module = Module::from_bytes_with_options(&bytes, options)?;
+fn load_conservatively(bytes: &[u8]) -> hao::error::Result<()> {
+    // Load untrusted bytes conservatively, then read a single method's body on demand.
+    let options = ModuleLoadOptions::default()
+        .with_skip_method_bodies(true)
+        .with_max_table_rows(Some(100_000));
+    let module = Module::from_bytes_with_options(bytes, options)?;
 
-let method = module.find_method("Sample.Calc", "Add").unwrap();
-module.load_body(&method)?; // decode just this body, from the retained image
+    let method = module.find_method("Sample.Calc", "Add").unwrap();
+    module.load_body(&method)?; // decode just this body, from the retained image
+    Ok(())
+}
 ```
 
 ## Patching IL
 
-```rust
+```rust,no_run
 use hao::prelude::*;
 use hao::prelude::well_known::ConsoleMethod;
 
-let mut module = Module::from_path_no_resolve("Sample.dll")?;
+fn main() -> hao::error::Result<()> {
+    let mut module = Module::from_path_no_resolve("Sample.dll")?;
 
-// Import Console.WriteLine(string) by its well-known identity — no assembly,
-// type or signature to spell out.
-let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+    // Import Console.WriteLine(string) by its well-known identity — no assembly,
+    // type or signature to spell out.
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
 
-let add = module.find_method("Sample.Calc", "Add").unwrap();
-add.edit_body(|body| {
-    let index = body.position(|i| i.opcode == OpCode::Add).unwrap();
-    body.instructions[index] = Instruction::simple(OpCode::Mul);
-    body.insert(0, [Instruction::ldstr("Add called"), Instruction::call(write_line)]);
-});
+    let add = module.find_method("Sample.Calc", "Add").unwrap();
+    add.edit_body(|body| {
+        let index = body.position(|i| i.opcode == OpCode::Add).unwrap();
+        body.instructions[index] = Instruction::simple(OpCode::Mul);
+        body.insert(0, [Instruction::ldstr("Add called"), Instruction::call(write_line)]);
+    });
 
-module.write_to_path("Sample.patched.dll")?;
+    module.write_to_path("Sample.patched.dll")?;
+    Ok(())
+}
 ```
 
 `import_type`/`import_method`/`import_field` reuse existing references or definitions and add new
@@ -98,30 +107,33 @@ same instructions. See [`examples/patch_method.rs`](examples/patch_method.rs).
 
 ## Creating assemblies
 
-```rust
+```rust,no_run
 use hao::prelude::*;
 use hao::prelude::well_known::MathMethod;
 
-let mut module = Module::new("Generated", ModuleKind::Dll, TargetRuntime::NetCore(9));
-let answer = module.add_static_class("Generated", "Answer")?;
-// Math.Max(int, int) is a well-known method — import it by identity.
-let max = module.import_well_known_method(MathMethod::MaxI32)?;
+fn main() -> hao::error::Result<()> {
+    let mut module = Module::new("Generated", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let answer = module.add_static_class("Generated", "Answer")?;
+    // Math.Max(int, int) is a well-known method — import it by identity.
+    let max = module.import_well_known_method(MathMethod::MaxI32)?;
 
-// public static int Get(int a) => a > 0 ? Math.Max(a, 42) : 0;
-let body = Emitter::build(|e| {
-    e.ldarg(0).ldc_i4(0).op(OpCode::Cgt).if_else(
-        |e| {
-            e.ldarg(0).ldc_i4(42).call(&max);
-        },
-        |e| {
-            e.ldc_i4(0);
-        },
-    );
-    e.ret();
-});
-let signature = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
-answer.add_method(Method::public_static("Get", signature).with_body(body));
-module.write_to_path("Generated.dll")?;
+    // public static int Get(int a) => a > 0 ? Math.Max(a, 42) : 0;
+    let body = Emitter::build(|e| {
+        e.ldarg(0).ldc_i4(0).op(OpCode::Cgt).if_else(
+            |e| {
+                e.ldarg(0).ldc_i4(42).call(&max);
+            },
+            |e| {
+                e.ldc_i4(0);
+            },
+        );
+        e.ret();
+    });
+    let signature = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
+    answer.add_method(Method::public_static("Get", signature).with_body(body));
+    module.write_to_path("Generated.dll")?;
+    Ok(())
+}
 ```
 
 `TargetRuntime::NetFramework` references `mscorlib` instead, for Mono and Unity.
@@ -140,18 +152,22 @@ each take the protected block and its handler as closures and record the region;
 `exception_fault` and `exception_filter` record a region between labels you marked yourself:
 
 ```rust
+use hao::prelude::*;
+
 // try { risky(); } finally { cleanup(); }
-let body = Emitter::build(|e| {
-    e.try_finally(
-        |e| {
-            e.call(&risky);
-        },
-        |e| {
-            e.call(&cleanup);
-        },
-    );
-    e.ret();
-});
+fn guarded(risky: &MemberToken, cleanup: &MemberToken) -> MethodBody {
+    Emitter::build(|e| {
+        e.try_finally(
+            |e| {
+                e.call(risky);
+            },
+            |e| {
+                e.call(cleanup);
+            },
+        );
+        e.ret();
+    })
+}
 ```
 
 To patch an existing method, `MethodBody::prefix` runs code at its start and `postfix` before
@@ -204,16 +220,24 @@ value blob verbatim.
 ## Custom attributes
 
 ```rust
-let value = attribute.decode(&module)?;      // fixed and named arguments
-let tag = value.fixed[0].as_str();
-let weight = value.named("Weight").and_then(|v| v.as_i64());
+use hao::prelude::*;
+
+fn read(module: &Module, attribute: &CustomAttribute) -> hao::error::Result<()> {
+    let value = attribute.decode(module)?; // fixed and named arguments
+    let tag = value.fixed[0].as_str();
+    let weight = value.named("Weight").and_then(|v| v.as_i64());
+    println!("{tag:?} {weight:?}");
+    Ok(())
+}
 
 // Build `[Foo(1, "x", Bar = 2)]` fluently and attach it while constructing a
 // field (or type, property, method, ...) via the HasCustomAttributes trait.
-let args = CustomAttributeValue::default().arg(1).arg("x").property("Bar", 2);
-let field = Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
-    .with_attribute_args(foo_ctor, &args)?;
-// `.with_attribute(ctor)` is the parameterless form, e.g. `[Serializable]`.
+fn tagged_field(foo_ctor: CustomAttributeCtor) -> hao::error::Result<Field> {
+    let args = CustomAttributeValue::default().arg(1).arg("x").property("Bar", 2);
+    Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
+        .with_attribute_args(foo_ctor, &args)
+    // `.with_attribute(ctor)` is the parameterless form, e.g. `[Serializable]`.
+}
 ```
 
 `Module::corlib_attribute` gets the constructor of a core-library attribute such as
@@ -243,12 +267,16 @@ run a patched .NET Framework build with Mono when it is installed.
 
 ```rust
 use hao::dotnet::csharp::{CSharpOptions, WriteCSharp};
+use hao::prelude::*;
 
-println!("{}", module.to_csharp());
-println!("{}", method.csharp());
-println!("{}", method.get().body.as_ref().unwrap().csharp()); // IL listing
+fn print(module: &Module, method: &Entry<Method>) {
+    println!("{}", module.to_csharp());
+    println!("{}", method.csharp());
+    println!("{}", method.get().body.as_ref().unwrap().csharp()); // IL listing
 
-let with_il = module.to_csharp_with(CSharpOptions { il_bodies: true, ..Default::default() });
+    let with_il = module.to_csharp_with(CSharpOptions { il_bodies: true, ..Default::default() });
+    println!("{with_il}");
+}
 ```
 
 ```sh
@@ -281,23 +309,26 @@ reader and a `<table>_rows_mut()` accessor over the raw rows, plus primitives fo
 `sort_table`) and the heavier tricks (`duplicate_last_row`, `set_advertised_row_count`,
 `append_stream`, `set_sorted`). The row and column types are re-exported at `hao::dotnet`.
 
-```rust
+```rust,no_run
 use hao::dotnet::{MetadataEdit, StringsStreamOffset, WriterHook, WriterOptions};
 use hao::prelude::*;
 
-struct Rename;
-impl WriterHook for Rename {
-    fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
-        // Point a TypeDef's name column at a freshly interned string.
-        let offset = md.add_string_no_dedup("Renamed");
-        md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(offset);
-        Ok(())
+fn main() -> hao::error::Result<()> {
+    struct Rename;
+    impl WriterHook for Rename {
+        fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
+            // Point a TypeDef's name column at a freshly interned string.
+            let offset = md.add_string_no_dedup("Renamed")?;
+            md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(offset);
+            Ok(())
+        }
     }
-}
 
-let module = Module::from_path_no_resolve("Sample.dll")?;
-let mut hook = Rename;
-let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+    let module = Module::from_path_no_resolve("Sample.dll")?;
+    let mut hook = Rename;
+    let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+    Ok(())
+}
 ```
 
 When any hook is registered, the writer runs `MetadataEdit::validate` after the hooks. It catches
@@ -311,16 +342,19 @@ plain write.
 Two built-in hooks ship for the cheap anti-parser tricks, both runtime-legal (the CLR tolerates or
 ignores them) but enough to trip naive tools:
 
-```rust
+```rust,no_run
 use hao::dotnet::WriterOptions;
 use hao::prelude::*;
 
-let module = Module::from_path_no_resolve("Sample.dll")?;
-let bytes = module.write_with_options(
-    // Leave the runtime-sorted tables unsorted (advertising SORTED = 0), and
-    // append a decoy `#Str` stream the loader ignores.
-    WriterOptions::default().with_unsorted_tables().with_decoy_stream(),
-)?;
+fn main() -> hao::error::Result<()> {
+    let module = Module::from_path_no_resolve("Sample.dll")?;
+    let bytes = module.write_with_options(
+        // Leave the runtime-sorted tables unsorted (advertising SORTED = 0), and
+        // append a decoy `#Str` stream the loader ignores.
+        WriterOptions::default().with_unsorted_tables().with_decoy_stream(),
+    )?;
+    Ok(())
+}
 ```
 
 See [`examples/metadata_edit.rs`](examples/metadata_edit.rs) and
@@ -331,12 +365,15 @@ See [`examples/metadata_edit.rs`](examples/metadata_edit.rs) and
 By default a write rebuilds the metadata and reassigns every RID, so tokens can shift between input
 and output. `WriterOptions::preserve()` keeps the module as close to the original as possible:
 
-```rust
+```rust,no_run
 use hao::dotnet::WriterOptions;
 use hao::prelude::*;
 
-let module = Module::from_path_no_resolve("Sample.dll")?;
-let bytes = module.write_with_options(WriterOptions::default().preserve())?;
+fn main() -> hao::error::Result<()> {
+    let module = Module::from_path_no_resolve("Sample.dll")?;
+    let bytes = module.write_with_options(WriterOptions::default().preserve())?;
+    Ok(())
+}
 ```
 
 It does two things. It emits the primary tables in their original RID order, so a round-trip keeps
@@ -354,29 +391,35 @@ heap/table offsets keeps its bytes but not its referents if the rebuild moved th
 Attach source-line and local-name debug info to a method body as you emit it, then write a standalone
 Portable PDB alongside the PE. A debugger can then step hao-built or hao-patched code:
 
-```rust,ignore
+```rust
 use hao::dotnet::il::{Document, Emitter, LocalVariable, SourceSpan};
 use hao::dotnet::WriterOptions;
 use hao::prelude::*;
 
-let body = Emitter::build(|e| {
-    e.set_document(Document::new("Program.cs"));
-    let start = e.label();
-    let end = e.label();
-    e.mark(start);
-    e.sequence_point(SourceSpan { start_line: 10, start_column: 9, end_line: 10, end_column: 25 })
-        .ldc_i4(42)
-        .stloc(0);
-    e.mark(end);
-    e.sequence_point(SourceSpan { start_line: 11, start_column: 9, end_line: 11, end_column: 16 })
-        .ret();
-    e.local_scope(start, end, vec![LocalVariable { index: 0, name: "answer".into() }]);
-});
-// ... attach `body` to a method, then:
-let out = module.write_with_debug(WriterOptions::default().emit_pdb("Sample.pdb"))?;
-std::fs::write("Sample.dll", &out.pe)?;
-if let Some(pdb) = out.pdb {
-    std::fs::write("Sample.pdb", pdb)?;
+fn body_with_debug_info() -> MethodBody {
+    Emitter::build(|e| {
+        e.set_document(Document::new("Program.cs"));
+        let start = e.label();
+        let end = e.label();
+        e.mark(start);
+        e.sequence_point(SourceSpan { start_line: 10, start_column: 9, end_line: 10, end_column: 25 })
+            .ldc_i4(42)
+            .stloc(0);
+        e.mark(end);
+        e.sequence_point(SourceSpan { start_line: 11, start_column: 9, end_line: 11, end_column: 16 })
+            .ret();
+        e.local_scope(start, end, vec![LocalVariable { index: 0, name: "answer".into() }]);
+    })
+}
+
+// With the body attached to one of `module`'s methods:
+fn write(module: &Module) -> Result<(), Box<dyn std::error::Error>> {
+    let out = module.write_with_debug(WriterOptions::default().emit_pdb("Sample.pdb"))?;
+    std::fs::write("Sample.dll", &out.pe)?;
+    if let Some(pdb) = out.pdb {
+        std::fs::write("Sample.pdb", pdb)?;
+    }
+    Ok(())
 }
 ```
 
@@ -391,14 +434,18 @@ The inverse is `Module::from_bytes_with_pdb` (or `attach_pdb` on a loaded module
 standalone `.pdb` and fills each method body's `debug`, mapping sequence points and scope bounds back
 from IL offsets to instruction indices:
 
-```rust,ignore
+```rust
 use hao::prelude::*;
 
-let module = Module::from_bytes_with_pdb(&pe_bytes, &pdb_bytes, ModuleLoadOptions::default())?;
-for method in module.all_methods() {
-    if let Some(debug) = method.get().body.as_ref().and_then(|b| b.debug.as_ref()) {
-        // debug.document, debug.sequence_points, debug.scopes (named locals)
+fn list_sequence_points(pe_bytes: &[u8], pdb_bytes: &[u8]) -> hao::error::Result<()> {
+    let module = Module::from_bytes_with_pdb(pe_bytes, pdb_bytes, ModuleLoadOptions::default())?;
+    for method in module.all_methods() {
+        if let Some(debug) = method.get().body.as_ref().and_then(|b| b.debug.as_ref()) {
+            // Also debug.document and debug.scopes (named locals).
+            println!("{}: {} sequence points", method.get().name, debug.sequence_points.len());
+        }
     }
+    Ok(())
 }
 ```
 

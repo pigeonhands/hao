@@ -9,22 +9,24 @@
 //! ```no_run
 //! use hao::prelude::*;
 //!
-//! let module = Module::from_path("Example.dll")?;
-//! let ty = module.find_type(("Example", "Player")).expect("no such type");
+//! fn main() -> Result<(), hao::error::HaoError> {
+//!     let module = Module::from_path("Example.dll")?;
+//!     let ty = module.find_type(("Example", "Player")).expect("no such type");
 //!
-//! for field in &ty.get().fields {
-//!     let field = field.get();
-//!     println!("{} {:?}", field.name, field.signature.ty);
-//! }
-//! for method in &ty.get().methods {
-//!     let parent = method.get().declaring_type.upgrade().unwrap();
-//!     assert_eq!(parent, ty);
-//!     if method.get().name == "TakeDamage" {
-//!         // Edits go through the shared handle.
-//!         method.get_mut().name = "TakeDamageOriginal".into();
+//!     for field in &ty.get().fields {
+//!         let field = field.get();
+//!         println!("{} {:?}", field.name, field.signature.ty);
 //!     }
+//!     for method in &ty.get().methods {
+//!         let parent = method.get().declaring_type.upgrade().unwrap();
+//!         assert_eq!(parent, ty);
+//!         if method.get().name == "TakeDamage" {
+//!             // Edits go through the shared handle.
+//!             method.get_mut().name = "TakeDamageOriginal".into();
+//!         }
+//!     }
+//!     Ok(())
 //! }
-//! # Ok::<(), hao::error::HaoError>(())
 //! ```
 //!
 //! [`well_known`] names common .NET types and methods without strings.

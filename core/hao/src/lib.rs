@@ -22,26 +22,28 @@
 //! ```
 //! use hao::prelude::{well_known::SystemType, *};
 //!
-//! let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-//! let object = module.corlib_type(SystemType::Object)?;
-//! let math = module.add_type(TypeDef::new(
-//!     TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
-//!     "Demo",
-//!     "MathUtil",
-//!     Some(object),
-//! ));
-//! let add = math.add_method(Method::new(
-//!     MethodFlags::Public | MethodFlags::Static,
-//!     "Add",
-//!     MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
-//! ));
-//! add.get_mut().body = Some(Emitter::build(|e| {
-//!     e.ldarg(0).ldarg(1).op(OpCode::Add).ret();
-//! }));
+//! fn main() -> Result<(), hao::error::HaoError> {
+//!     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!     let object = module.corlib_type(SystemType::Object)?;
+//!     let math = module.add_type(TypeDef::new(
+//!         TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+//!         "Demo",
+//!         "MathUtil",
+//!         Some(object),
+//!     ));
+//!     let add = math.add_method(Method::new(
+//!         MethodFlags::Public | MethodFlags::Static,
+//!         "Add",
+//!         MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+//!     ));
+//!     add.get_mut().body = Some(Emitter::build(|e| {
+//!         e.ldarg(0).ldarg(1).op(OpCode::Add).ret();
+//!     }));
 //!
-//! let bytes = module.write()?; // or module.write_to_path("Demo.dll")
-//! assert!(Module::from_bytes(&bytes)?.find_method("Demo.MathUtil", "Add").is_some());
-//! # Ok::<(), hao::error::HaoError>(())
+//!     let bytes = module.write()?; // or module.write_to_path("Demo.dll")
+//!     assert!(Module::from_bytes(&bytes)?.find_method("Demo.MathUtil", "Add").is_some());
+//!     Ok(())
+//! }
 //! ```
 //!
 //! - [`dotnet::entries`]: types, methods, fields and the other metadata entries, as shared
@@ -298,3 +300,13 @@ pub use hao_macros::managed_body;
 /// assert_eq!(point.get().properties.len(), 1);
 /// ```
 pub use hao_macros::dotnet_class;
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
+/// The macro crate's README, whose examples reach the macros through this crate.
+#[cfg(doctest)]
+#[doc = include_str!("../../hao-macros/README.md")]
+struct MacrosReadmeDoctests;

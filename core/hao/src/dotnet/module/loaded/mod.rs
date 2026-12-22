@@ -12,7 +12,7 @@ pub use load::{ModuleLoadOptions, DEFAULT_MAX_TABLE_ROWS};
 /// A loaded .net module.
 ///
 /// ```no_run
-/// # use hao::Module;
+/// use hao::Module;
 /// let module = Module::from_path("Example.Net.dll").unwrap();
 ///
 /// for ty in module.all_types() {

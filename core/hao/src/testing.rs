@@ -17,25 +17,27 @@
 //! use hao::prelude::{well_known::ConsoleMethod, *};
 //! use hao::testing::run_under_dotnet;
 //!
-//! let mut module = Module::new("Hello", ModuleKind::Console, TargetRuntime::NetCore(9));
-//! let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
-//! let program = module.add_static_class("Hello", "Program")?;
-//! let main = program.add_method(
-//!     Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![]))
-//!         .with_body(Emitter::build(|e| {
-//!             e.ldstr("hi").call(write_line).ret();
-//!         })),
-//! );
-//! module.entry_point = Some(main);
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let mut module = Module::new("Hello", ModuleKind::Console, TargetRuntime::NetCore(9));
+//!     let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+//!     let program = module.add_static_class("Hello", "Program")?;
+//!     let main = program.add_method(
+//!         Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![]))
+//!             .with_body(Emitter::build(|e| {
+//!                 e.ldstr("hi").call(write_line).ret();
+//!             })),
+//!     );
+//!     module.entry_point = Some(main);
 //!
-//! match run_under_dotnet(&module.write()?, "Hello") {
-//!     Ok(output) => assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\n"),
-//!     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-//!         eprintln!("skipping: dotnet not installed");
+//!     match run_under_dotnet(&module.write()?, "Hello") {
+//!         Ok(output) => assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\n"),
+//!         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+//!             eprintln!("skipping: dotnet not installed");
+//!         }
+//!         Err(error) => panic!("{error}"),
 //!     }
-//!     Err(error) => panic!("{error}"),
+//!     Ok(())
 //! }
-//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use std::io;

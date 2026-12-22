@@ -215,23 +215,25 @@ impl MemberToken {
     /// use hao::dotnet::signature::MemberRefSig;
     /// use hao::prelude::*;
     ///
-    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// let math = module.add_static_class("Demo", "Math")?;
-    /// let add = |ty: TypeSig| Method::public_static("Add", MethodSig::new_static(ty.clone(), vec![ty]));
-    /// let add_int = math.add_method(add(TypeSig::INT32));
-    /// let add_long = math.add_method(add(TypeSig::INT64));
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     let math = module.add_static_class("Demo", "Math")?;
+    ///     let add = |ty: TypeSig| Method::public_static("Add", MethodSig::new_static(ty.clone(), vec![ty]));
+    ///     let add_int = math.add_method(add(TypeSig::INT32));
+    ///     let add_long = math.add_method(add(TypeSig::INT64));
     ///
-    /// // A reference to `long Math.Add(long)`, as a body reaching its own type
-    /// // through a member reference would carry.
-    /// let reference = MemberToken::MemberRef(Entry::new(MemberRef {
-    ///     parent: MemberRefParent::TypeDef(math.clone()),
-    ///     name: "Add".into(),
-    ///     signature: MemberRefSig::Method(MethodSig::new_static(TypeSig::INT64, vec![TypeSig::INT64])),
-    ///     custom_attributes: Vec::new(),
-    /// }));
-    /// assert_eq!(reference.resolve_method(&module), Some(add_long));
-    /// assert_eq!(MemberToken::Method(add_int.clone()).resolve_method(&module), Some(add_int));
-    /// # Ok::<(), hao::error::HaoError>(())
+    ///     // A reference to `long Math.Add(long)`, as a body reaching its own type
+    ///     // through a member reference would carry.
+    ///     let reference = MemberToken::MemberRef(Entry::new(MemberRef {
+    ///         parent: MemberRefParent::TypeDef(math.clone()),
+    ///         name: "Add".into(),
+    ///         signature: MemberRefSig::Method(MethodSig::new_static(TypeSig::INT64, vec![TypeSig::INT64])),
+    ///         custom_attributes: Vec::new(),
+    ///     }));
+    ///     assert_eq!(reference.resolve_method(&module), Some(add_long));
+    ///     assert_eq!(MemberToken::Method(add_int.clone()).resolve_method(&module), Some(add_int));
+    ///     Ok(())
+    /// }
     /// ```
     pub fn resolve_method(&self, module: &Module) -> Option<Entry<Method>> {
         match self {

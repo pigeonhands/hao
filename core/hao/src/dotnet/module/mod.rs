@@ -10,21 +10,23 @@
 //! use hao::prelude::*;
 //! use hao::prelude::well_known::ConsoleMethod;
 //!
-//! let mut module = Module::new("Hello", ModuleKind::Console, TargetRuntime::NetCore(9));
-//! let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+//! fn main() -> Result<(), hao::error::HaoError> {
+//!     let mut module = Module::new("Hello", ModuleKind::Console, TargetRuntime::NetCore(9));
+//!     let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
 //!
-//! let program = module.add_static_class("Hello", "Program")?;
-//! let main = program.add_method(
-//!     Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![]))
-//!         .with_body(Emitter::build(|e| {
-//!             e.ldstr("Hello, world!").call(write_line).ret();
-//!         })),
-//! );
-//! module.entry_point = Some(main);
+//!     let program = module.add_static_class("Hello", "Program")?;
+//!     let main = program.add_method(
+//!         Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![]))
+//!             .with_body(Emitter::build(|e| {
+//!                 e.ldstr("Hello, world!").call(write_line).ret();
+//!             })),
+//!     );
+//!     module.entry_point = Some(main);
 //!
-//! let bytes = module.write()?;
-//! # assert!(!bytes.is_empty());
-//! # Ok::<(), hao::error::HaoError>(())
+//!     let bytes = module.write()?;
+//!     assert!(!bytes.is_empty());
+//!     Ok(())
+//! }
 //! ```
 //!
 //! Loading resolves dependencies through a [`resolver::AssemblyResolver`];

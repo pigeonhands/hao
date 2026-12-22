@@ -75,37 +75,40 @@
 //!   not a `finally` or `fault` block:
 //!
 //!   ```
-//!   # use hao::prelude::*;
-//!   # use hao::prelude::well_known::{ExceptionMethod, SystemType};
-//!   # let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-//!   // static int Attempts(int limit)
-//!   let body = hao::managed_body! {
-//!       module: &mut module,
-//!       import {
-//!           class SystemType::Exception { ExceptionMethod::NewMessage }
-//!       }
-//!       params(limit: i32),
-//!       result: i32,
-//!       body {
-//!           let attempts: i32 = 0;
-//!           loop {
-//!               try {
-//!                   if attempts >= limit {
-//!                       break;
-//!                   }
-//!                   let failure: Exception = new Exception("try again");
-//!                   throw failure;
-//!               } catch (Exception) |caught| {
-//!                   _ = caught;
-//!               } finally {
-//!                   attempts += 1;
-//!               }
+//!   use hao::prelude::well_known::{ExceptionMethod, SystemType};
+//!   use hao::prelude::*;
+//!
+//!   fn main() -> hao::error::Result<()> {
+//!       let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!       // static int Attempts(int limit)
+//!       let body = hao::managed_body! {
+//!           module: &mut module,
+//!           import {
+//!               class SystemType::Exception { ExceptionMethod::NewMessage }
 //!           }
-//!           return attempts;
-//!       },
-//!   }?;
-//!   assert_eq!(body.exception_handlers.len(), 2);
-//!   # Ok::<(), hao::error::HaoError>(())
+//!           params(limit: i32),
+//!           result: i32,
+//!           body {
+//!               let attempts: i32 = 0;
+//!               loop {
+//!                   try {
+//!                       if attempts >= limit {
+//!                           break;
+//!                       }
+//!                       let failure: Exception = new Exception("try again");
+//!                       throw failure;
+//!                   } catch (Exception) |caught| {
+//!                       _ = caught;
+//!                   } finally {
+//!                       attempts += 1;
+//!                   }
+//!               }
+//!               return attempts;
+//!           },
+//!       }?;
+//!       assert_eq!(body.exception_handlers.len(), 2);
+//!       Ok(())
+//!   }
 //!   ```
 //! - **result/return** — `result = <src>;` writes the return slot (`<src>` is a
 //!   local, `const <expr>`, or an `[recv.]m(args)` call); `return;` branches to

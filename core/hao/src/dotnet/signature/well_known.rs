@@ -20,13 +20,15 @@ impl TypeSig {
     /// ```
     /// use hao::prelude::{well_known::SystemType, *};
     ///
-    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// assert!(TypeSig::INT32.is_well_known(SystemType::Int32));
-    /// assert!(!TypeSig::INT32.is_well_known(SystemType::Int64));
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     assert!(TypeSig::INT32.is_well_known(SystemType::Int32));
+    ///     assert!(!TypeSig::INT32.is_well_known(SystemType::Int64));
     ///
-    /// let uri = TypeSig::class(module.corlib_type(SystemType::Uri)?);
-    /// assert!(uri.is_well_known(SystemType::Uri));
-    /// # Ok::<(), hao::error::HaoError>(())
+    ///     let uri = TypeSig::class(module.corlib_type(SystemType::Uri)?);
+    ///     assert!(uri.is_well_known(SystemType::Uri));
+    ///     Ok(())
+    /// }
     /// ```
     pub fn is_well_known(&self, ty: impl Into<WellKnown>) -> bool {
         self.names_type(ty.into())

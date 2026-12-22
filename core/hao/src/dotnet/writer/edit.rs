@@ -235,24 +235,26 @@ impl Rows {
 /// use hao::dotnet::{MetadataEdit, MetadataTable, WriterHook, WriterOptions};
 /// use hao::prelude::{well_known::SystemType, *};
 ///
-/// struct Decoy;
-/// impl WriterHook for Decoy {
-///     fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
-///         // Append an un-deduplicated blob (a real heap entry, but stored even
-///         // if identical bytes already exist) and a decoy TypeRef row.
-///         let _offset = md.add_blob_no_dedup(b"decoy")?;
-///         md.duplicate_last_row(MetadataTable::TypeRef);
-///         Ok(())
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     struct Decoy;
+///     impl WriterHook for Decoy {
+///         fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
+///             // Append an un-deduplicated blob (a real heap entry, but stored even
+///             // if identical bytes already exist) and a decoy TypeRef row.
+///             let _offset = md.add_blob_no_dedup(b"decoy")?;
+///             md.duplicate_last_row(MetadataTable::TypeRef);
+///             Ok(())
+///         }
 ///     }
+///
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let _ = module.corlib_type(SystemType::Object)?;
+///
+///     let mut hook = Decoy;
+///     let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+///     assert!(!bytes.is_empty());
+///     Ok(())
 /// }
-///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let _ = module.corlib_type(SystemType::Object)?;
-///
-/// let mut hook = Decoy;
-/// let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
-/// assert!(!bytes.is_empty());
-/// # Ok::<(), hao::error::HaoError>(())
 /// ```
 pub struct MetadataEdit<'a> {
     pub(super) rows: &'a mut Rows,

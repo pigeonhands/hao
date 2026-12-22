@@ -157,11 +157,13 @@ impl Module {
     /// does. Dependencies are not resolved.
     ///
     /// ```
-    /// # use hao::prelude::*;
-    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
-    /// let module = Module::from_vec(bytes)?;
-    /// assert_eq!(module.name(), "Demo.dll");
-    /// # Ok::<(), hao::error::HaoError>(())
+    /// use hao::prelude::*;
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    ///     let module = Module::from_vec(bytes)?;
+    ///     assert_eq!(module.name(), "Demo.dll");
+    ///     Ok(())
+    /// }
     /// ```
     pub fn from_vec(data: Vec<u8>) -> Result<Self> {
         Self::from_vec_with_options(data, ModuleLoadOptions::default())
@@ -202,12 +204,14 @@ impl Module {
     /// use hao::io::PEFile;
     /// use hao::prelude::*;
     ///
-    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
-    /// let pe = PEFile::parse(&bytes).map_err(hao::error::HaoError::PeError)?;
-    /// let options = ModuleLoadOptions::default().with_skip_method_bodies(true);
-    /// let module = Module::from_pe_with_options(pe, options)?;
-    /// assert_eq!(module.name(), "Demo.dll");
-    /// # Ok::<(), hao::error::HaoError>(())
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    ///     let pe = PEFile::parse(&bytes).map_err(hao::error::HaoError::PeError)?;
+    ///     let options = ModuleLoadOptions::default().with_skip_method_bodies(true);
+    ///     let module = Module::from_pe_with_options(pe, options)?;
+    ///     assert_eq!(module.name(), "Demo.dll");
+    ///     Ok(())
+    /// }
     /// ```
     pub fn from_pe_with_options(pe: crate::io::PEFile, options: ModuleLoadOptions) -> Result<Self> {
         Self::from_pe_image_with_options(crate::io::PEImage::from_pe(pe), options)

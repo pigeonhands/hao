@@ -112,11 +112,13 @@ impl ModulePe {
     /// use hao::dotnet::{module::ModulePe, WriterOptions};
     /// use hao::prelude::*;
     ///
-    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
-    /// let module = ModulePe::from_bytes(&bytes)?;
-    /// let expected = module.write()?;
-    /// assert_eq!(module.into_bytes(WriterOptions::default())?, expected);
-    /// # Ok::<(), hao::error::HaoError>(())
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    ///     let module = ModulePe::from_bytes(&bytes)?;
+    ///     let expected = module.write()?;
+    ///     assert_eq!(module.into_bytes(WriterOptions::default())?, expected);
+    ///     Ok(())
+    /// }
     /// ```
     pub fn into_bytes(self, options: WriterOptions) -> Result<Vec<u8>> {
         let Self { module, pe } = self;

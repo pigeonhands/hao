@@ -14,8 +14,8 @@ impl Module {
     /// Gets a token for a method, ready to use as a `call` operand.
     ///
     /// ```no_run
-    /// # use hao::{Module, dotnet::{il::Instruction, signature::{MethodSig, TypeSig}}};
-    /// # let mut module = Module::default();
+    /// use hao::{Module, dotnet::{il::Instruction, signature::{MethodSig, TypeSig}}};
+    /// let mut module = Module::default();
     /// let write_line = module.import_method(
     ///     "System.Console",
     ///     "WriteLine",

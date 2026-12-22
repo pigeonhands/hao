@@ -38,7 +38,7 @@ let body = hao::managed_body! {
 Whatever a `let` can be initialized with can also be assigned to a local, a
 field, a static field or an array element, discarded, or returned:
 
-```rust
+```rust,ignore
 obj.Total = sum(xs);          // field <- call
 Holder::Count = xs[i];        // static field <- array element
 xs[i] = next();               // array element <- call
@@ -72,26 +72,31 @@ emit metadata-token forms — static fields, references, boxing, casts and the
 reflection-marshal shape:
 
 ```rust
-// object[] Marshal(int a, string b) {
-//     Holder::Count = a;                 // stsfld
-//     object x = b as! object;           // castclass
-//     return b is string ? boxed_params() : null;
-// }
-let body = hao::managed_body! {
-    module: &mut module,
-    types { Holder: class(holder_ty) },
-    params(a: i32, b: string),
-    result: [object],
-    body {
-        Holder::Count = a;                 // static field write (ldsfld/stsfld)
-        if b is string {                   // isinst
-            let args: [object] = boxed_params();   // object[] of boxed params
-            return args;
-        }
-        let o: object = b as! object;      // castclass (`as` is unbox.any)
-        return null;                       // ldnull
-    },
-};
+use hao::prelude::*;
+
+fn marshal(module: &mut Module, holder_ty: TypeDefOrRef) -> hao::error::Result<MethodBody> {
+    // object[] Marshal(int a, string b) {
+    //     Holder::Count = a;                 // stsfld
+    //     object x = b as! object;           // castclass
+    //     return b is string ? boxed_params() : null;
+    // }
+    let body = hao::managed_body! {
+        module: &mut *module,
+        types { Holder: class(holder_ty) },
+        params(a: i32, b: string),
+        result: [object],
+        body {
+            Holder::Count = a;                 // static field write (ldsfld/stsfld)
+            if b is string {                   // isinst
+                let args: [object] = boxed_params();   // object[] of boxed params
+                return args;
+            }
+            let o: object = b as! object;      // castclass (`as` is unbox.any)
+            return null;                       // ldnull
+        },
+    };
+    body
+}
 ```
 
 Also available (all needing a `module:`): `&obj.Field` (ldflda), `*T`/`&T` local
@@ -129,42 +134,48 @@ optionally binding the exception to a local, then an optional `finally`; or a
 `catch` rethrows the one being handled:
 
 ```rust
-// int Attempts(int limit) {
-//     int attempts = 0;
-//     while (true) {
-//         try {
-//             if (attempts >= limit) break;
-//             throw new Exception("try again");
-//         } catch (Exception caught) {
-//         } finally { attempts += 1; }
-//     }
-//     return attempts;
-// }
-let body = hao::managed_body! {
-    module: &mut module,
-    import {
-        class SystemType::Exception { ExceptionMethod::NewMessage }
-    }
-    params(limit: i32),
-    result: i32,
-    body {
-        let attempts: i32 = 0;
-        loop {
-            try {
-                if attempts >= limit {
-                    break;                 // leaves the try: the finally runs
-                }
-                let failure: Exception = new Exception("try again");
-                throw failure;
-            } catch (Exception) |caught| {
-                _ = caught;
-            } finally {
-                attempts += 1;
-            }
+use hao::prelude::well_known::{ExceptionMethod, SystemType};
+use hao::prelude::*;
+
+fn attempts(module: &mut Module) -> hao::error::Result<MethodBody> {
+    // int Attempts(int limit) {
+    //     int attempts = 0;
+    //     while (true) {
+    //         try {
+    //             if (attempts >= limit) break;
+    //             throw new Exception("try again");
+    //         } catch (Exception caught) {
+    //         } finally { attempts += 1; }
+    //     }
+    //     return attempts;
+    // }
+    let body = hao::managed_body! {
+        module: &mut *module,
+        import {
+            class SystemType::Exception { ExceptionMethod::NewMessage }
         }
-        return attempts;
-    },
-}?;
+        params(limit: i32),
+        result: i32,
+        body {
+            let attempts: i32 = 0;
+            loop {
+                try {
+                    if attempts >= limit {
+                        break;                 // leaves the try: the finally runs
+                    }
+                    let failure: Exception = new Exception("try again");
+                    throw failure;
+                } catch (Exception) |caught| {
+                    _ = caught;
+                } finally {
+                    attempts += 1;
+                }
+            }
+            return attempts;
+        },
+    }?;
+    Ok(body)
+}
 ```
 
 `return`, `break` and `continue` may leave a `try` or `catch` block (its
@@ -181,21 +192,31 @@ with fields, auto-properties and constructors. Bodies are any `MethodBody`
 expression, an inline `managed { .. }`, or a `chain { .. }`:
 
 ```rust
-let class = hao::dotnet_class! { &mut module =>
-    static class "App".MathUtil {
-        fn Add(a: i32, b: i32) -> i32 = add_body;   // any MethodBody expression
-    }
-}?;
+use hao::prelude::*;
 
-let point = hao::dotnet_class! { &mut module =>
-    class "App".Point {
-        field tag: i32;                 // instance field
-        prop X: i32;                    // backing field + get_X/set_X + Property
-        prop Name: string { get; }      // read-only property
-        ctor(x: i32) = ctor_body;       // a constructor (this is arg 0)
-        fn Translate(self, dx: i32) -> () = translate_body;  // instance method
-    }
-}?;
+fn declare(
+    module: &mut Module,
+    add_body: MethodBody,
+    ctor_body: MethodBody,
+    translate_body: MethodBody,
+) -> hao::error::Result<[Entry<TypeDef>; 2]> {
+    let class = hao::dotnet_class! { &mut *module =>
+        static class "App".MathUtil {
+            fn Add(a: i32, b: i32) -> i32 = add_body;   // any MethodBody expression
+        }
+    }?;
+
+    let point = hao::dotnet_class! { &mut *module =>
+        class "App".Point {
+            field tag: i32;                 // instance field
+            prop X: i32;                    // backing field + get_X/set_X + Property
+            prop Name: string { get; }      // read-only property
+            ctor(x: i32) = ctor_body;       // a constructor (this is arg 0)
+            fn Translate(self, dx: i32) -> () = translate_body;  // instance method
+        }
+    }?;
+    Ok([class.into(), point.into()])
+}
 ```
 
 Each `prop` emits a private backing field, `get_`/`set_` accessors (field
@@ -208,17 +229,28 @@ A `MethodBody` for an `[UnmanagedCallersOnly]` entry point that runs a chain of
 native `calli`s in one cooperative-GC scope (used by `hao-runtime`):
 
 ```rust
-let body = hao::callchain! {
-    imports: &imports,
-    methods { get_parent: parent_ptr, get_name: name_ptr },
-    params(node: i64, result_ptr: nint),
-    errors { err_no_parent = 1 },
-    chain {
-        let parent = get_parent(node) else err_no_parent;
-        let name = get_name(parent);
-    },
-    returns result_ptr: NameResult { name: name },
-};
+use hao::dotnet::il::callchain::ChainImports;
+use hao::dotnet::il::MethodBody;
+
+#[repr(C)]
+struct NameResult {
+    name: i64,
+}
+
+fn parent_name(imports: &ChainImports, parent_ptr: usize, name_ptr: usize) -> MethodBody {
+    let body = hao::callchain! {
+        imports: &imports,
+        methods { get_parent: parent_ptr, get_name: name_ptr },
+        params(node: i64, result_ptr: nint),
+        errors { err_no_parent = 1 },
+        chain {
+            let parent = get_parent(node) else err_no_parent;
+            let name = get_name(parent);
+        },
+        returns result_ptr: NameResult { name: name },
+    };
+    body
+}
 ```
 
 ## `#[derive(DotnetObject)]`
@@ -257,6 +289,9 @@ Given a module, `managed_body!` and `dotnet_class!` can take a `bind(T)` argumen
 `new` its fields — no hand-written `types { .. }` or `raw` `ldfld`:
 
 ```rust
+use hao::dotnet::bind::DotnetObject;
+use hao::prelude::*;
+
 #[derive(DotnetObject)]
 #[dotnet(name = "Game.Player")]
 struct Player {
@@ -264,36 +299,39 @@ struct Player {
     health: i32,
 }
 
-// dotnet_class! supplies the module; the param type + fields resolve themselves.
-let heals = hao::dotnet_class! { &mut module =>
-    static class "App".Heals {
-        fn Heal(p: bind(Player)) -> () = managed {
-            body {
-                let h: i32 = p.Health;   // ldfld Game.Player::Health
-                let h2: i32 = h + 10;
-                p.Health = h2;           // stfld Game.Player::Health
-                return;
-            }
-        };
-    }
-}?;
+fn declare(module: &mut Module) -> hao::error::Result<(Entry<TypeDef>, MethodBody)> {
+    // dotnet_class! supplies the module; the param type + fields resolve themselves.
+    let heals = hao::dotnet_class! { &mut *module =>
+        static class "App".Heals {
+            fn Heal(p: bind(Player)) -> () = managed {
+                body {
+                    let h: i32 = p.Health;   // ldfld Game.Player::Health
+                    let h2: i32 = h + 10;
+                    p.Health = h2;           // stfld Game.Player::Health
+                    return;
+                }
+            };
+        }
+    }?;
 
-// standalone managed_body! takes an explicit `module:` and can `new` one:
-let make = hao::managed_body! {
-    module: &mut module,
-    params(),
-    result: object,
-    body {
-        let p: bind(Player) = new(Player { health: 100 });  // newobj + stfld
-        return p;
-    },
-}?;
+    // standalone managed_body! takes an explicit `module:` and can `new` one:
+    let make = hao::managed_body! {
+        module: &mut *module,
+        params(),
+        result: object,
+        body {
+            let p: bind(Player) = new(Player { health: 100 });  // newobj + stfld
+            return p;
+        },
+    }?;
+    Ok((heals.into(), make))
+}
 ```
 
 With a module in scope the expansion is `hao::error::Result<MethodBody>` (the
 types/fields are resolved fallibly); without one it stays an infallible
 `MethodBody` and `bind`/field/`new` are a compile error. `new`
-currently handles constant, flat objects (nested objects/arrays are a follow-up).
+handles constant, flat objects; nested objects and arrays are not supported.
 
 Rather than hand-writing the `#[derive(DotnetObject)]` struct, `dotnet_class!`
 can generate it: name the class `as <RustName>` (and drop the `<module> =>`
@@ -303,9 +341,15 @@ prefix) and it defines `RustName` (a `DotnetType` bound to the .NET class) plus
 the .NET target is unchanged — so `bind(RustName)` works with no separate derive:
 
 ```rust
+use hao::prelude::*;
+
 hao::dotnet_class! { class "Game".Player as PlayerRust { field Health: i32; } }
-let player = PlayerRust::register(&mut module)?;   // define the .NET type
-let r = PlayerRust::bind(&mut module)?;            // ...or resolve an existing one
+
+fn define(module: &mut Module) -> hao::error::Result<()> {
+    let player = PlayerRust::register(module)?;   // define the .NET type
+    let r = PlayerRust::bind(module)?;            // ...or resolve an existing one
+    Ok(())
+}
 ```
 
 To work with a type that already exists (loaded, or defined elsewhere), prefix
@@ -314,12 +358,17 @@ the class with `bind`: members are signature-only (no body), the type is
 binding whose declared methods become handle resolvers:
 
 ```rust
+use hao::prelude::*;
+
 hao::dotnet_class! { bind class "Game".Player as PlayerRust {
     field Health: i32;
     fn Bump(by: i32) -> ();
 } }
-let bump = PlayerRust::Bump(&mut module)?;   // handle to the existing method
-// bind(PlayerRust) reads its fields; PlayerRust::bind(..) resolves the type.
+
+fn bump(module: &mut Module) -> hao::error::Result<Entry<Method>> {
+    // bind(PlayerRust) reads its fields; PlayerRust::bind(..) resolves the type.
+    PlayerRust::Bump(module) // handle to the existing method
+}
 ```
 
 ## Using the macros
@@ -330,7 +379,7 @@ hao as `::hao::…`, so a crate that invokes these macros normally has a direct
 under another name) says where with a leading `crate = <path>,` argument, which
 `managed_body!`, `dotnet_class!` and `callchain!` accept:
 
-```rust
+```rust,ignore
 let body = my_sdk::hao::managed_body! {
     crate = ::my_sdk::hao,
     params(n: i32),

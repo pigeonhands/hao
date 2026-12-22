@@ -71,7 +71,7 @@ well_known_modules! {
 /// | [`AssemblyRef`] | passed through unchanged | | |
 ///
 /// ```
-/// # use hao::dotnet::entries::well_known::{AssemblyName, WellKnownModule};
+/// use hao::dotnet::entries::well_known::{AssemblyName, WellKnownModule};
 /// let r = WellKnownModule::SystemConsole.assembly_ref();
 /// assert_eq!(r.name, "System.Console");
 /// assert_eq!(r.public_key_or_token, vec![0xb0,0x3f,0x5f,0x7f,0x11,0xd5,0x0a,0x3a]);

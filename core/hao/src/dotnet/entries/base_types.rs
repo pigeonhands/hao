@@ -128,18 +128,20 @@ impl MemberRef {
     /// ```
     /// use hao::prelude::{well_known::SystemCollectionsGenericType, *};
     ///
-    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// let list = module.corlib_type(SystemCollectionsGenericType::List_1)?;
-    /// let list_of_int = module.import_generic_instance(list, vec![TypeSig::INT32]);
-    /// let clear = module.import_method_on(
-    ///     &list_of_int,
-    ///     "Clear",
-    ///     MethodSig::new_instance(TypeSig::VOID, vec![]),
-    /// )?;
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     let list = module.corlib_type(SystemCollectionsGenericType::List_1)?;
+    ///     let list_of_int = module.import_generic_instance(list, vec![TypeSig::INT32]);
+    ///     let clear = module.import_method_on(
+    ///         &list_of_int,
+    ///         "Clear",
+    ///         MethodSig::new_instance(TypeSig::VOID, vec![]),
+    ///     )?;
     ///
-    /// let MemberToken::MemberRef(clear) = clear else { unreachable!() };
-    /// assert_eq!(clear.get().parent_type_args(), [TypeSig::INT32]);
-    /// # Ok::<(), hao::error::HaoError>(())
+    ///     let MemberToken::MemberRef(clear) = clear else { unreachable!() };
+    ///     assert_eq!(clear.get().parent_type_args(), [TypeSig::INT32]);
+    ///     Ok(())
+    /// }
     /// ```
     pub fn parent_type_args(&self) -> Vec<TypeSig> {
         match &self.parent {

@@ -23,7 +23,7 @@ bitflags = "2.13"
 uuid = "1.29"
 facet = { workspace = true, optional = true, features = ["uuid"] }
 # Strong-name signing (the `signing` feature): CAPI SNK parsing + RSA-PKCS1v15
-# over SHA-1/SHA-256, mirroring the crypto stack in hao-obf's integrity.
+# over SHA-1/SHA-256.
 rsa = { workspace = true, optional = true, features = ["pkcs1v15"] }
 sha1 = { workspace = true, optional = true, features = ["oid"] }
 sha2 = { workspace = true, optional = true, features = ["oid"] }

@@ -430,13 +430,15 @@ impl Event {
     /// use hao::dotnet::entries::Event;
     /// use hao::prelude::{well_known::SystemType, *};
     ///
-    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    /// let handler = module.corlib_type(SystemType::EventHandler)?;
-    /// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Button", None));
+    /// fn main() -> Result<(), hao::error::HaoError> {
+    ///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    ///     let handler = module.corlib_type(SystemType::EventHandler)?;
+    ///     let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Button", None));
     ///
-    /// let clicked = ty.add_event(Event::new(EventFlags::empty(), "Clicked", handler));
-    /// assert_eq!(clicked.get().name, "Clicked");
-    /// # Ok::<(), hao::error::HaoError>(())
+    ///     let clicked = ty.add_event(Event::new(EventFlags::empty(), "Clicked", handler));
+    ///     assert_eq!(clicked.get().name, "Clicked");
+    ///     Ok(())
+    /// }
     /// ```
     pub fn new(flags: EventFlags, name: impl Into<String>, event_type: TypeDefOrRef) -> Self {
         Self {

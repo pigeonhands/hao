@@ -23,14 +23,16 @@ struct EntryInner<T> {
 /// ```
 /// use hao::prelude::{well_known::SystemType, *};
 ///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let object = module.corlib_type(SystemType::Object)?;
-/// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let object = module.corlib_type(SystemType::Object)?;
+///     let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
 ///
-/// assert_eq!(ty.get().full_name(), "Demo.Widget"); // read through the handle
-/// ty.get_mut().name = "Gadget".into();              // edit in place
-/// assert_eq!(ty.get().full_name(), "Demo.Gadget");
-/// # Ok::<(), hao::error::HaoError>(())
+///     assert_eq!(ty.get().full_name(), "Demo.Widget"); // read through the handle
+///     ty.get_mut().name = "Gadget".into();              // edit in place
+///     assert_eq!(ty.get().full_name(), "Demo.Gadget");
+///     Ok(())
+/// }
 /// ```
 ///
 /// # Avoiding `BorrowMutError`
@@ -52,22 +54,24 @@ struct EntryInner<T> {
 /// ```
 /// use hao::prelude::{well_known::SystemType, *};
 ///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let object = module.corlib_type(SystemType::Object)?;
-/// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
+/// fn main() -> Result<(), hao::error::HaoError> {
+///     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+///     let object = module.corlib_type(SystemType::Object)?;
+///     let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
 ///
-/// // Scoped borrow: no guard is left alive after the call.
-/// let name = ty.with(|t| t.full_name());
-/// assert_eq!(name, "Demo.Widget");
-/// ty.with_mut(|t| t.name = "Gadget".into());
-/// assert_eq!(ty.with(|t| t.full_name()), "Demo.Gadget");
+///     // Scoped borrow: no guard is left alive after the call.
+///     let name = ty.with(|t| t.full_name());
+///     assert_eq!(name, "Demo.Widget");
+///     ty.with_mut(|t| t.name = "Gadget".into());
+///     assert_eq!(ty.with(|t| t.full_name()), "Demo.Gadget");
 ///
-/// // Clone handles out, then drop the borrow before touching them.
-/// let methods = ty.with(|t| t.methods.clone());
-/// for method in methods {
-///     let _ = method.with(|m| m.name.clone());
+///     // Clone handles out, then drop the borrow before touching them.
+///     let methods = ty.with(|t| t.methods.clone());
+///     for method in methods {
+///         let _ = method.with(|m| m.name.clone());
+///     }
+///     Ok(())
 /// }
-/// # Ok::<(), hao::error::HaoError>(())
 /// ```
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Entry<T>(Shared<EntryInner<T>>);

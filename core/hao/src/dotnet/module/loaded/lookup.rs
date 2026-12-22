@@ -130,8 +130,8 @@ impl Module {
     /// [`import_type`](crate::Module::import_type).
     ///
     /// ```
-    /// # use hao::prelude::*;
-    /// # use hao::prelude::well_known::SystemType;
+    /// use hao::prelude::*;
+    /// use hao::prelude::well_known::SystemType;
     /// let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
     /// assert!(module.find_type(("Demo", "Missing")).is_none());
     /// assert!(module.find_type(SystemType::Object).is_none());

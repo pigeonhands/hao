@@ -9,14 +9,16 @@
 //! use hao::prelude::*;
 //! use hao::prelude::well_known::{ConsoleMethod, SystemType};
 //!
-//! let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-//! let object = module.corlib_type(SystemType::Object)?;
-//! assert!(object.full_name_is(SystemType::Object));
+//! fn main() -> Result<(), hao::error::HaoError> {
+//!     let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!     let object = module.corlib_type(SystemType::Object)?;
+//!     assert!(object.full_name_is(SystemType::Object));
 //!
-//! // Adds `System.Console` and a reference to `Console.WriteLine(string)`.
-//! let _write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
-//! assert!(module.find_assembly_ref("System.Console").is_some());
-//! # Ok::<(), hao::error::HaoError>(())
+//!     // Adds `System.Console` and a reference to `Console.WriteLine(string)`.
+//!     let _write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+//!     assert!(module.find_assembly_ref("System.Console").is_some());
+//!     Ok(())
+//! }
 //! ```
 
 use std::borrow::Cow;
@@ -150,7 +152,7 @@ bitflags! {
 /// `(namespace, name)` tuple, and the well-known enums.
 ///
 /// ```
-/// # use hao::dotnet::entries::well_known::{TypeName, SystemType};
+/// use hao::dotnet::entries::well_known::{TypeName, SystemType};
 /// assert_eq!(SystemType::String.type_name(), ("System".into(), "String".into()));
 /// assert_eq!("System.Text.StringBuilder".type_name(), ("System.Text".into(), "StringBuilder".into()));
 /// assert_eq!(("System", "Object").type_name(), ("System".into(), "Object".into()));
