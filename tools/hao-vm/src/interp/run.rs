@@ -14,11 +14,13 @@ use crate::vm::OnMissing;
 
 /// A run of a method or a bare body: what to run, with which arguments,
 /// against which static store and under which options. Everything but the
-/// target has a default, and one of three methods starts it:
+/// target has a default, and one of four methods starts it:
 ///
 /// - [`value`](Run::value): the value it returns, or `None`;
 /// - [`explained`](Run::explained): the value, or why there is none;
-/// - [`reported`](Run::reported): the value, if any, and the full [`VmReport`].
+/// - [`reported`](Run::reported): the value, if any, and the full [`VmReport`];
+/// - [`explained_with_report`](Run::explained_with_report): the value or
+///   why there is none, and the full [`VmReport`].
 ///
 /// ```
 /// use hao::dotnet::il::{Emitter, OpCode};
@@ -40,7 +42,7 @@ use crate::vm::OnMissing;
 /// let run = Run::body(&body).args(&args).statics(&mut statics).options(options);
 /// assert!(matches!(run.explained(), Err(VmError::LimitExceeded(Limit::Steps))));
 /// ```
-#[must_use = "a run starts when `value`, `explained` or `reported` is called"]
+#[must_use = "a run starts when `value`, `explained`, `reported` or `explained_with_report` is called"]
 pub struct Run<'a> {
     target: Target<'a>,
     args: &'a [Value],
@@ -130,6 +132,46 @@ impl<'a> Run<'a> {
         let on_missing = self.options.on_missing;
         let (value, report) = self.reported()?;
         value.ok_or_else(|| failure(report, on_missing))
+    }
+
+    /// The value the run returns or why it gave none, as
+    /// [`explained`](Self::explained) gives them, and the report of what it
+    /// ran into either way: for a caller that wants the reason and something
+    /// the report alone holds, such as the
+    /// [statics the run used](VmReport::statics).
+    ///
+    /// A target that can't be interpreted at all has an empty report. An
+    /// [`Unresolved`](VmError::Unresolved) error holds a copy of the report
+    /// without its [`statics`](VmReport::statics).
+    ///
+    /// ```
+    /// use hao::dotnet::il::Emitter;
+    /// use hao_vm::{Run, Value, VmError};
+    ///
+    /// // int Identity(int x) => x;
+    /// let body = Emitter::build(|e| {
+    ///     e.ldarg(0).ret();
+    /// });
+    /// let (outcome, report) = Run::body(&body).args(&[Value::I32(7)]).explained_with_report();
+    /// assert_eq!(outcome.unwrap(), Value::I32(7));
+    /// assert_eq!(report.steps, 2);
+    ///
+    /// let (outcome, report) = Run::body(&body).args(&[Value::Unknown]).explained_with_report();
+    /// assert!(matches!(outcome, Err(VmError::Unresolved(_))));
+    /// assert_eq!(report.steps, 2);
+    /// ```
+    pub fn explained_with_report(self) -> (Result<Value, VmError>, VmReport) {
+        let on_missing = self.options.on_missing;
+        match self.reported() {
+            Ok((Some(value), report)) => (Ok(value), report),
+            Ok((None, mut report)) => {
+                let statics = report.statics.take();
+                let error = failure(report.clone(), on_missing);
+                report.statics = statics;
+                (Err(error), report)
+            }
+            Err(error) => (Err(error), VmReport::default()),
+        }
     }
 
     /// The value the run returned, if it returned a known one, with the

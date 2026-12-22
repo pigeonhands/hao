@@ -41,14 +41,16 @@
 //! fields from one run to the next, [`VmOptions`](Run::options), the
 //! [type arguments](Run::instantiation) of a generic method, and a
 //! [`RunCache`](Run::caches) shared with other runs of the module. It ends
-//! one of three ways:
+//! one of four ways:
 //!
 //! - [`Run::value`]: the value, or `None`;
 //! - [`Run::explained`]: the value, or the [`VmError`] that says why not (a
 //!   limit, an exception with its object, an impurity, an opcode the [`Vm`]
 //!   doesn't allow);
 //! - [`Run::reported`]: the value with the whole [`VmReport`]: where the run
-//!   stopped, the calls nothing modeled, the steps and heap it used.
+//!   stopped, the calls nothing modeled, the steps and heap it used;
+//! - [`Run::explained_with_report`]: the value or its [`VmError`], and the
+//!   report either way.
 //!
 //! [`eval`] and [`run_method`] are shorthands for a run with only arguments.
 //!

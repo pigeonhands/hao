@@ -4,7 +4,8 @@
 use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::*;
 use hao_vm::{
-    Initialization, Purity, Run, StaticField, StaticStore, TypeUsed, Value, VmOptions, VmReport,
+    Impurity, Initialization, Purity, Run, StaticField, StaticStore, TypeUsed, Value, VmError,
+    VmOptions, VmReport,
 };
 
 struct Fixture {
@@ -174,4 +175,71 @@ fn a_read_the_run_was_refused_is_listed() {
         report.statics.unwrap().read,
         [StaticField::new(f.level.clone())]
     );
+}
+
+#[test]
+fn a_run_gives_its_value_or_the_reason_along_with_its_report() {
+    let f = fixture();
+    let mut statics = StaticStore::new();
+    statics.set(&f.scale, Value::I32(10));
+    let options = VmOptions {
+        init_types: true,
+        ..recording()
+    };
+    let (outcome, report) = Run::method(&f.entry)
+        .statics(&mut statics)
+        .options(options)
+        .explained_with_report();
+    assert_eq!(outcome.unwrap(), Value::I32(44));
+    assert_eq!(report.statics.unwrap().read.len(), 2);
+
+    // A refused run says why, and its report still lists what it read.
+    let options = VmOptions {
+        purity: Purity::ArgumentsOnly,
+        ..options
+    };
+    let run = Run::method(&f.entry).statics(&mut statics).options(options);
+    let (outcome, report) = run.explained_with_report();
+    assert!(
+        matches!(&outcome, Err(VmError::Impure(Impurity::StaticRead(field))) if field.contains("Level")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        report.statics.unwrap().read,
+        [StaticField::new(f.level.clone())]
+    );
+    assert!(report.impurity.is_some());
+}
+
+#[test]
+fn an_unresolved_run_keeps_its_statics_in_the_report() {
+    let f = fixture();
+    // `Config.Level` is never set up, so the value isn't known.
+    let mut statics = StaticStore::new();
+    statics.mark_initialized(&f.app);
+    let run = Run::method(&f.entry)
+        .statics(&mut statics)
+        .options(recording());
+    let (outcome, report) = run.explained_with_report();
+    let Err(VmError::Unresolved(in_error)) = outcome else {
+        panic!("expected Unresolved, got {outcome:?}");
+    };
+    assert_eq!(in_error.steps, report.steps);
+    // The copy in the error leaves the statics to the report.
+    assert!(in_error.statics.is_none());
+    assert_eq!(report.statics.unwrap().types.len(), 2);
+}
+
+#[test]
+fn a_target_that_cant_be_interpreted_has_an_empty_report() {
+    let mut module = Module::new("Used", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let holder = module.add_static_class("Used", "Holder").unwrap();
+    let signature = MethodSig::new_static(TypeSig::INT32, vec![]);
+    let no_body = holder.add_method(Method::public_static("Extern", signature));
+    let (outcome, report) = Run::method(&no_body)
+        .options(recording())
+        .explained_with_report();
+    assert!(matches!(outcome, Err(VmError::NotInterpretable)));
+    assert_eq!(report.steps, 0);
+    assert!(report.statics.is_none());
 }
