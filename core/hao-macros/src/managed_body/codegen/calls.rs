@@ -1,6 +1,6 @@
 //! Call, construction and array helpers shared by statement lowering.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Expr, Ident};
 
@@ -25,13 +25,13 @@ pub(super) fn emit_args(args: &[Arg], ctx: &LowerCtx) -> TokenStream {
             // reference-typed local is already an `object`, so load it as-is).
             Arg::Box(id) => ctx.load_boxed(id),
             // `typeof(T)`: `ldtoken T; call Type.GetTypeFromHandle`.
-            Arg::Typeof(t) => {
-                ctx.uses_type_of();
-                let tok = ctx.type_token(t.as_ref());
+            Arg::Typeof(t, span) => {
+                ctx.uses_type_of(*span);
+                let tok = ctx.type_token(t.as_ref(), *span);
                 quote! { __e.ldtoken(#tok); __e.call(__gettypefromhandle.clone()); }
             }
             // `boxed_params()`: the object[] of boxed params, left on the stack.
-            Arg::BoxedParams => emit_boxed_params(ctx),
+            Arg::BoxedParams(span) => emit_boxed_params(*span, ctx),
         });
     }
     out
@@ -64,6 +64,7 @@ pub(super) fn emit_construct(
         return TokenStream::new();
     };
     let id = ctx.stmt_id(s);
+    ctx.needs_module(dst.span());
     ctx.needs.borrow_mut().constructs.push(ConstructNeed {
         id,
         owner: owner.clone(),
@@ -119,22 +120,22 @@ pub(super) fn emit_recv_call(recv: &Ident, m: &Ident, args: &[Arg], ctx: &LowerC
             return quote! { #recv.load_receiver(__e); #a #call };
         }
     }
-    let call = emit_call(m);
+    let call = emit_call(&ctx.import_binding(m));
     quote! { #recv.load_receiver(__e); #a #call }
 }
 
 /// The `object[]` of every param, each boxed, left on the stack: `ldc.i4 n;
 /// newarr object;` then per param `dup; ldc.i4 i; ldarg i; [box <type>];
 /// stelem.ref`. Shared by `let a = boxed_params();` and the `boxed_params()` arg.
-pub(super) fn emit_boxed_params(ctx: &LowerCtx) -> TokenStream {
+pub(super) fn emit_boxed_params(span: Span, ctx: &LowerCtx) -> TokenStream {
     let n = ctx.params.len() as i32;
-    let obj_tok = ctx.type_token(&TypeToken::Primitive(Primitive::Object));
+    let obj_tok = ctx.type_token(&TypeToken::Primitive(Primitive::Object), span);
     let mut out = quote! { __e.ldc_i4(#n); __e.newarr(#obj_tok); };
     for (i, (_, pty)) in ctx.params.iter().enumerate() {
         let idx = i as i32;
         let arg = i as u16 + u16::from(ctx.has_this);
         let box_ = if boxes_as_value(pty) {
-            let tok = ctx.type_token(pty);
+            let tok = ctx.type_token(pty, span);
             quote!(__e.box_(#tok);)
         } else {
             TokenStream::new()

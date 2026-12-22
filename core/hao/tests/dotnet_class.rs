@@ -336,3 +336,37 @@ fn item_form_takes_a_visibility() {
     assert_eq!(public_binding::VisibleType::DOTNET_NAME, "Game.Visible");
     assert!(module.find_type_by_full_name("Game.Visible").is_some());
 }
+
+/// A type imported bare at class level types the locals of every `managed {}`
+/// body.
+#[test]
+fn class_level_bare_type_import_types_locals() {
+    use hao::prelude::well_known::SystemType;
+
+    let mut module = Module::new(
+        "SharedTypes",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    hao::dotnet_class! { &mut module =>
+        static class "Shared".Handles {
+            import {
+                SystemType::RuntimeMethodHandle;
+            }
+            fn Keep(boxed: object) -> () = managed {
+                body {
+                    let handle: RuntimeMethodHandle = boxed as RuntimeMethodHandle;
+                    _ = handle;
+                },
+            };
+        }
+    }
+    .unwrap();
+    let keep = module.find_method("Shared.Handles", "Keep").unwrap();
+    let body = keep.get().body.clone().unwrap();
+    assert!(
+        matches!(body.locals.first(), Some(TypeSig::ValueType(_))),
+        "{:?}",
+        body.locals
+    );
+}

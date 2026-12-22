@@ -3,15 +3,15 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Expr, Ident, Type};
 
 use super::super::model::{Import, ManagedBody, Stmt};
 use super::super::typing::Scope;
 use super::idents::{
-    bound_type_name, boxes_as_value, static_field_token_ident, this_ident, type_token_ident,
-    type_token_key,
+    bound_type_name, boxes_as_value, import_alias_ident, static_field_token_ident, this_ident,
+    type_token_ident, type_token_key,
 };
 use crate::type_token::TypeToken;
 
@@ -42,20 +42,9 @@ pub(super) struct Needs {
     pub(super) new_objs: Vec<(Ident, usize)>,
     pub(super) type_of: bool,
     pub(super) init_array: bool,
+    /// Where the body first uses a form that needs a module.
+    pub(super) first_use: Option<Span>,
     pub(super) errors: Vec<syn::Error>,
-}
-
-impl Needs {
-    /// Whether anything needs a module to resolve.
-    pub(super) fn any(&self) -> bool {
-        !self.type_tokens.is_empty()
-            || !self.fields.is_empty()
-            || !self.static_fields.is_empty()
-            || !self.constructs.is_empty()
-            || !self.new_objs.is_empty()
-            || self.type_of
-            || self.init_array
-    }
 }
 
 /// Lowering state: grouped-call resolution, the lexical scope, and the record
@@ -67,6 +56,8 @@ pub(crate) struct LowerCtx {
     /// type name → every member its group imports, in order: `new <Type>(..)`
     /// picks the constructor among them by catalog call kind and arity.
     pub(super) members: HashMap<String, Vec<String>>,
+    /// Every name the `types`/`methods`/`import` sections bind, in order.
+    pub(super) import_names: Vec<Ident>,
     /// The method's params, in order, for `boxed_params()`.
     pub(super) params: Vec<(Ident, TypeToken)>,
     /// Whether argument 0 is `this`, shifting the params to `ldarg 1..`.
@@ -104,6 +95,21 @@ impl LowerCtx {
         for (t, m) in &mb.bridged_groups {
             add(t.to_string(), m.to_string());
         }
+        let mut import_names: Vec<Ident> = Vec::new();
+        let declared = mb.types.iter().map(|t| &t.name);
+        let declared = declared.chain(mb.methods.iter().map(|m| &m.name));
+        let declared = declared.chain(mb.imported.iter().map(|(name, _)| name));
+        let declared = declared.chain(mb.imports.iter().map(|import| match import {
+            Import::Type { name, .. } | Import::Method { name, .. } | Import::Bare { name, .. } => {
+                name
+            }
+            Import::Group { type_name, .. } => type_name,
+        }));
+        for name in declared {
+            if !import_names.contains(name) {
+                import_names.push(name.clone());
+            }
+        }
         let mut stmt_ids = HashMap::new();
         Stmt::walk(&mb.body, &mut |s| {
             let next = stmt_ids.len();
@@ -123,6 +129,7 @@ impl LowerCtx {
         Self {
             groups,
             members,
+            import_names,
             params: mb.params.clone(),
             has_this: mb.this.is_some(),
             this_type_name,
@@ -144,9 +151,35 @@ impl LowerCtx {
             .push(syn::Error::new(span, message));
     }
 
+    /// Records that the form at `span` needs a module to resolve against.
+    pub(super) fn needs_module(&self, span: Span) {
+        self.needs.borrow_mut().first_use.get_or_insert(span);
+    }
+
+    /// The binding the lowered body reads the name `name` through: its
+    /// unshadowable alias when a `types`/`methods`/`import` section binds it,
+    /// else the name itself.
+    pub(super) fn import_binding(&self, name: &Ident) -> Ident {
+        if self.import_names.contains(name) {
+            import_alias_ident(name)
+        } else {
+            name.clone()
+        }
+    }
+
+    /// The `TypeSig` expression for `ty`, built inside the body.
+    pub(super) fn type_sig(&self, ty: &TypeToken) -> TokenStream {
+        ty.type_sig_with(&|name| {
+            let binding = self.import_binding(name);
+            quote!(#binding)
+        })
+    }
+
     /// `__tt_<key>.clone()` — the preamble-resolved type token for `ty`
-    /// (recorded as needed), or a `compile_error!` for a shape that has none.
-    pub(super) fn type_token(&self, ty: &TypeToken) -> TokenStream {
+    /// (recorded as needed), used by the form at `span`; an error there for a
+    /// shape that has none.
+    pub(super) fn type_token(&self, ty: &TypeToken, span: Span) -> TokenStream {
+        self.needs_module(span);
         match type_token_key(ty) {
             Some(key) => {
                 let id = type_token_ident(&key);
@@ -157,10 +190,14 @@ impl LowerCtx {
                     .or_insert_with(|| ty.clone());
                 quote!(#id.clone())
             }
-            None => quote!(::core::compile_error!(
-                "this type has no resolvable type token here (arrays, generics and \
-                 `bind(T)` are not supported as a box/cast/`typeof`/`newarr` element)"
-            )),
+            None => {
+                self.error(
+                    span,
+                    "this type has no resolvable type token here (arrays, generics and \
+                     `bind(T)` are not supported as a box/cast/`typeof`/`newarr` element)",
+                );
+                quote!(::core::unreachable!())
+            }
         }
     }
 
@@ -174,7 +211,7 @@ impl LowerCtx {
     pub(super) fn load_boxed(&self, x: &Ident) -> TokenStream {
         match self.box_type(x) {
             Some(t) => {
-                let tok = self.type_token(&t);
+                let tok = self.type_token(&t, x.span());
                 quote! { #x.load(__e); __e.box_(#tok); }
             }
             None => quote!(#x.load(__e);),
@@ -207,6 +244,7 @@ impl LowerCtx {
             );
             return quote!(::core::unreachable!());
         };
+        self.needs_module(obj.span());
         let mut needs = self.needs.borrow_mut();
         // A statement both reading and writing a field (`o.F = p.G;`) needs
         // two tokens.
@@ -229,6 +267,7 @@ impl LowerCtx {
     /// The static field token for `Type::field`.
     pub(super) fn static_field_token(&self, type_name: &Ident, field: &Ident) -> TokenStream {
         let token = static_field_token_ident(type_name, field);
+        self.needs_module(type_name.span());
         let mut needs = self.needs.borrow_mut();
         if !needs.static_fields.iter().any(|(t, _, _)| *t == token) {
             needs
@@ -238,7 +277,8 @@ impl LowerCtx {
         quote!(#token.clone())
     }
 
-    pub(super) fn uses_type_of(&self) {
+    pub(super) fn uses_type_of(&self, span: Span) {
+        self.needs_module(span);
         self.needs.borrow_mut().type_of = true;
     }
 }

@@ -1508,3 +1508,36 @@ fn char_and_u32_locals_and_char_arrays() {
     assert!(ops.contains(&OpCode::Stelem_I2), "{ops:?}");
     assert!(ops.contains(&OpCode::Ldelem_U2), "{ops:?}");
 }
+
+/// A local may take the name of a method or type the body uses: later calls
+/// and declarations still reach the import.
+#[test]
+#[allow(non_snake_case)]
+fn a_local_named_like_an_import_does_not_hide_it() {
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            type Ty = SystemType::Type;
+            static to_string = MarshalMethod::PtrToStringAuto;
+            static get_type = TypeMethod::GetTypeStatic;
+        },
+        params(p: nint),
+        result: (),
+        body {
+            let to_string: string = to_string(p);
+            let again: string = to_string(p);
+            let Ty: Ty = get_type(to_string);
+            let other: Ty = get_type(again);
+            _ = other;
+            _ = Ty;
+        },
+    }
+    .unwrap();
+    let calls = body
+        .instructions
+        .iter()
+        .filter(|i| i.opcode == OpCode::Call)
+        .count();
+    assert_eq!(calls, 4);
+}

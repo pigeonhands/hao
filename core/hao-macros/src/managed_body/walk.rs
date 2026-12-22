@@ -26,7 +26,7 @@ impl Stmt {
             Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
             Stmt::InitArray { .. }
             | Stmt::Return(_)
-            | Stmt::Continue
+            | Stmt::Continue(_)
             | Stmt::For { .. }
             | Stmt::Loop { .. }
             | Stmt::While { .. }
@@ -59,7 +59,7 @@ impl Stmt {
             | Stmt::Construct { .. }
             | Stmt::InitArray { .. }
             | Stmt::Return(_)
-            | Stmt::Continue
+            | Stmt::Continue(_)
             | Stmt::Raw { .. } => Vec::new(),
         }
     }

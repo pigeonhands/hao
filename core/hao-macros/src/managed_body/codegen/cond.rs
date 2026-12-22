@@ -23,11 +23,11 @@ pub(super) fn emit_cond_value(cond: &IfCond, ctx: &LowerCtx) -> TokenStream {
         IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
         IfCond::Call { m, args } => {
             let a = emit_args(args, ctx);
-            let call = emit_call(m);
+            let call = emit_call(&ctx.import_binding(m));
             quote! { #a #call }
         }
         IfCond::IsInst { x, ty } => {
-            let tok = ctx.type_token(ty.as_ref());
+            let tok = ctx.type_token(ty.as_ref(), x.span());
             quote! { #x.load(__e); __e.isinst(#tok); }
         }
         IfCond::Truthy(x) => quote!(#x.load(__e);),
@@ -67,7 +67,7 @@ pub(super) fn emit_leaf_if(
             {
                 let __skip = __e.label();
                 __e.branch(::hao::dotnet::il::OpCode::Brtrue, __skip);
-                #t
+                { #t }
                 __e.mark(__skip);
             }
         },
@@ -167,7 +167,7 @@ pub(super) fn emit_composed_if(
             quote! {{
                 let #elsel = __e.label();
                 #bf
-                #t
+                { #t }
                 __e.mark(#elsel);
             }}
         }
@@ -180,10 +180,10 @@ pub(super) fn emit_composed_if(
                 let #elsel = __e.label();
                 let #endl = __e.label();
                 #bf
-                #t
+                { #t }
                 __e.branch(::hao::dotnet::il::OpCode::Br, #endl);
                 __e.mark(#elsel);
-                #e
+                { #e }
                 __e.mark(#endl);
             }}
         }

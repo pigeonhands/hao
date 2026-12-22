@@ -10,7 +10,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::model::ManagedBody;
+use super::model::{Import, ManagedBody};
 
 mod bind;
 mod calls;
@@ -24,8 +24,8 @@ mod stmt;
 use ctx::LowerCtx;
 pub(crate) use decls::call_kind;
 use decls::{
-    emit_catch, emit_import_decls, emit_imported, emit_method_decls, emit_params, emit_result_decl,
-    emit_result_ret, emit_type_decls,
+    emit_catch, emit_import_aliases, emit_import_decls, emit_imported, emit_method_decls,
+    emit_params, emit_result_decl, emit_result_ret, emit_type_decls,
 };
 pub(crate) use idents::group_method_ident;
 use preamble::emit_preamble;
@@ -98,16 +98,27 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         return Err(combined);
     }
 
-    let uses_bind = mb.params.iter().any(|(_, t)| t.bind_type().is_some())
-        || mb.result.bind_type().is_some()
-        || mb
-            .this
-            .as_ref()
-            .is_some_and(|this| this.ty.bind_type().is_some());
+    let aliases = emit_import_aliases(&ctx.import_names);
     let Some(module) = &mb.module else {
-        if uses_bind || needs.any() || !mb.imports.is_empty() {
+        // The first thing that needs a module: an import, a bound type in the
+        // signature, or a form of the body.
+        let import_span = mb.imports.first().map(|import| match import {
+            Import::Type { name, .. } | Import::Method { name, .. } | Import::Bare { name, .. } => {
+                name.span()
+            }
+            Import::Group { type_name, .. } => type_name.span(),
+        });
+        let bound_span = mb
+            .params
+            .iter()
+            .map(|(_, ty)| ty)
+            .chain(mb.this.iter().map(|this| &this.ty))
+            .chain([&mb.result])
+            .find_map(|ty| ty.bind_type())
+            .map(syn::spanned::Spanned::span);
+        if let Some(span) = import_span.or(bound_span).or(needs.first_use) {
             return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
+                span,
                 "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access, \
                  `box`/`as`/`as!`/`is`/`array(..)`/`typeof(..)`/`init_array(..)` and `new(..)` \
                  require a `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
@@ -116,6 +127,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         return Ok(quote! {{
             #types
             #methods
+            #aliases
             #build
         }});
     };
@@ -132,6 +144,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
             #imported
             #types
             #methods
+            #aliases
             #preamble
             ::core::result::Result::Ok(#build)
         })()

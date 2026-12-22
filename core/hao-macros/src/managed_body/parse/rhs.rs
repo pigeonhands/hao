@@ -56,23 +56,24 @@ fn parse_value(input: ParseStream, declared: Option<&TypeToken>) -> syn::Result<
         return Ok(Rhs::Len(content.parse()?));
     }
     if input.peek(kw::boxed_params) && input.peek2(syn::token::Paren) {
-        input.parse::<kw::boxed_params>()?;
+        let keyword = input.parse::<kw::boxed_params>()?;
         let content;
         parenthesized!(content in input);
         if !content.is_empty() {
             return Err(content.error("`boxed_params()` takes no arguments"));
         }
-        return Ok(Rhs::BoxedParams);
+        return Ok(Rhs::BoxedParams(keyword.span));
     }
     if peek_typeof(input) {
-        return Ok(Rhs::Typeof(Box::new(parse_typeof(input)?)));
+        let (ty, span) = parse_typeof(input)?;
+        return Ok(Rhs::Typeof(Box::new(ty), span));
     }
     // `array(n)` — the count is a local, an integer literal, or `const <expr>`.
     if declared.is_some() && input.peek(kw::array) && input.peek2(syn::token::Paren) {
-        input.parse::<kw::array>()?;
+        let keyword = input.parse::<kw::array>()?;
         let content;
         parenthesized!(content in input);
-        return Ok(Rhs::Alloc(parse_operand_or_const(&content)?));
+        return Ok(Rhs::Alloc(parse_operand_or_const(&content)?, keyword.span));
     }
     if input.peek(Token![box]) {
         input.parse::<Token![box]>()?;

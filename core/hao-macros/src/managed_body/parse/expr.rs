@@ -1,5 +1,6 @@
 //! Operands, binary and compound-assignment operators, call arguments and conditions.
 
+use proc_macro2::Span;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
@@ -85,16 +86,17 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
             out.push(Arg::Box(content.parse()?));
         } else if peek_typeof(&content) {
             // `typeof(T)` — a `System.Type` argument.
-            out.push(Arg::Typeof(Box::new(parse_typeof(&content)?)));
+            let (ty, span) = parse_typeof(&content)?;
+            out.push(Arg::Typeof(Box::new(ty), span));
         } else if content.peek(kw::boxed_params) && content.peek2(syn::token::Paren) {
             // `boxed_params()` — the object[] of boxed params, as an argument.
-            content.parse::<kw::boxed_params>()?;
+            let keyword = content.parse::<kw::boxed_params>()?;
             let inner;
             parenthesized!(inner in content);
             if !inner.is_empty() {
                 return Err(inner.error("`boxed_params()` takes no arguments"));
             }
-            out.push(Arg::BoxedParams);
+            out.push(Arg::BoxedParams(keyword.span));
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -142,12 +144,12 @@ pub(super) fn peek_typeof(input: ParseStream) -> bool {
     matches!(fork.call(Ident::parse_any), Ok(id) if id == "typeof") && fork.peek(syn::token::Paren)
 }
 
-/// Consume `typeof(T)` and return `T`.
-pub(super) fn parse_typeof(input: ParseStream) -> syn::Result<TypeToken> {
-    input.call(Ident::parse_any)?; // `typeof`
+/// Consume `typeof(T)` and return `T` with the keyword's span.
+pub(super) fn parse_typeof(input: ParseStream) -> syn::Result<(TypeToken, Span)> {
+    let keyword = input.call(Ident::parse_any)?; // `typeof`
     let content;
     parenthesized!(content in input);
-    content.parse()
+    Ok((content.parse()?, keyword.span()))
 }
 
 /// A composable `if`/`while` condition: leaves joined by `&&`/`||` (with `||`

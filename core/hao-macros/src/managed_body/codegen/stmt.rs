@@ -17,8 +17,8 @@ use crate::type_token::{Primitive, TypeToken};
 /// Declares the local a `let` binds. Emitted right before the store of its
 /// value, after the right-hand side, so `let x = x + 1;` reads the shadowed `x`
 /// (declaring only reserves a slot; it emits no IL).
-pub(super) fn declare_local(dst: &Ident, ty: &TypeToken) -> TokenStream {
-    let sig = ty.type_sig();
+pub(super) fn declare_local(dst: &Ident, ty: &TypeToken, ctx: &LowerCtx) -> TokenStream {
+    let sig = ctx.type_sig(ty);
     quote! {
         let #dst: ::hao::dotnet::il::ManagedLocal =
             ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
@@ -59,6 +59,7 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
         } => {
             let push = push_operand(arr, None);
             let token = ctx.static_field_token(type_name, field);
+            ctx.needs_module(type_name.span());
             ctx.needs.borrow_mut().init_array = true;
             quote! {
                 #push
@@ -73,15 +74,15 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                 .map(|rhs| emit_bind(s, &Target::Result, rhs, ctx));
             quote! { #store __e.branch(#leave, __done); }
         }
-        Stmt::Continue => {
-            if in_loop {
-                quote! { __e.branch(::hao::dotnet::il::OpCode::Br, __continue); }
-            } else {
-                quote! { ::core::compile_error!("`continue;` is only valid inside a loop"); }
+        Stmt::Continue(span) => {
+            if !in_loop {
+                ctx.error(*span, "`continue;` is only valid inside a loop");
+                return TokenStream::new();
             }
+            quote! { __e.branch(::hao::dotnet::il::OpCode::Br, __continue); }
         }
         Stmt::For { x, ty, arr, body } => {
-            let xdecl = ty.type_sig();
+            let xdecl = ctx.type_sig(ty);
             let b = ctx.scope.nested(|| {
                 ctx.scope.declare(x, ty.clone());
                 emit_stmts(body, leave, true, ctx)
@@ -174,7 +175,7 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                     let body = emit_stmts(case, leave, in_loop, ctx);
                     quote! {
                         __e.mark(__cases[#i]);
-                        #body
+                        { #body }
                         __e.branch(::hao::dotnet::il::OpCode::Br, __end);
                     }
                 })
@@ -185,7 +186,7 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                     ::std::vec![ #(#labels),* ];
                 #push
                 __e.switch(__cases.clone());
-                #dflt
+                { #dflt }
                 __e.branch(::hao::dotnet::il::OpCode::Br, __end);
                 #(#arms)*
                 __e.mark(__end);

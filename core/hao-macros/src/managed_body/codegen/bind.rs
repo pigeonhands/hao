@@ -2,7 +2,7 @@
 //! value (a receiver or array load before it; the store, `pop` or nothing after
 //! it), the right-hand side pushes the value itself.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::Ident;
 
@@ -47,7 +47,7 @@ fn expected_type(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> Option<Primitive
 fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenStream, TokenStream) {
     match target {
         Target::Let { dst, ty } => {
-            let decl = declare_local(dst, ty);
+            let decl = declare_local(dst, ty, ctx);
             (TokenStream::new(), quote! { #decl #dst.store(__e); })
         }
         Target::Local(x) => (TokenStream::new(), quote! { #x.store(__e); }),
@@ -66,7 +66,9 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
             let index = push_operand(idx, Some(Primitive::I32));
             // An `[object]` array holds references: a value type is boxed.
             let boxing = match ctx.element_type(arr) {
-                Some(TypeToken::Primitive(Primitive::Object)) => box_pushed_value(rhs, ctx),
+                Some(TypeToken::Primitive(Primitive::Object)) => {
+                    box_pushed_value(rhs, arr.span(), ctx)
+                }
                 Some(_) | None => TokenStream::new(),
             };
             (
@@ -124,7 +126,7 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
             args,
         } => {
             let a = emit_args(args, ctx);
-            let call = emit_call(m);
+            let call = emit_call(&ctx.import_binding(m));
             quote! { #a #call }
         }
         Rhs::NewObj { type_name, args } => {
@@ -132,6 +134,7 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
             // many arguments, resolved in the preamble (see `emit_new_objs`).
             let a = emit_args(args, ctx);
             let entry = (type_name.clone(), args.len());
+            ctx.needs_module(type_name.span());
             let mut needs = ctx.needs.borrow_mut();
             if !needs.new_objs.contains(&entry) {
                 needs.new_objs.push(entry);
@@ -141,32 +144,32 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
         }
         Rhs::Str(text) => quote! { __e.ldstr(#text); },
         Rhs::Len(arr) => emit_array_length(arr),
-        Rhs::Alloc(count) => {
+        Rhs::Alloc(count, span) => {
             let Target::Let { ty, .. } = target else {
-                return alloc_needs_array_type();
+                return alloc_needs_array_type(*span, ctx);
             };
             let TypeToken::Array(element) = &**ty else {
-                return alloc_needs_array_type();
+                return alloc_needs_array_type(*span, ctx);
             };
             let push = push_operand(count, Some(Primitive::I32));
-            let token = ctx.type_token(element);
+            let token = ctx.type_token(element, *span);
             quote! { #push __e.newarr(#token); }
         }
         Rhs::Box(x) => ctx.load_boxed(x),
         Rhs::Cast { src, target, unbox } => {
-            let token = ctx.type_token(target);
+            let token = ctx.type_token(target, src.span());
             if *unbox {
                 quote! { #src.load(__e); __e.unbox_any(#token); }
             } else {
                 quote! { #src.load(__e); __e.castclass(#token); }
             }
         }
-        Rhs::Typeof(ty) => {
-            ctx.uses_type_of();
-            let token = ctx.type_token(ty);
+        Rhs::Typeof(ty, span) => {
+            ctx.uses_type_of(*span);
+            let token = ctx.type_token(ty, *span);
             quote! { __e.ldtoken(#token); __e.call(__gettypefromhandle.clone()); }
         }
-        Rhs::BoxedParams => emit_boxed_params(ctx),
+        Rhs::BoxedParams(span) => emit_boxed_params(*span, ctx),
         Rhs::Raw { binding, body } => quote! {
             { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
         },
@@ -184,10 +187,10 @@ fn is_literal(rhs: &Rhs) -> bool {
 /// The `box` turning the value `rhs` just pushed into an object reference; empty
 /// when it already is one, or when its type is unknown here (see
 /// [`pushed_type`]).
-fn box_pushed_value(rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
+fn box_pushed_value(rhs: &Rhs, span: Span, ctx: &LowerCtx) -> TokenStream {
     match pushed_type(rhs, ctx).filter(boxes_as_value) {
         Some(ty) => {
-            let token = ctx.type_token(&ty);
+            let token = ctx.type_token(&ty, span);
             quote! { __e.box_(#token); }
         }
         None => TokenStream::new(),
@@ -222,10 +225,10 @@ fn pushed_type(rhs: &Rhs, ctx: &LowerCtx) -> Option<TypeToken> {
         | Rhs::Call { .. }
         | Rhs::NewObj { .. }
         | Rhs::Str(_)
-        | Rhs::Alloc(_)
+        | Rhs::Alloc(..)
         | Rhs::Box(_)
-        | Rhs::Typeof(_)
-        | Rhs::BoxedParams
+        | Rhs::Typeof(..)
+        | Rhs::BoxedParams(_)
         | Rhs::Raw { .. } => None,
     }
 }
@@ -236,6 +239,7 @@ fn is_array_length(obj: &Ident, field: &Ident, ctx: &LowerCtx) -> bool {
     field == "Length" && ctx.element_type(obj).is_some()
 }
 
-fn alloc_needs_array_type() -> TokenStream {
-    quote! { ::core::compile_error!("`array(n)` requires an array (`[T]`) local type"); }
+fn alloc_needs_array_type(span: Span, ctx: &LowerCtx) -> TokenStream {
+    ctx.error(span, "`array(n)` requires an array (`[T]`) local type");
+    TokenStream::new()
 }

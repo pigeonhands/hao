@@ -1,6 +1,6 @@
 //! The parsed AST of a `managed_body!` invocation (no parsing or codegen logic).
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use syn::{Block, Expr, Ident, LitInt};
 
 use crate::type_token::TypeToken;
@@ -163,9 +163,9 @@ pub(crate) enum Arg {
     Box(Ident),
     /// `typeof(T)` — the `System.Type` for `T` (`ldtoken T; call
     /// Type.GetTypeFromHandle`). Boxed to keep [`Arg`] small.
-    Typeof(Box<TypeToken>),
+    Typeof(Box<TypeToken>, Span),
     /// `boxed_params()` — an `object[]` of all the method's params, each boxed.
-    BoxedParams,
+    BoxedParams(Span),
 }
 
 pub(crate) enum Stmt {
@@ -196,8 +196,9 @@ pub(crate) enum Stmt {
     /// `return;` / `return <rhs>;` — store into the return slot (as
     /// `result = <rhs>;` does), then exit.
     Return(Option<Rhs>),
-    /// `continue;` — branch to the enclosing loop's continue target.
-    Continue,
+    /// `continue;` — branch to the enclosing loop's continue target. Carries
+    /// the keyword's span.
+    Continue(Span),
     For {
         x: Ident,
         ty: TypeToken,
@@ -291,8 +292,8 @@ pub(crate) enum Rhs {
     /// `len(arr)` — the length of an array local, as an `i32`.
     Len(Ident),
     /// `array(n)` — a new single-dimension array of `n` elements of the `[T]`
-    /// type the enclosing `let` declares (`newarr`).
-    Alloc(Operand),
+    /// type the enclosing `let` declares (`newarr`). Carries the keyword's span.
+    Alloc(Operand, Span),
     /// `box x` — the value-type local `x` boxed (`box <x's type>`).
     Box(Ident),
     /// `x as T` (`unbox.any`) or `x as! T` (`castclass`); `unbox` picks which.
@@ -302,10 +303,10 @@ pub(crate) enum Rhs {
         unbox: bool,
     },
     /// `typeof(T)` — a `System.Type` (`ldtoken T; call Type.GetTypeFromHandle`).
-    Typeof(Box<TypeToken>),
+    Typeof(Box<TypeToken>, Span),
     /// `boxed_params()` — an `object[]` of all the method's params, each boxed
     /// (the reflection-invoke marshal array).
-    BoxedParams,
+    BoxedParams(Span),
     /// `raw |e| { .. }` — hand-written emitter code leaving one value.
     Raw { binding: Ident, body: Block },
 }

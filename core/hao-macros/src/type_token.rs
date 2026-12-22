@@ -3,7 +3,7 @@
 //! parser and one primitive table, so both macros accept the same spellings.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote, ToTokens};
+use quote::{format_ident, quote, quote_spanned, ToTokens};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Expr, Ident, Token, Type};
@@ -339,39 +339,55 @@ impl TypeToken {
 
     /// The `TypeSig` expression for this type, built inline.
     pub(crate) fn type_sig(&self) -> TokenStream {
+        self.type_sig_with(&|name| quote!(#name))
+    }
+
+    /// As [`type_sig`](Self::type_sig), reading each `types`/`import` name
+    /// through the binding `named` gives for it (a `TypeSig` or a reference to
+    /// one).
+    pub(crate) fn type_sig_with(&self, named: &dyn Fn(&Ident) -> TokenStream) -> TokenStream {
         match self {
             TypeToken::Primitive(p) => p.type_sig(),
             TypeToken::Array(inner) => {
-                let inner = inner.type_sig();
+                let inner = inner.type_sig_with(named);
                 quote!(::hao::dotnet::signature::TypeSig::sz_array(#inner))
             }
             TypeToken::Ptr(inner) => {
-                let inner = inner.type_sig();
+                let inner = inner.type_sig_with(named);
                 quote!(::hao::dotnet::signature::TypeSig::ptr(#inner))
             }
             TypeToken::ByRef(inner) => {
-                let inner = inner.type_sig();
+                let inner = inner.type_sig_with(named);
                 quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
             }
             TypeToken::Expr(e) => quote!(#e),
-            TypeToken::Named(id) => quote!(#id.clone()),
+            // The binding is a `TypeSig` or any depth of reference to one.
+            TypeToken::Named(id) => {
+                let binding = named(id);
+                quote!(::hao::dotnet::signature::TypeSig::clone(&#binding))
+            }
             // A generic instance built inline: the open type is the import-bound
             // `TypeSig` (cloned), the args are their own type sigs.
             TypeToken::Generic {
                 open_type,
                 type_args,
             } => {
-                let args = type_args.iter().map(|a| a.type_sig());
+                let open_type = named(open_type);
+                let args = type_args.iter().map(|a| a.type_sig_with(named));
                 quote!(::hao::dotnet::signature::TypeSig::GenericInst {
-                    generic: ::std::boxed::Box::new(#open_type.clone()),
+                    generic: ::std::boxed::Box::new(
+                        ::hao::dotnet::signature::TypeSig::clone(&#open_type),
+                    ),
                     args: ::std::vec![ #(#args),* ],
                 })
             }
             // A bound type's signature is resolved against the module in the
             // preamble; it is never produced inline.
-            TypeToken::Bind(_) | TypeToken::Register(_) => quote!(::core::compile_error!(
-                "bind(T)/register(T) is only valid as a parameter, result or `new` target, not here"
-            )),
+            TypeToken::Bind(t) | TypeToken::Register(t) => {
+                quote_spanned!(syn::spanned::Spanned::span(t)=> ::core::compile_error!(
+                    "bind(T)/register(T) is only valid as a parameter, result or `new` target, not here"
+                ))
+            }
             TypeToken::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
         }
     }

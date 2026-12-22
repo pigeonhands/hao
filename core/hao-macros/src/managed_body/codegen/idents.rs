@@ -38,6 +38,14 @@ pub(super) fn new_obj_ident(type_name: &str, arity: usize) -> Ident {
     mangled("new", &[type_name, &arity.to_string()])
 }
 
+/// A second binding of the `types`/`methods`/`import` name `name`, which no
+/// local of the body can shadow: the lowered body reads imports through it.
+pub(super) fn import_alias_ident(name: &Ident) -> Ident {
+    let mut alias = mangled("n", &[&name.to_string()]);
+    alias.set_span(name.span());
+    alias
+}
+
 /// The local bound for a grouped method, mangled by type so that same-named
 /// methods of different grouped types (e.g. three `GetName`s) coexist. Shared
 /// with `dotnet_class!`'s bridge so the forwarded name matches the body's.

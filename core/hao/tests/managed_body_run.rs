@@ -441,3 +441,48 @@ fn construct_and_bind_value_types() {
         assert_eq!(code, 42);
     }
 }
+
+/// Each arm of a composed `if` and of a `switch` is its own scope: a `let` in
+/// one arm is not visible to the next arm or after the statement.
+#[test]
+fn arms_scope_their_locals() {
+    let mut module = console("ArmScopes");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let x: i32 = 7;
+                    let zero: i32 = 0;
+                    let one: i32 = 1;
+                    let acc: i32 = 0;
+                    if one == one && zero == one {
+                        let x: i32 = 100;
+                        acc += x;
+                    } else {
+                        acc += x;
+                    }
+                    switch (one) {
+                        case {
+                            let x: i32 = 1000;
+                            acc += x;
+                        }
+                        case {
+                            acc += x;
+                        }
+                        default {
+                            let x: i32 = 5000;
+                            acc += x;
+                        }
+                    }
+                    acc += x;
+                    return acc;
+                },
+            };
+        }
+    }
+    .unwrap();
+    // The outer `x` three times: the `else` arm, the second case, the tail.
+    if let Some(code) = run(module, &program.Main, "ArmScopes") {
+        assert_eq!(code, 21);
+    }
+}

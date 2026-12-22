@@ -97,9 +97,9 @@ impl Parse for Stmt {
         }
         // `continue;`
         if input.peek(Token![continue]) {
-            input.parse::<Token![continue]>()?;
+            let keyword = input.parse::<Token![continue]>()?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::Continue);
+            return Ok(Stmt::Continue(keyword.span));
         }
         // `raw |e| { .. }` / `raw |e, r| { .. }`
         if input.peek(kw::raw) {

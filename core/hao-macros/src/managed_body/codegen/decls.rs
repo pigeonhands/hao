@@ -7,7 +7,7 @@ use syn::{Ident, Type};
 use super::super::imports::{import_method, import_type_sig};
 use super::super::model::{Catch, Import, ManagedBody, MethodDecl, ThisParam, TypeDecl, TypeKind};
 use super::super::parse::path_to_expr;
-use super::idents::{group_method_ident, param_boundsig_ident, this_ident};
+use super::idents::{group_method_ident, import_alias_ident, param_boundsig_ident, this_ident};
 use crate::type_token::{Primitive, TypeToken};
 
 /// The `register(T)` ensure step: create `T`'s .NET type if the module lacks it.
@@ -135,6 +135,18 @@ pub(super) fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> 
         }
     }
     Ok(out)
+}
+
+/// A second, unshadowable binding of every `types`/`methods`/`import` name
+/// (see [`import_alias_ident`]), so a local of the body may reuse the name.
+pub(super) fn emit_import_aliases(names: &[Ident]) -> TokenStream {
+    let aliases = names.iter().map(import_alias_ident);
+    quote! {
+        #(
+            #[allow(non_snake_case, unused_variables)]
+            let #aliases = &#names;
+        )*
+    }
 }
 
 /// Binds each pre-built import method forwarded by `dotnet_class!`: `let name = expr;`.
