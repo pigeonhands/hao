@@ -23,8 +23,7 @@ mod mutability;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::collections::HashSet;
 
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::MemberToken;
@@ -37,9 +36,9 @@ use self::mutability::{
     externally_visible_statics, holds_mutable_storage, runtime_mutated_reference_statics,
     runtime_written_statics, spread_to_shared_storage,
 };
-use crate::engine::interp::{self, Host, RunCache, StaticField, StaticStore, VmError};
+use crate::engine::interp::{self, Host, RunCache, StaticStore, VmError};
 use crate::engine::module_host::{ModuleIntrinsics, ModuleResources};
-use crate::engine::purity::{self, DelegateTargets, Initialized, TypesTouched};
+use crate::engine::purity::{self, Initialized};
 use crate::engine::value::Value;
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
@@ -150,32 +149,14 @@ pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> boo
     // that is reassigned nor an array or object that is written through one.
     let mut unstable = written;
     unstable.extend(array_mutated);
-    // A run may read every `initonly` static, so the store holds no value for
-    // one that isn't the same at every call.
-    let stored: Vec<StaticField> = statics
-        .iter()
-        .filter(|(field, _, _)| unstable.contains(field))
-        .map(|(field, type_args, _)| {
-            StaticField::in_instantiation(field.clone(), type_args.to_vec())
-        })
-        .collect();
-    for field in stored
-        .iter()
-        .cloned()
-        .chain(unstable.iter().map(|field| StaticField::new(field.clone())))
-    {
-        statics.set_field(&field, Value::Unknown);
-    }
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
         run_cache: RefCell::new(run_cache),
-        delegate_targets: DelegateTargets::of(&methods),
         resources,
         unstable,
         observable_initializations,
         initialization,
         rewriting: RefCell::new(None),
-        statics_read: RefCell::default(),
     };
     let mut decrypted = 0;
     for method in &methods {
@@ -210,49 +191,18 @@ struct DecrypterResolver<'a> {
     resources: ModuleResources<'a>,
     /// Statics whose value at a call isn't the initialized one (written at
     /// runtime, by another assembly, or left by an incomplete `.cctor`), and
-    /// those holding an array or object that may be written. The store holds
-    /// no value for them.
+    /// those holding an array or object that may be written. A run reads no
+    /// other static of the module's.
     unstable: HashSet<Entry<Field>>,
-    /// What a delegate one of the statics holds may enter.
-    delegate_targets: DelegateTargets,
     /// The types whose `.cctor` does more than assign their own statics, or
     /// didn't run to completion.
     observable_initializations: HashSet<Entry<TypeDef>>,
     initialization: Initialization,
     /// The method whose calls are being resolved.
     rewriting: RefCell<Option<Entry<Method>>>,
-    /// [`statics_read`](Self::statics_read) for each callee met so far.
-    /// Replacing calls in a body never changes the answer for it.
-    statics_read: RefCell<HashMap<Entry<Method>, Option<Rc<StaticsRead>>>>,
 }
 
-/// The types whose statics a call may read.
-type StaticsRead = HashSet<Entry<TypeDef>>;
-
 impl DecrypterResolver<'_> {
-    /// The types whose statics a call of `method` may read, when every type
-    /// initializer the call may be the first to run can't be observed, so
-    /// that replacing the call drops nothing one does. `None` when one can,
-    /// or when what the call touches can't be named.
-    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
-    fn statics_read(&self, method: &Entry<Method>) -> Option<Rc<StaticsRead>> {
-        if let Some(known) = self.statics_read.borrow().get(method) {
-            return known.clone();
-        }
-        let read = TypesTouched::by_call_of(method, Some(&self.delegate_targets))
-            .filter(|touched| {
-                touched.entered.iter().all(|owner| {
-                    self.initialization.is_module_type(owner)
-                        || !self.observable_initializations.contains(owner)
-                })
-            })
-            .map(|touched| Rc::new(touched.statics_named));
-        self.statics_read
-            .borrow_mut()
-            .insert(method.clone(), read.clone());
-        read
-    }
-
     /// The value a call of `callee` with `args` returns when it is a function
     /// of them and of the statics that never change, or why it isn't known.
     fn evaluate(
@@ -266,26 +216,48 @@ impl DecrypterResolver<'_> {
         if !purity::are_plain_data(args) {
             return Err(VmError::NotInterpretable);
         }
-        let method = method.get();
-        let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
-        let initialized = Initialized {
-            statics: &mut self.statics.borrow_mut(),
-            // A static of a generic instantiation isn't one the module's
-            // bodies were searched for writes of.
-            is_invariant: &|field| {
-                field.type_args.is_empty() && !self.unstable.contains(&field.field)
-            },
-            host: Host {
-                intrinsics: &ModuleIntrinsics::new(&self.resources),
-                ..Host::default()
-            },
+        let owner = method.get().declaring_type.upgrade();
+        let evaluated = {
+            let method = method.get();
+            let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
+            let initialized = Initialized {
+                statics: &mut self.statics.borrow_mut(),
+                // A static of a generic instantiation isn't one the module's
+                // bodies were searched for writes of.
+                is_invariant: &|field| {
+                    field.type_args.is_empty() && !self.unstable.contains(&field.field)
+                },
+                host: Host {
+                    intrinsics: &ModuleIntrinsics::new(&self.resources),
+                    ..Host::default()
+                },
+            };
+            purity::evaluate(
+                body,
+                args,
+                Some(initialized),
+                Some(&mut self.run_cache.borrow_mut()),
+            )?
         };
-        purity::evaluate(
-            body,
-            args,
-            Some(initialized),
-            Some(&mut self.run_cache.borrow_mut()),
-        )
+        // The initializers of the types the run used ran before it, against
+        // the store: replacing the call must drop nothing one of them does.
+        let drops_an_initializer = owner.iter().chain(&evaluated.types_used).any(|ty| {
+            !self.initialization.is_module_type(ty) && self.observable_initializations.contains(ty)
+        });
+        // And where the call stands they must have finished: a call made
+        // while what it reads is still being initialized doesn't see the
+        // values the store holds.
+        let rewriting = self.rewriting.borrow();
+        let reads_early = rewriting.as_ref().is_some_and(|rewriting| {
+            evaluated.owners_of_statics_read().any(|owner| {
+                self.initialization
+                    .may_run_while_initializing(rewriting, &owner)
+            })
+        });
+        if drops_an_initializer || reads_early {
+            return Err(VmError::NotInterpretable);
+        }
+        Ok(evaluated.value)
     }
 }
 
@@ -299,26 +271,10 @@ impl inline::CallResolver for DecrypterResolver<'_> {
             return false;
         };
         // The method being rewritten has no body while it is.
-        if callee.get().body.is_none() {
-            return false;
-        }
-        let Some(statics_read) = self.statics_read(&callee) else {
-            return false;
-        };
-        // A call made while what it reads is still being initialized doesn't
-        // see the values the store holds.
-        let rewriting = self.rewriting.borrow();
-        let settled = rewriting.as_ref().is_none_or(|rewriting| {
-            !statics_read.iter().any(|owner| {
-                self.initialization
-                    .may_run_while_initializing(rewriting, owner)
-            })
-        });
-        settled
-            && callee
-                .get()
-                .body
-                .as_ref()
-                .is_some_and(interp::is_interpretable_with_statics)
+        let callee = callee.get();
+        callee
+            .body
+            .as_ref()
+            .is_some_and(interp::is_interpretable_with_statics)
     }
 }

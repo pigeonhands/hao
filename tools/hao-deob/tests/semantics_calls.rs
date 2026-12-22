@@ -231,6 +231,66 @@ fn a_call_reading_a_readonly_array_written_elsewhere_is_kept() {
 }
 
 /// ```text
+/// static int key = 5;      // assigned by the .cctor only
+/// static int count;        // assigned by Bump
+/// static int Pick(int which) => which == 0 ? key : count;
+/// static void Bump() { count = count + 1; }
+/// ```
+///
+/// `Pick(0)` is the same at every call; `Pick(1)` is not, though it is the
+/// same method.
+fn value_depending_on_the_path_taken() -> Module {
+    let program = Program::new("PathTaken");
+    let key = private_static(&program, "key", TypeSig::INT32);
+    let count = private_static(&program, "count", TypeSig::INT32);
+    program
+        .class
+        .add_method(Method::new_cctor().with_body(Emitter::build({
+            let key = key.clone();
+            move |e| {
+                e.ldc_i4(5).stsfld(key.clone()).ret();
+            }
+        })));
+    let pick = program.add_static(
+        "Pick",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        Emitter::build(|e| {
+            let counted = e.label();
+            e.ldarg(0);
+            e.branch(OpCode::Brtrue, counted);
+            e.ldsfld(key.clone()).ret();
+            e.mark(counted);
+            e.ldsfld(count.clone()).ret();
+        }),
+    );
+    let bump = program.add_static(
+        "Bump",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+        Emitter::build(|e| {
+            e.ldsfld(count.clone()).ldc_i4(1).op(OpCode::Add);
+            e.stsfld(count.clone()).ret();
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        for _ in 0..2 {
+            e.ldc_i4(0).call(pick.clone()).call(&write_line);
+            e.ldc_i4(1).call(pick.clone()).call(&write_line);
+            e.call(bump.clone());
+        }
+        e.ret();
+    }))
+}
+
+#[test]
+fn a_call_is_replaced_when_the_path_it_takes_reads_only_what_never_changes() {
+    let clean = transform_and_compare("PathTaken", value_depending_on_the_path_taken, fold_statics);
+    let calls = callees(&clean, "PathTaken.Program", "Main");
+    assert_eq!(calls.iter().filter(|name| *name == "Pick").count(), 2);
+    deobfuscate_and_compare("PathTaken", value_depending_on_the_path_taken);
+}
+
+/// ```text
 /// static int[] box = new int[1];
 /// static int Write(int[] a) { a[0] = a[0] + 1; return a[0]; }
 /// static int Next() => Write(box);

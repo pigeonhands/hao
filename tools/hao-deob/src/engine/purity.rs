@@ -4,30 +4,25 @@
 //! to say: [`evaluate`] runs it under [`Purity::ArgumentsOnly`], which gives
 //! no value once the run writes a static, writes storage it was handed,
 //! reads a static that can change, or does anything a strict run refuses.
+//! The run also says which statics it read and which types it used
+//! ([`Evaluated::types_used`], [`Evaluated::statics_read`]).
 //!
-//! A run can't see what lies outside it, and that is decided here:
+//! A run can't see what lies outside it, and that is decided here and by the
+//! callers:
 //!
-//! - which arguments a run may be handed ([`are_plain_data`]): a pointer
-//!   into the caller's frame names storage the run doesn't have, and an
-//!   object or delegate brings code along that [`TypesTouched`] can't name;
-//! - which type initializers the call may be the first to run
-//!   ([`TypesTouched`]): they ran, or didn't, before the evaluation started,
-//!   so whether the replacement drops something they do, and whether the
-//!   statics hold their final values where the call stands, depends on the
-//!   module around the call;
+//! - which arguments a run may be handed ([`are_plain_data`]);
 //! - which statics hold the same value at every call
 //!   ([`Initialized::is_invariant`]): that depends on every other body of the
-//!   module, and on other assemblies.
+//!   module, and on other assemblies;
+//! - what the type initializers of the types the run used do, and whether
+//!   they have finished where the call stands: they ran, or didn't, before
+//!   the evaluation started, and the replacement no longer causes them.
 
-use std::collections::HashSet;
-
-use hao::dotnet::entries::{Entry, Method, TypeDef};
-use hao::dotnet::il::{MemberToken, MethodBody, OpCode, Operand};
+use hao::dotnet::entries::{Entry, TypeDef};
+use hao::dotnet::il::MethodBody;
 use hao_vm::Purity;
 
-use crate::engine::callees::Reachable;
 use crate::engine::interp::{self, Host, RunCache, StaticField, StaticStore, VmError, VmOptions};
-use crate::engine::type_init;
 use crate::engine::value::Value;
 
 /// Whether every argument is plain data: `null`, a number, a string, or an
@@ -35,7 +30,9 @@ use crate::engine::value::Value;
 ///
 /// A run may be handed an array: it gives no value when it writes one. A
 /// pointer to a local or argument of the caller means nothing inside the
-/// run, and an object or delegate decides which methods a call on it enters.
+/// run. An object is left out because the value tracking that supplies the
+/// arguments follows what an array holds through the calls and stores it
+/// escapes to, and does not do so for an object's fields.
 pub(crate) fn are_plain_data(arguments: &[Value]) -> bool {
     arguments.iter().all(is_plain_data)
 }
@@ -67,15 +64,37 @@ fn is_plain_data(value: &Value) -> bool {
 pub(crate) struct Initialized<'a> {
     /// The store the initializers filled.
     pub(crate) statics: &'a mut StaticStore,
-    /// Whether a static that isn't `initonly` holds its initialized value at
-    /// every call.
+    /// Whether a static holds its initialized value, and an array or object
+    /// in it its initialized contents, at every call.
     pub(crate) is_invariant: &'a dyn Fn(&StaticField) -> bool,
     /// What the run reaches the module's resources through.
     pub(crate) host: Host<'a>,
 }
 
-/// Runs `body` with `arguments` as a function of them alone: the value it
-/// returns, or why the call can't be replaced by one.
+/// What a run that was a function of its arguments returned and used.
+#[derive(Debug)]
+pub(crate) struct Evaluated {
+    /// The value the run returned.
+    pub(crate) value: Value,
+    /// Every static the run read.
+    pub(crate) statics_read: Vec<StaticField>,
+    /// Every type a method of which the run entered, or a static of which it
+    /// read: the types whose initialization the call may be the first to
+    /// cause. The type of `body` itself isn't one the run knows of.
+    pub(crate) types_used: Vec<Entry<TypeDef>>,
+}
+
+impl Evaluated {
+    /// The types declaring the statics the run read.
+    pub(crate) fn owners_of_statics_read(&self) -> impl Iterator<Item = Entry<TypeDef>> + '_ {
+        self.statics_read
+            .iter()
+            .filter_map(|read| read.field.get().declaring_type.upgrade())
+    }
+}
+
+/// Runs `body` with `arguments` as a function of them alone: what it
+/// returned and used, or why the call can't be replaced by a value.
 ///
 /// Without `initialized` the run has no statics: one it reads is unknown.
 /// `run_cache` keeps metadata lookups between runs of one module.
@@ -84,10 +103,11 @@ pub(crate) fn evaluate(
     arguments: &[Value],
     initialized: Option<Initialized<'_>>,
     run_cache: Option<&mut RunCache>,
-) -> Result<Value, VmError> {
+) -> Result<Evaluated, VmError> {
     let mut run = interp::Run::body(body).args(arguments);
     let mut options = VmOptions {
         purity: Purity::ArgumentsOnly,
+        record_statics: true,
         ..VmOptions::default()
     };
     if let Some(initialized) = initialized {
@@ -99,137 +119,26 @@ pub(crate) fn evaluate(
     if let Some(run_cache) = run_cache {
         run = run.caches(run_cache);
     }
-    run.options(options).explained()
-}
-
-/// The in-module methods whose address is taken somewhere in the module: what
-/// invoking a delegate of unknown origin may enter.
-#[derive(Default)]
-pub(crate) struct DelegateTargets {
-    methods: Vec<Entry<Method>>,
-}
-
-impl DelegateTargets {
-    /// Collects the methods `ldftn`/`ldvirtftn` name in `methods`' bodies.
-    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
-    pub(crate) fn of(methods: &[Entry<Method>]) -> Self {
-        let mut targets = HashSet::new();
-        for method in methods {
-            let method = method.get();
-            let Some(body) = method.body.as_ref() else {
-                continue;
-            };
-            for instruction in &body.instructions {
-                if !matches!(instruction.opcode, OpCode::Ldftn | OpCode::Ldvirtftn) {
-                    continue;
-                }
-                if let Operand::Token(token) = &instruction.operand {
-                    targets.extend(interp::callee_method(token));
-                }
-            }
-        }
-        Self {
-            methods: targets.into_iter().collect(),
-        }
-    }
-}
-
-/// How many methods [`TypesTouched::by_call_of`] looks at before giving up.
-const VISITED_LIMIT: usize = 256;
-
-/// The types whose initialization a call may be the first to cause.
-#[derive(Default)]
-pub(crate) struct TypesTouched {
-    /// The types with a method the call may enter, when entering one is what
-    /// may run the type's `.cctor`.
-    pub(crate) entered: HashSet<Entry<TypeDef>>,
-    /// The types with a static a body the call may enter names.
-    pub(crate) statics_named: HashSet<Entry<TypeDef>>,
-}
-
-impl TypesTouched {
-    /// Collects them over every body a call of `method` may enter;
-    /// `delegate_targets` are the methods a delegate that wasn't made during
-    /// the call may enter.
-    ///
-    /// `None` when they can't all be named: past the reachability limit, when
-    /// a body may dispatch to an in-module method chosen at run time, or when
-    /// one names a static of a generic instantiation or of another assembly.
-    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
-    pub(crate) fn by_call_of(
-        method: &Entry<Method>,
-        delegate_targets: Option<&DelegateTargets>,
-    ) -> Option<Self> {
-        let mut touched = Self::default();
-        let mut visited: HashSet<Entry<Method>> = HashSet::new();
-        let mut roots = vec![method.clone()];
-        let mut delegates_followed = false;
-        while let Some(root) = roots.pop() {
-            if visited.contains(&root) {
-                continue;
-            }
-            let reachable = Reachable::from(&root)?;
-            if reachable.may_enter_unnamed_methods() {
-                return None;
-            }
-            if reachable.invokes_delegate && !delegates_followed {
-                delegates_followed = true;
-                if let Some(delegate_targets) = delegate_targets {
-                    roots.extend(delegate_targets.methods.iter().cloned());
-                }
-            }
-            for reached in &reachable.methods {
-                touched.note(reached)?;
-            }
-            visited.extend(reachable.methods);
-            if visited.len() > VISITED_LIMIT {
-                return None;
-            }
-        }
-        Some(touched)
-    }
-
-    /// Whether every one of them satisfies `is_unobservable`.
-    pub(crate) fn all(&self, is_unobservable: impl Fn(&Entry<TypeDef>) -> bool) -> bool {
-        self.entered
-            .iter()
-            .chain(&self.statics_named)
-            .all(is_unobservable)
-    }
-
-    /// Adds what `method`'s own body touches.
-    fn note(&mut self, method: &Entry<Method>) -> Option<()> {
-        let method = method.get();
-        let Some(body) = method.body.as_ref() else {
-            return Some(());
-        };
-        if let Some(owner) = method.declaring_type.upgrade() {
-            if type_init::runs_initializer_when_called(&owner.get()) {
-                self.entered.insert(owner);
-            }
-        }
-        for instruction in &body.instructions {
-            if !matches!(
-                instruction.opcode,
-                OpCode::Ldsfld | OpCode::Ldsflda | OpCode::Stsfld
-            ) {
-                continue;
-            }
-            let Operand::Token(MemberToken::Field(field)) = &instruction.operand else {
-                return None;
-            };
-            self.statics_named
-                .insert(field.get().declaring_type.upgrade()?);
-        }
-        Some(())
+    let (value, mut report) = run.options(options).reported()?;
+    let used = report.statics.take().map(|used| *used).unwrap_or_default();
+    match value {
+        Some(value) => Ok(Evaluated {
+            value,
+            statics_read: used.read,
+            types_used: used.types.into_iter().map(|used| used.ty).collect(),
+        }),
+        None => Err(match report.impurity.take() {
+            Some(impurity) => VmError::Impure(*impurity),
+            None => VmError::Unresolved(Box::new(report)),
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hao::dotnet::entries::Field;
-    use hao::dotnet::il::Emitter;
+    use hao::dotnet::entries::{Field, Method};
+    use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::*;
     use hao_vm::Impurity;
 
@@ -273,12 +182,13 @@ mod tests {
         arguments: &[Value],
         initialized: Option<Initialized<'_>>,
     ) -> Result<Value, VmError> {
-        evaluate(
+        let evaluated = evaluate(
             method.get().body.as_ref().unwrap(),
             arguments,
             initialized,
             None,
-        )
+        )?;
+        Ok(evaluated.value)
     }
 
     #[test]
@@ -382,33 +292,55 @@ mod tests {
     }
 
     #[test]
-    fn the_types_a_call_touches_are_collected_through_callees() {
+    fn a_run_says_which_types_it_used_and_which_statics_it_read() {
         let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
         let keys = module.add_static_class("T", "Keys").unwrap();
         let key = keys.add_field(Field::new(
-            FieldFlags::Private | FieldFlags::Static,
+            FieldFlags::Private | FieldFlags::Static | FieldFlags::InitOnly,
             "key",
             FieldSig { ty: TypeSig::INT32 },
         ));
-        keys.add_method(Method::new_cctor().with_body(Emitter::build(|e| {
-            e.ldc_i4(5).stsfld(key.clone()).ret();
-        })));
-        let signature = || MethodSig::new_static(TypeSig::INT32, vec![]);
+        let other = keys.add_field(Field::new(
+            FieldFlags::Private | FieldFlags::Static | FieldFlags::InitOnly,
+            "other",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        // static int Read(int which) => which == 0 ? key : other;
+        let signature = || MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
         let read = keys.add_method(Method::public_static("Read", signature()).with_body(
             Emitter::build(|e| {
+                let second = e.label();
+                e.ldarg(0);
+                e.branch(OpCode::Brtrue, second);
                 e.ldsfld(key.clone()).ret();
+                e.mark(second);
+                e.ldsfld(other.clone()).ret();
             }),
         ));
         let callers = module.add_static_class("T", "Callers").unwrap();
         let outer = callers.add_method(Method::public_static("Outer", signature()).with_body(
             Emitter::build(|e| {
-                e.call(read.clone()).ret();
+                e.ldarg(0).call(read.clone()).ret();
             }),
         ));
-        let touched = TypesTouched::by_call_of(&outer, None).unwrap();
-        assert!(touched.entered.contains(&keys));
-        assert!(touched.statics_named.contains(&keys));
-        assert!(!touched.entered.contains(&callers));
-        assert!(touched.all(type_init::initializes_silently));
+        let mut statics = StaticStore::new();
+        statics.mark_initialized(&keys);
+        statics.set(&key, Value::I32(5));
+        statics.set(&other, Value::I32(6));
+        let initialized = Initialized {
+            statics: &mut statics,
+            is_invariant: &|_| true,
+            host: Host::default(),
+        };
+        let body = outer.get().body.clone().unwrap();
+        let evaluated = evaluate(&body, &[Value::I32(0)], Some(initialized), None).unwrap();
+        assert_eq!(evaluated.value, Value::I32(5));
+        // Only the path taken: `other` was never read.
+        assert_eq!(evaluated.statics_read, [StaticField::new(key)]);
+        assert_eq!(evaluated.types_used, std::slice::from_ref(&keys));
+        assert_eq!(
+            evaluated.owners_of_statics_read().collect::<Vec<_>>(),
+            [keys]
+        );
     }
 }

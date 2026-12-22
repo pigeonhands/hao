@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use hao::dotnet::entries::{Entry, TypeDef};
 use hao::dotnet::il::{FlowControl, Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::address_taken::AddressTaken;
@@ -18,7 +19,7 @@ use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
 use crate::engine::evaluation_cache::EvaluationCache;
 use crate::engine::interp::{RunCache, VmError};
-use crate::engine::purity::{self, TypesTouched};
+use crate::engine::purity;
 use crate::engine::type_init;
 use crate::engine::value::Value;
 
@@ -139,10 +140,10 @@ fn try_resolve(
 /// unmodeled BCL call or a P/Invoke. The run has no statics, so a value that
 /// depends on one isn't known either.
 ///
-/// Two things are checked before the run. The arguments must be plain data
-/// (numbers, strings, `null` and arrays of them). And no type the call
-/// touches may have a `.cctor` that does more than assign the type's own
-/// statics: the replaced call may have been what ran it.
+/// Two things are checked around the run. The arguments must be plain data
+/// (numbers, strings, `null` and arrays of them). And no type the run used
+/// may have a `.cctor` that does more than assign the type's own statics:
+/// the replaced call may have been what ran it.
 #[derive(Default)]
 pub struct PureMethodResolver;
 
@@ -170,14 +171,27 @@ fn evaluate_pure(
     if !method.get().is_static() || !purity::are_plain_data(args) {
         return Err(VmError::NotInterpretable);
     }
-    let initializes_silently = TypesTouched::by_call_of(method, None)
-        .is_some_and(|touched| touched.all(type_init::initializes_silently));
-    if !initializes_silently {
+    let owner = method.get().declaring_type.upgrade();
+    let evaluated = {
+        let method = method.get();
+        let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
+        purity::evaluate(body, args, None, run_cache)?
+    };
+    // The run initialized no type, so what the initializers of the types it
+    // used would have done is read off their bodies. Entering a method runs
+    // one only for a type that isn't marked to wait for a field access.
+    let read: Vec<Entry<TypeDef>> = evaluated.owners_of_statics_read().collect();
+    let may_be_initialized_by_the_call = |ty: &Entry<TypeDef>| {
+        read.contains(ty) || type_init::runs_initializer_when_called(&ty.get())
+    };
+    let drops_an_initializer = owner
+        .iter()
+        .chain(&evaluated.types_used)
+        .any(|ty| may_be_initialized_by_the_call(ty) && !type_init::initializes_silently(ty));
+    if drops_an_initializer {
         return Err(VmError::NotInterpretable);
     }
-    let method = method.get();
-    let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
-    purity::evaluate(body, args, None, run_cache)
+    Ok(evaluated.value)
 }
 
 /// A [`PureMethodResolver`] that remembers what it evaluated: a call repeated

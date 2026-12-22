@@ -29,10 +29,6 @@ pub(crate) struct Reachable {
     /// Whether some reached body may create or name an in-module object or
     /// struct, the only receivers a call can dispatch to in-module code on.
     pub(crate) names_module_types: bool,
-    /// Whether some reached body invokes a delegate: the method it enters is
-    /// whichever one the delegate was made from, which may be none of
-    /// [`methods`](Self::methods) when the delegate comes from a static.
-    pub(crate) invokes_delegate: bool,
 }
 
 impl Reachable {
@@ -44,7 +40,6 @@ impl Reachable {
             methods: HashSet::from([root.clone()]),
             may_dispatch: false,
             names_module_types: false,
-            invokes_delegate: false,
         };
         let mut pending = vec![root.clone()];
         while let Some(method) = pending.pop() {
@@ -78,7 +73,6 @@ impl Reachable {
         let named = Named::by(instruction);
         self.may_dispatch |= named.may_dispatch;
         self.names_module_types |= named.names_module_types;
-        self.invokes_delegate |= named.invokes_delegate;
         named.method
     }
 }
@@ -91,8 +85,6 @@ pub(crate) struct Named {
     pub(crate) may_dispatch: bool,
     /// See [`Reachable::names_module_types`].
     names_module_types: bool,
-    /// See [`Reachable::invokes_delegate`].
-    invokes_delegate: bool,
 }
 
 impl Named {
@@ -104,20 +96,11 @@ impl Named {
                 OpCode::Callvirt | OpCode::Ldvirtftn | OpCode::Calli | OpCode::Constrained
             ),
             names_module_types: false,
-            invokes_delegate: false,
         };
         let Operand::Token(token) = &instruction.operand else {
             return named;
         };
         let callee = interp::callee_method(token);
-        if matches!(instruction.opcode, OpCode::Call | OpCode::Callvirt) {
-            named.invokes_delegate = match &callee {
-                Some(callee) => is_delegate_method(callee),
-                // A delegate type of another assembly: its `Invoke` is the
-                // runtime's name for the call.
-                None => instruction.opcode == OpCode::Callvirt && token.name() == "Invoke",
-            };
-        }
         match token {
             MemberToken::TypeDef(_) | MemberToken::TypeSpec(_) => named.names_module_types = true,
             MemberToken::Method(_) | MemberToken::MemberRef(_) | MemberToken::MethodSpec(_) => {
@@ -133,17 +116,6 @@ impl Named {
         named.method = callee;
         named
     }
-}
-
-/// Whether `method` is one the runtime implements on an in-module delegate
-/// type (`Invoke`, `BeginInvoke`, …).
-fn is_delegate_method(method: &Entry<Method>) -> bool {
-    let method = method.get();
-    method.body.is_none()
-        && method
-            .declaring_type
-            .upgrade()
-            .is_some_and(|owner| owner.get().is_delegate())
 }
 
 /// Who may enter whom, over every body of a module: the edges
