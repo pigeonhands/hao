@@ -161,6 +161,76 @@ fn a_call_writing_an_array_a_static_holds_is_kept() {
 }
 
 /// ```text
+/// static readonly int[] table = new int[1];
+/// static int Read() => table[0];
+/// static void Poke() { table[0] = table[0] + 1; }
+/// ```
+///
+/// `Read` writes nothing and the static it reads is never assigned again, but
+/// what the array holds differs from call to call.
+fn readonly_array_written_between_reads() -> Module {
+    let mut program = Program::new("ReadonlyTable");
+    let int32 = program.module.corlib_type(SystemType::Int32).unwrap();
+    let table = program.class.add_field(Field::new(
+        FieldFlags::Private | FieldFlags::Static | FieldFlags::InitOnly,
+        "table",
+        FieldSig {
+            ty: TypeSig::sz_array(TypeSig::INT32),
+        },
+    ));
+    program
+        .class
+        .add_method(Method::new_cctor().with_body(Emitter::build({
+            let table = table.clone();
+            move |e| {
+                e.ldc_i4(1)
+                    .newarr(int32.clone())
+                    .stsfld(table.clone())
+                    .ret();
+            }
+        })));
+    let read = program.add_static(
+        "Read",
+        int_returning(),
+        Emitter::build(|e| {
+            e.ldsfld(table.clone())
+                .ldc_i4(0)
+                .op(OpCode::Ldelem_I4)
+                .ret();
+        }),
+    );
+    let poke = program.add_static(
+        "Poke",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+        Emitter::build(|e| {
+            e.ldsfld(table.clone()).ldc_i4(0);
+            e.ldsfld(table.clone()).ldc_i4(0).op(OpCode::Ldelem_I4);
+            e.ldc_i4(1).op(OpCode::Add).op(OpCode::Stelem_I4).ret();
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        for _ in 0..3 {
+            e.call(read.clone());
+            e.call(&write_line);
+            e.call(poke.clone());
+        }
+        e.ret();
+    }))
+}
+
+#[test]
+fn a_call_reading_a_readonly_array_written_elsewhere_is_kept() {
+    let clean = transform_and_compare(
+        "ReadonlyTable",
+        readonly_array_written_between_reads,
+        fold_statics,
+    );
+    assert_eq!(callees(&clean, "ReadonlyTable.Program", "Main").len(), 9);
+    deobfuscate_and_compare("ReadonlyTable", readonly_array_written_between_reads);
+}
+
+/// ```text
 /// static int[] box = new int[1];
 /// static int Write(int[] a) { a[0] = a[0] + 1; return a[0]; }
 /// static int Next() => Write(box);

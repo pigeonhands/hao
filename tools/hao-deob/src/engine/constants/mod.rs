@@ -8,10 +8,12 @@
 //! static buffer, then replace each resolvable decrypter call with the literal
 //! it computes.
 //!
-//! Decryption runs the decrypter — a read-only function of its arguments and the
-//! shared statics — so inlining it preserves behavior. Methods that *write*
-//! statics are run only as initializers (for their effect on the buffer), never
-//! inlined, so no store is ever dropped.
+//! A decrypter call is replaced only when the interpreter finds it a function
+//! of its arguments and of the statics that hold the same value at every call
+//! ([`Purity::ArgumentsOnly`](hao_vm::Purity::ArgumentsOnly)), so inlining it
+//! preserves behavior. Methods that *write* statics are run only as
+//! initializers (for their effect on the buffer), never inlined, so no store
+//! is ever dropped.
 
 mod folding;
 mod initialization;
@@ -20,7 +22,7 @@ mod mutability;
 #[cfg(test)]
 mod tests;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -28,19 +30,19 @@ use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::md::streams::tables_stream::FieldFlags;
 
-use self::folding::{fold_readonly_static_scalars, fold_static_array_reads};
+use self::folding::{fold_readonly_static_scalars, fold_static_array_reads, Store};
 use self::initialization::Initialization;
 use self::initializers::run_initializers;
 use self::mutability::{
     externally_visible_statics, holds_mutable_storage, runtime_mutated_reference_statics,
     runtime_written_statics, spread_to_shared_storage,
 };
-use crate::engine::interp::{self, Host, StaticStore, VmOptions};
+use crate::engine::interp::{self, Host, RunCache, StaticField, StaticStore, VmError};
 use crate::engine::module_host::{ModuleIntrinsics, ModuleResources};
-use crate::engine::purity::{self, DelegateTargets, StaticReads, StaticsChanged};
+use crate::engine::purity::{self, DelegateTargets, Initialized, TypesTouched};
+use crate::engine::value::Value;
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
-use hao_vm::Purity;
 
 /// Decrypts ConfuserEx constants in `module`: populate the static buffer by
 /// running the initializers, then inline every resolvable decrypter call.
@@ -63,13 +65,16 @@ pub fn decrypt(module: &mut Module) -> usize {
 pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> bool) -> usize {
     let resources = ModuleResources::new(module);
     let mut statics = StaticStore::new();
+    // Only bodies are rewritten below, so what the runs look up in the
+    // module's metadata holds throughout.
+    let mut run_cache = RunCache::new();
 
     // The method set is walked by every pass below; compute it once.
     let methods = module.all_methods();
     // Running the `.cctor`s fills the store; `incomplete` are the statics left by
     // a cctor that *bailed* partway (an unknown `brtrue`/unsupported op stops the
     // run with a partial store), whose values are not sound constants.
-    let incomplete = run_initializers(module, &methods, &mut statics, &resources);
+    let incomplete = run_initializers(module, &methods, &mut statics, &mut run_cache, &resources);
 
     // Static fields that are *not* invariant at runtime, so folding a read of
     // them to a cctor-time value would be stale: those reassigned at runtime
@@ -126,29 +131,44 @@ pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> boo
     // cctor-only (effectively readonly) static scalars against the now populated
     // static store, before the call inlining — this turns field-keyed opaque
     // guards back into constant ones for the later control-flow simplification.
+    let mut store = Store {
+        statics: &mut statics,
+        run_cache: &mut run_cache,
+        resources: &resources,
+    };
     let pooled = fold_static_array_reads(
         module,
         &methods,
-        &mut statics,
-        &resources,
+        &mut store,
         &written,
         &array_mutated,
         &initialization,
     );
-    let scalars = fold_readonly_static_scalars(
-        &methods,
-        &mut statics,
-        &resources,
-        &written,
-        &initialization,
-    );
+    let scalars = fold_readonly_static_scalars(&methods, &mut store, &written, &initialization);
 
     // What a decrypter reads must be the same at every call: neither a static
     // that is reassigned nor an array or object that is written through one.
     let mut unstable = written;
     unstable.extend(array_mutated);
+    // A run may read every `initonly` static, so the store holds no value for
+    // one that isn't the same at every call.
+    let stored: Vec<StaticField> = statics
+        .iter()
+        .filter(|(field, _, _)| unstable.contains(field))
+        .map(|(field, type_args, _)| {
+            StaticField::in_instantiation(field.clone(), type_args.to_vec())
+        })
+        .collect();
+    for field in stored
+        .iter()
+        .cloned()
+        .chain(unstable.iter().map(|field| StaticField::new(field.clone())))
+    {
+        statics.set_field(&field, Value::Unknown);
+    }
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
+        run_cache: RefCell::new(run_cache),
         delegate_targets: DelegateTargets::of(&methods),
         resources,
         unstable,
@@ -156,7 +176,6 @@ pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> boo
         initialization,
         rewriting: RefCell::new(None),
         statics_read: RefCell::default(),
-        statics_changed: Cell::new(false),
     };
     let mut decrypted = 0;
     for method in &methods {
@@ -182,14 +201,17 @@ pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> boo
     decrypted + pooled + scalars
 }
 
-/// Resolves a decrypter call by running the (read-only) decrypter over the
-/// populated static store, with the module's resources available to it.
+/// Resolves a decrypter call by running the decrypter as a function of its
+/// arguments alone over the populated static store, with the module's
+/// resources available to it.
 struct DecrypterResolver<'a> {
     statics: RefCell<StaticStore>,
+    run_cache: RefCell<RunCache>,
     resources: ModuleResources<'a>,
     /// Statics whose value at a call isn't the initialized one (written at
     /// runtime, by another assembly, or left by an incomplete `.cctor`), and
-    /// those holding an array or object that may be written.
+    /// those holding an array or object that may be written. The store holds
+    /// no value for them.
     unstable: HashSet<Entry<Field>>,
     /// What a delegate one of the statics holds may enter.
     delegate_targets: DelegateTargets,
@@ -202,84 +224,74 @@ struct DecrypterResolver<'a> {
     /// [`statics_read`](Self::statics_read) for each callee met so far.
     /// Replacing calls in a body never changes the answer for it.
     statics_read: RefCell<HashMap<Entry<Method>, Option<Rc<StaticsRead>>>>,
-    /// Set once a run changed the statics although nothing it could enter
-    /// names a write: the store no longer holds the initialized values, so
-    /// nothing more is resolved against it.
-    statics_changed: Cell<bool>,
 }
 
 /// The types whose statics a call may read.
 type StaticsRead = HashSet<Entry<TypeDef>>;
 
 impl DecrypterResolver<'_> {
-    /// The types whose statics a call of `method` may read, when the call may
-    /// be replaced by the value it returns: nothing it may enter writes a
-    /// static or reads an unstable one. `None` when it may not.
+    /// The types whose statics a call of `method` may read, when every type
+    /// initializer the call may be the first to run can't be observed, so
+    /// that replacing the call drops nothing one does. `None` when one can,
+    /// or when what the call touches can't be named.
     #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
     fn statics_read(&self, method: &Entry<Method>) -> Option<Rc<StaticsRead>> {
         if let Some(known) = self.statics_read.borrow().get(method) {
             return known.clone();
         }
-        let read = RefCell::new(StaticsRead::new());
-        let is_function = purity::is_function_of_arguments(
-            method,
-            &StaticReads::Initialized {
-                is_stable: &|field| {
-                    read.borrow_mut()
-                        .extend(field.get().declaring_type.upgrade());
-                    !self.unstable.contains(field)
-                },
-                initializes_silently: &|owner| {
+        let read = TypesTouched::by_call_of(method, Some(&self.delegate_targets))
+            .filter(|touched| {
+                touched.entered.iter().all(|owner| {
                     self.initialization.is_module_type(owner)
                         || !self.observable_initializations.contains(owner)
-                },
-                delegate_targets: &self.delegate_targets,
-            },
-        );
-        let read = is_function.then(|| Rc::new(read.into_inner()));
+                })
+            })
+            .map(|touched| Rc::new(touched.statics_named));
         self.statics_read
             .borrow_mut()
             .insert(method.clone(), read.clone());
         read
     }
-}
 
-impl inline::CallResolver for DecrypterResolver<'_> {
-    fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
+    /// The value a call of `callee` with `args` returns when it is a function
+    /// of them and of the statics that never change, or why it isn't known.
+    fn evaluate(
+        &self,
+        callee: &MemberToken,
+        args: &[Value],
+    ) -> std::result::Result<Value, VmError> {
         // Resolves a generic decrypter (`Decrypt<T>`, a MethodSpec) to its
         // definition too.
-        if self.statics_changed.get() || !purity::are_scalar_arguments(args) {
-            return None;
+        let method = interp::callee_method(callee).ok_or(VmError::NotInterpretable)?;
+        if !purity::are_plain_data(args) {
+            return Err(VmError::NotInterpretable);
         }
-        let method = interp::callee_method(callee)?;
         let method = method.get();
-        let body = method.body.as_ref()?;
-        // Strict: a decrypter that prints, reads the environment or reaches an
-        // unmodeled call can't be replaced by the value one run computed.
-        let opts = VmOptions {
+        let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
+        let initialized = Initialized {
+            statics: &mut self.statics.borrow_mut(),
+            // A static of a generic instantiation isn't one the module's
+            // bodies were searched for writes of.
+            is_invariant: &|field| {
+                field.type_args.is_empty() && !self.unstable.contains(&field.field)
+            },
             host: Host {
                 intrinsics: &ModuleIntrinsics::new(&self.resources),
                 ..Host::default()
             },
-            purity: Purity::Strict,
-            init_types: true,
-            ..VmOptions::default()
         };
-        let evaluated =
-            purity::evaluate_leaving_statics(&mut self.statics.borrow_mut(), |statics| {
-                interp::Run::body(body)
-                    .args(args)
-                    .statics(statics)
-                    .options(opts)
-                    .value()
-            });
-        match evaluated {
-            Ok(value) => value,
-            Err(StaticsChanged) => {
-                self.statics_changed.set(true);
-                None
-            }
-        }
+        purity::evaluate(
+            body,
+            args,
+            Some(initialized),
+            Some(&mut self.run_cache.borrow_mut()),
+        )
+    }
+}
+
+impl inline::CallResolver for DecrypterResolver<'_> {
+    fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
+        self.evaluate(callee, args).ok()
     }
 
     fn may_resolve(&self, callee: &MemberToken) -> bool {

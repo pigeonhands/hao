@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::OpCode;
 
-use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
+use crate::engine::interp::{self, Host, ResourceProvider, RunCache, StaticStore, VmOptions};
 use crate::engine::module_host::ModuleIntrinsics;
 use crate::prelude::*;
 use hao_vm::debug::{DebugAction, DebugHook, Frame};
@@ -36,6 +36,7 @@ pub(super) fn run_initializers(
     module: &Module,
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
+    run_cache: &mut RunCache,
     resources: &dyn ResourceProvider,
 ) -> Incomplete {
     let cctors: Vec<&Entry<Method>> = methods.iter().filter(|m| m.get().is_cctor()).collect();
@@ -77,6 +78,7 @@ pub(super) fn run_initializers(
         };
         interp::Run::method(cctor)
             .statics(statics)
+            .caches(run_cache)
             .options(opts)
             .value();
         if !completion.completed.get() {

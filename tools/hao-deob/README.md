@@ -57,7 +57,7 @@ target is absent:
 |------|----------------|
 | `unpack` | a whole-assembly packer: recognizes the loader stub by its call sequence (`GetManifestResourceStream` → `DeflateStream` → `Assembly.Load` → `Invoke`), recovers the keystream from the loader's decrypt loop, decrypts and inflates the payload, and replaces the stub with the module inside. A stub whose key can't be read from the loop, or whose payload doesn't inflate, exceeds the inflate cap (512 MiB by default) or isn't a module, is left as it is and reported |
 | `string-decrypt` | string and constant encryption: runs each type initializer once in CLR order, then replaces a decrypter call over literal arguments, or a read of a static nothing writes after initialization, with the value |
-| `inline` | calls to static methods that are a function of their scalar arguments alone, with constant arguments |
+| `inline` | calls to static methods that are a function of their arguments alone, with constant arguments (numbers, strings, arrays of them) |
 | `mba` | mixed boolean-arithmetic: normalizes 32-bit integer expressions to a linear combination and re-emits the shorter form |
 | `unflatten` | switch-dispatcher control-flow flattening, with a constant or a keyed/chained state |
 | `cflow` | branches and switches on values that are constant on every path, and the dead blocks they leave |

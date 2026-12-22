@@ -149,7 +149,13 @@ fn bailed_cctor_taints_its_partial_stores_but_completed_does_not() {
     let methods = module.all_methods();
     let mut statics = StaticStore::new();
     let resources = ModuleResources::new(&module);
-    let incomplete = run_initializers(&module, &methods, &mut statics, &resources);
+    let incomplete = run_initializers(
+        &module,
+        &methods,
+        &mut statics,
+        &mut RunCache::new(),
+        &resources,
+    );
 
     assert!(
         incomplete.fields.contains(&f),

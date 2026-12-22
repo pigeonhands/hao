@@ -9,21 +9,20 @@ use hao::dotnet::il::{Const, Instruction, MethodBody, OpCode};
 use super::initialization::Initialization;
 use super::mutability::static_field;
 use crate::engine::blocks::Blocks;
-use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
+use crate::engine::interp::{self, Host, ResourceProvider, RunCache, StaticStore, VmOptions};
 use crate::engine::module_host::ModuleIntrinsics;
 use crate::prelude::*;
 use hao_vm::Purity;
 
 /// Folds `ldsfld F` to the literal `F` holds, for a static *scalar* field that is
 /// only written by a `.cctor` (so its value is invariant) and whose `.cctor`-time
-/// value is a known `i32` in `statics`. This reverses field-keyed opaque
+/// value is a known `i32` in `store`. This reverses field-keyed opaque
 /// predicates: the guard's `ldsfld` becomes a constant, which the control-flow
 /// pass then resolves. Per-block, so branch targets stay valid.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 pub(super) fn fold_readonly_static_scalars(
     methods: &[Entry<Method>],
-    statics: &mut StaticStore,
-    resources: &dyn ResourceProvider,
+    store: &mut Store<'_>,
     written: &HashSet<Entry<Field>>,
     initialization: &Initialization,
 ) -> usize {
@@ -59,7 +58,7 @@ pub(super) fn fold_readonly_static_scalars(
                     };
                     let value = *values
                         .entry(field)
-                        .or_insert_with(|| evaluate_to_i32(vec![insn.clone()], statics, resources));
+                        .or_insert_with(|| evaluate_to_i32(vec![insn.clone()], store));
                     if let Some(v) = value {
                         *insn = Instruction::ldc_i4(v);
                         changed = true;
@@ -77,7 +76,7 @@ pub(super) fn fold_readonly_static_scalars(
 
 /// Folds integer constant-pool reads — `ldsfld <static array>; ldc idx;
 /// ldelem.*` — back to the literal they load, using the `.cctor`-populated
-/// `statics`. The three instructions are evaluated as a tiny read-only body
+/// `store`. The three instructions are evaluated as a tiny read-only body
 /// (the interpreter already models `ldsfld` against the store and `ldelem`), and
 /// only folded when the result is a known `i32`. Per-block, so branch targets
 /// stay valid. A field that is reassigned (`written`) or whose elements are
@@ -88,8 +87,7 @@ pub(super) fn fold_readonly_static_scalars(
 pub(super) fn fold_static_array_reads(
     module: &Module,
     methods: &[Entry<Method>],
-    statics: &mut StaticStore,
-    resources: &dyn ResourceProvider,
+    store: &mut Store<'_>,
     written: &HashSet<Entry<Field>>,
     array_mutated: &HashSet<Entry<Field>>,
     initialization: &Initialization,
@@ -122,9 +120,9 @@ pub(super) fn fold_static_array_reads(
                     {
                         let read = ElementRead::of(module, &code[i..i + 3]);
                         let value = match read {
-                            Some(read) => *elements.entry(read).or_insert_with(|| {
-                                evaluate_to_i32(code[i..i + 3].to_vec(), statics, resources)
-                            }),
+                            Some(read) => *elements
+                                .entry(read)
+                                .or_insert_with(|| evaluate_to_i32(code[i..i + 3].to_vec(), store)),
                             None => None,
                         };
                         if let Some(v) = value {
@@ -171,13 +169,21 @@ impl ElementRead {
     }
 }
 
-/// Runs `instructions` followed by `ret` against `statics`, for the `i32` it
+/// The populated static store, with what a run against it needs.
+pub(super) struct Store<'a> {
+    pub(super) statics: &'a mut StaticStore,
+    pub(super) run_cache: &'a mut RunCache,
+    pub(super) resources: &'a dyn ResourceProvider,
+}
+
+/// Runs `instructions` followed by `ret` against `store`, for the `i32` it
 /// leaves.
-fn evaluate_to_i32(
-    mut instructions: Vec<Instruction>,
-    statics: &mut StaticStore,
-    resources: &dyn ResourceProvider,
-) -> Option<i32> {
+fn evaluate_to_i32(mut instructions: Vec<Instruction>, store: &mut Store<'_>) -> Option<i32> {
+    let Store {
+        statics,
+        run_cache,
+        resources,
+    } = store;
     instructions.push(Instruction::ret());
     let body = MethodBody {
         instructions,
@@ -185,7 +191,7 @@ fn evaluate_to_i32(
     };
     let opts = VmOptions {
         host: Host {
-            intrinsics: &ModuleIntrinsics::new(resources),
+            intrinsics: &ModuleIntrinsics::new(*resources),
             ..Host::default()
         },
         purity: Purity::Strict,
@@ -194,6 +200,7 @@ fn evaluate_to_i32(
     };
     match interp::Run::body(&body)
         .statics(statics)
+        .caches(run_cache)
         .options(opts)
         .value()
     {

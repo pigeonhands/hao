@@ -7,7 +7,7 @@
 //! This is the seam the constant/string decrypters plug into: a protector-specific
 //! resolver reproduces the decryption, and this pass does the rewriting.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use hao::dotnet::il::{FlowControl, Instruction, MemberToken, OpCode, Operand};
 
@@ -17,8 +17,9 @@ use crate::engine::body_versions::BodyVersions;
 use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
 use crate::engine::evaluation_cache::EvaluationCache;
-use crate::engine::interp;
-use crate::engine::purity::{self, StaticReads};
+use crate::engine::interp::{RunCache, VmError};
+use crate::engine::purity::{self, TypesTouched};
+use crate::engine::type_init;
 use crate::engine::value::Value;
 
 /// Resolves the constant a recognized pure call returns, given its (all known)
@@ -125,33 +126,29 @@ fn try_resolve(
     Some((argc, result))
 }
 
-/// Inlines calls to side-effect-free static methods whose body the
-/// [interpreter](crate::engine::interp) can fully evaluate from the given
-/// arguments — including methods with branches and (bounded) loops, as numeric
-/// constant decoders use.
+/// Inlines calls to static methods that are a function of their arguments
+/// alone, whose body the [interpreter](crate::engine::interp) can fully
+/// evaluate from the given arguments — including methods with branches and
+/// (bounded) loops, as numeric constant decoders use.
 ///
-/// A call is only replaced by a value that is a function of its arguments
-/// alone. The arguments must be scalars (a callee may write an array or object
-/// it is handed), no body the call may enter may touch a static, and the body
-/// runs in strict purity mode ([`interp::eval_pure`]): a run that reaches a
-/// call with an effect (console output, …), an environment reader
-/// (`Environment.ProcessorCount`, the clock, …), an unmodeled BCL call or a
-/// P/Invoke yields nothing.
+/// The interpreter decides whether a call is one
+/// ([`Purity::ArgumentsOnly`](hao_vm::Purity::ArgumentsOnly)): a run gives
+/// nothing once it writes a static or an array it was handed, reads a static
+/// that can change, or reaches a call with an effect (console output, …), an
+/// environment reader (`Environment.ProcessorCount`, the clock, …), an
+/// unmodeled BCL call or a P/Invoke. The run has no statics, so a value that
+/// depends on one isn't known either.
+///
+/// Two things are checked before the run. The arguments must be plain data
+/// (numbers, strings, `null` and arrays of them). And no type the call
+/// touches may have a `.cctor` that does more than assign the type's own
+/// statics: the replaced call may have been what ran it.
 #[derive(Default)]
 pub struct PureMethodResolver;
 
 impl CallResolver for PureMethodResolver {
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
-        let MemberToken::Method(method) = callee else {
-            return None;
-        };
-        if !method.get().is_static()
-            || !purity::are_scalar_arguments(args)
-            || !purity::is_function_of_arguments(method, &StaticReads::None)
-        {
-            return None;
-        }
-        interp::eval_pure(method.get().body.as_ref()?, args)
+        evaluate_pure(callee, args, None).ok()
     }
 
     fn may_resolve(&self, callee: &MemberToken) -> bool {
@@ -160,12 +157,38 @@ impl CallResolver for PureMethodResolver {
     }
 }
 
+/// The value a call of static `callee` with `args` returns when it is a
+/// function of them alone, or why it can't be replaced by one.
+fn evaluate_pure(
+    callee: &MemberToken,
+    args: &[Value],
+    run_cache: Option<&mut RunCache>,
+) -> Result<Value, VmError> {
+    let MemberToken::Method(method) = callee else {
+        return Err(VmError::NotInterpretable);
+    };
+    if !method.get().is_static() || !purity::are_plain_data(args) {
+        return Err(VmError::NotInterpretable);
+    }
+    let initializes_silently = TypesTouched::by_call_of(method, None)
+        .is_some_and(|touched| touched.all(type_init::initializes_silently));
+    if !initializes_silently {
+        return Err(VmError::NotInterpretable);
+    }
+    let method = method.get();
+    let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    purity::evaluate(body, args, None, run_cache)
+}
+
 /// A [`PureMethodResolver`] that remembers what it evaluated: a call repeated
 /// with the same constant arguments is run once, for as long as the bodies the
 /// run could enter stay the same.
 #[derive(Default)]
 pub(crate) struct CachedPureMethods {
     evaluations: RefCell<EvaluationCache>,
+    run_cache: RefCell<RunCache>,
+    /// The [stretch](BodyVersions::stretch) `run_cache` was filled in.
+    run_cache_stretch: Cell<Option<(u64, u64)>>,
 }
 
 impl CachedPureMethods {
@@ -175,8 +198,17 @@ impl CachedPureMethods {
         &'a self,
         versions: Option<&'a BodyVersions>,
     ) -> impl CallResolver + 'a {
+        // What the runs looked up holds until the module changes in more
+        // than its bodies; with no count of rewrites that can't be told, and
+        // each run keeps its own lookups.
+        let stretch = versions.map(BodyVersions::stretch);
+        if stretch != self.run_cache_stretch.get() {
+            self.run_cache.borrow_mut().clear();
+            self.run_cache_stretch.set(stretch);
+        }
         CachedResolver {
             evaluations: &self.evaluations,
+            run_cache: versions.is_some().then_some(&self.run_cache),
             versions,
         }
     }
@@ -184,12 +216,16 @@ impl CachedPureMethods {
 
 struct CachedResolver<'a> {
     evaluations: &'a RefCell<EvaluationCache>,
+    run_cache: Option<&'a RefCell<RunCache>>,
     versions: Option<&'a BodyVersions>,
 }
 
 impl CallResolver for CachedResolver<'_> {
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
-        let evaluate = || PureMethodResolver.resolve(callee, args);
+        let evaluate = || {
+            let mut run_cache = self.run_cache.map(RefCell::borrow_mut);
+            evaluate_pure(callee, args, run_cache.as_deref_mut()).ok()
+        };
         match callee {
             MemberToken::Method(method) => {
                 self.evaluations
