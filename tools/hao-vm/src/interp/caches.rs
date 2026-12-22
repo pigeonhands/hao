@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::WellKnownMethod;
@@ -17,9 +17,9 @@ use super::{callee_method, unmodeled_callee_of, Instantiation, VmReport};
 use crate::external::ExternalModules;
 use crate::vm_string::VmString;
 
-/// The receiver type a `callvirt` was dispatched on (with its type
-/// arguments) and the method token it named.
-type OverrideKey = (Entry<TypeDef>, Vec<TypeSig>, MemberToken);
+/// A receiver's type arguments, and the override a `callvirt` reaches under
+/// them.
+type Override = (Vec<TypeSig>, Option<Entry<Method>>);
 
 /// The memo tables of one run (see the [module docs](self)).
 #[derive(Default)]
@@ -27,7 +27,12 @@ pub(crate) struct RunCaches {
     well_known: HashMap<MemberToken, Option<WellKnownMethod>>,
     fields: HashMap<MemberToken, Option<Entry<Field>>>,
     methods: HashMap<MemberToken, Option<Entry<Method>>>,
-    overrides: HashMap<OverrideKey, Option<Entry<Method>>>,
+    /// Per receiver type, the override each method token reaches on it
+    /// under each set of type arguments (usually none).
+    overrides: HashMap<Entry<TypeDef>, HashMap<MemberToken, Vec<Override>>>,
+    /// Per object type, whether it is an instance of each type it was
+    /// tested against.
+    derived: HashMap<Entry<TypeDef>, HashMap<TypeDefOrRef, Option<bool>>>,
     /// Per token, the token it resolves to under each instantiation it was
     /// run under (usually one).
     resolved: HashMap<MemberToken, Vec<(Instantiation, Option<MemberToken>)>>,
@@ -116,18 +121,46 @@ impl RunCaches {
     /// the first time.
     pub(crate) fn override_of(
         &mut self,
-        receiver_type: Entry<TypeDef>,
-        type_args: Vec<TypeSig>,
+        receiver_type: &Entry<TypeDef>,
+        type_args: &[TypeSig],
         token: &MemberToken,
         resolve: impl FnOnce(&Entry<TypeDef>, &[TypeSig]) -> Option<Entry<Method>>,
     ) -> Option<Entry<Method>> {
-        let key = (receiver_type, type_args, token.clone());
-        if let Some(found) = self.overrides.get(&key) {
+        let known = self
+            .overrides
+            .get(receiver_type)
+            .and_then(|of_type| of_type.get(token))
+            .and_then(|under| under.iter().find(|(args, _)| args == type_args));
+        if let Some((_, found)) = known {
             return found.clone();
         }
-        let found = resolve(&key.0, &key.1);
-        self.overrides.insert(key, found.clone());
+        let found = resolve(receiver_type, type_args);
+        self.overrides
+            .entry(receiver_type.clone())
+            .or_default()
+            .entry(token.clone())
+            .or_default()
+            .push((type_args.to_vec(), found.clone()));
         found
+    }
+
+    /// Whether an object of type `ty` is an instance of `target`, computed
+    /// by `decide` the first time.
+    pub(crate) fn derives_from(
+        &mut self,
+        ty: Entry<TypeDef>,
+        target: &TypeDefOrRef,
+        decide: impl FnOnce(&Entry<TypeDef>) -> Option<bool>,
+    ) -> Option<bool> {
+        if let Some(known) = self.derived.get(&ty).and_then(|of| of.get(target)) {
+            return *known;
+        }
+        let decided = decide(&ty);
+        self.derived
+            .entry(ty)
+            .or_default()
+            .insert(target.clone(), decided);
+        decided
     }
 
     /// `insn` with its token resolved under `generics`
@@ -143,16 +176,24 @@ impl RunCaches {
         let Operand::Token(token) = &insn.operand else {
             return None;
         };
-        let known = self.resolved.entry(token.clone()).or_default();
-        let resolved = match known.iter().find(|(under, _)| under == generics) {
-            Some((_, resolved)) => resolved.clone(),
+        let known = self
+            .resolved
+            .get(token)
+            .and_then(|known| known.iter().find(|(under, _)| under == generics));
+        let resolved = match known {
+            // Most tokens name nothing of the frame's parameters and stay
+            // as they are.
+            Some((_, resolved)) => resolved.as_ref()?.clone(),
             None => {
                 let resolved = generics.resolve_token(token);
-                known.push((generics.clone(), resolved.clone()));
-                resolved
+                self.resolved
+                    .entry(token.clone())
+                    .or_default()
+                    .push((generics.clone(), resolved.clone()));
+                resolved?
             }
         };
-        Some(Instruction::new(insn.opcode, Operand::Token(resolved?)))
+        Some(Instruction::new(insn.opcode, Operand::Token(resolved)))
     }
 
     /// Records the call `token` names in `report` as unmodeled, the first

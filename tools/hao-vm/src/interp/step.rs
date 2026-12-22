@@ -272,7 +272,7 @@ pub(super) fn builtin_step_inner(
             let value = emu.pop();
             if !matches!(value, Value::Null | Value::Unknown) {
                 let target = casts::cast_target(insn)?;
-                match casts::instance_of(&value, &target) {
+                match casts::instance_of_memoized(&value, &target, caches) {
                     Some(true) => {}
                     Some(false) => {
                         return Some(Step::Throw(intrinsics::exceptions::runtime(
@@ -297,7 +297,7 @@ pub(super) fn builtin_step_inner(
             let result = match value {
                 Value::Null => Value::Null,
                 Value::Unknown => Value::Unknown,
-                _ => match casts::instance_of(&value, &target) {
+                _ => match casts::instance_of_memoized(&value, &target, caches) {
                     Some(true) => match value {
                         Value::I32(_) | Value::I64(_) | Value::F64(..) => {
                             match boxing::boxed_type(&target) {

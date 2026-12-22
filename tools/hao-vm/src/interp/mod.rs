@@ -526,7 +526,7 @@ pub(crate) fn run_initializer(
         varargs: Vec::new(),
         generics,
     };
-    let exit = run_frame_with(Some(cctor), body, &[], setup, run, depth);
+    let exit = run_frame_with(Some(cctor), body, Vec::new(), setup, run, depth);
     match exit {
         Exit::Return(_) => InitOutcome::Completed,
         Exit::Throw(_, pending) => {
@@ -553,7 +553,7 @@ fn run_top(
         varargs: Vec::new(),
         generics,
     };
-    match run_frame_with(method, body, args, setup, run, 0) {
+    match run_frame_with(method, body, args.to_vec(), setup, run, 0) {
         Exit::Return(value) => Some(value),
         // Nothing caught it: the frames it left still run their blocks.
         Exit::Throw(exception, pending) => {
@@ -572,7 +572,7 @@ fn run_top(
 pub(crate) fn run_frame_with(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
-    args: &[Value],
+    args: Vec<Value>,
     setup: FrameSetup,
     run: &mut RunCtx<'_, '_>,
     depth: usize,
@@ -593,12 +593,9 @@ pub(crate) fn run_frame_with(
             }
         }
     }
-    let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
+    let mut emu = Emulator::with_frame(args, body.locals.len(), body.max_stack as usize);
     emu.max_array_len = Some(run.opts.limits.array_len);
     emu.concrete = true;
-    for (i, a) in args.iter().enumerate() {
-        emu.set_arg(i, a.clone());
-    }
     emu.varargs = setup.varargs;
     if let Some(method) = method {
         emu.by_value_args = by_value_args(&method.get());

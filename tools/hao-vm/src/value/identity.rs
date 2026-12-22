@@ -91,7 +91,7 @@ impl fmt::Debug for Value {
                 let object = o.borrow();
                 let name = object.ty.get().name.clone();
                 let mut out = f.debug_struct(&format!("Object({name})"));
-                for (field, value) in &object.fields {
+                for (field, value) in object.fields() {
                     out.field(&field.get().name, &Shallow(value));
                 }
                 out.finish()

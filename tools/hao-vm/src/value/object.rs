@@ -1,5 +1,7 @@
 //! Heap object instances: [`Object`], [`ObjectState`] and [`ObjectBuilder`].
 
+use std::collections::HashMap;
+
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
@@ -10,15 +12,23 @@ use super::Value;
 /// A heap object instance: its concrete type plus its instance-field slots.
 pub type Object = std::rc::Rc<std::cell::RefCell<ObjectState>>;
 
+/// The most fields an object finds one of by scanning them; past it, by a
+/// map from the field to its slot.
+const SCANNED_FIELDS: usize = 8;
+
 /// The state of a modeled [`Object`](Value::Object): the concrete type it was
 /// constructed as, and its instance fields (those written so far).
 #[derive(Debug)]
 pub struct ObjectState {
     /// The instance's concrete type — drives field identity and virtual dispatch.
     pub ty: Entry<TypeDef>,
-    /// Instance-field slots, keyed by field identity (`ptr_eq`); a field never
-    /// stored reads as its zero-initialized default (see [`load`](Self::load)).
-    pub fields: Vec<(Entry<Field>, Value)>,
+    /// Instance-field slots, in the order the fields were first written; a
+    /// field never stored reads as its zero-initialized default (see
+    /// [`load`](Self::load)).
+    fields: Vec<(Entry<Field>, Value)>,
+    /// Where each field's slot is in `fields`, kept once there are more
+    /// than [`SCANNED_FIELDS`] of them.
+    slots: HashMap<Entry<Field>, usize>,
     /// The BCL part of an instance whose type derives from a modeled BCL type
     /// (an in-module exception's `System.Exception` state), set by its base
     /// constructor.
@@ -37,6 +47,7 @@ impl Clone for ObjectState {
         Self {
             ty: self.ty.clone(),
             fields: self.fields.clone(),
+            slots: self.slots.clone(),
             native_base: self.native_base.clone(),
             type_args: self.type_args.clone(),
             born: crate::provenance::now(),
@@ -67,6 +78,7 @@ impl ObjectState {
         Self {
             ty,
             fields: Vec::new(),
+            slots: HashMap::new(),
             native_base: None,
             type_args: Vec::new(),
             born: crate::provenance::now(),
@@ -79,14 +91,32 @@ impl ObjectState {
     /// a freshly-allocated object — not `Unknown`, which would poison any
     /// arithmetic or branch that reads a field before it is first assigned.
     pub fn load(&self, field: &Entry<Field>) -> Value {
-        self.fields
-            .iter()
-            .find(|(f, _)| f.ptr_eq(field))
-            .map(|(_, v)| v.clone())
-            .unwrap_or_else(|| {
+        match self.slot(field) {
+            Some(slot) => self.fields[slot].1.clone(),
+            None => {
                 let ty = &field.get().signature.ty;
-                zero_default(&ty.instantiate(&self.type_args, &[]))
-            })
+                if ty.is_open() {
+                    zero_default(&ty.instantiate(&self.type_args, &[]))
+                } else {
+                    zero_default(ty)
+                }
+            }
+        }
+    }
+
+    /// The fields written so far with their values, in the order they were
+    /// first written.
+    pub fn fields(&self) -> &[(Entry<Field>, Value)] {
+        &self.fields
+    }
+
+    /// Where `field`'s slot is, once the field has been written.
+    fn slot(&self, field: &Entry<Field>) -> Option<usize> {
+        if self.fields.len() <= SCANNED_FIELDS {
+            self.fields.iter().position(|(f, _)| f.ptr_eq(field))
+        } else {
+            self.slots.get(field).copied()
+        }
     }
 
     /// Writes an instance field, as the field's type holds the value: an
@@ -101,9 +131,18 @@ impl ObjectState {
                 crate::storage::stored_as(value, declared)
             }
         };
-        match self.fields.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
-            Some(slot) => slot.1 = value,
-            None => self.fields.push((field.clone(), value)),
+        match self.slot(field) {
+            Some(slot) => self.fields[slot].1 = value,
+            None => {
+                self.fields.push((field.clone(), value));
+                let count = self.fields.len();
+                if count == SCANNED_FIELDS + 1 {
+                    let slots = self.fields.iter().enumerate();
+                    self.slots = slots.map(|(slot, (f, _))| (f.clone(), slot)).collect();
+                } else if count > SCANNED_FIELDS {
+                    self.slots.insert(field.clone(), count - 1);
+                }
+            }
         }
     }
 
@@ -112,7 +151,7 @@ impl ObjectState {
     /// (`this.inner.x`): the struct lives in the field slot, shared so writes
     /// through the returned object are seen through the field.
     pub fn field_object(&mut self, field: &Entry<Field>, ty: Entry<TypeDef>) -> Object {
-        if let Some((_, Value::Object(o))) = self.fields.iter().find(|(f, _)| f.ptr_eq(field)) {
+        if let Some(Value::Object(o)) = self.slot(field).map(|slot| &self.fields[slot].1) {
             return o.clone();
         }
         let obj: Object = std::rc::Rc::new(std::cell::RefCell::new(ObjectState::new(ty)));
@@ -131,6 +170,7 @@ impl ObjectState {
                 .iter()
                 .map(|(field, value)| (field.clone(), value.clone().value_copy()))
                 .collect(),
+            slots: self.slots.clone(),
             native_base: self.native_base.clone(),
             type_args: self.type_args.clone(),
             born: crate::provenance::now(),
@@ -208,5 +248,43 @@ impl ObjectBuilder {
     /// Finishes the object, ready to pass to the interpreter.
     pub fn build(self) -> Value {
         self.state.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hao::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn an_object_of_many_fields_keeps_each_ones_value() {
+        let mut module = Module::new("Wide", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let ty = module.add_static_class("Wide", "Record").unwrap();
+        let fields: Vec<_> = (0..3 * SCANNED_FIELDS)
+            .map(|n| {
+                ty.add_field(Field::new(
+                    FieldFlags::Public,
+                    format!("F{n}"),
+                    FieldSig { ty: TypeSig::INT32 },
+                ))
+            })
+            .collect();
+        let mut object = ObjectState::new(ty);
+        for (n, field) in fields.iter().enumerate() {
+            // Unwritten fields read as zero, however many are written.
+            assert_eq!(object.load(field), Value::I32(0));
+            object.store(field, Value::I32(n as i32 + 1));
+        }
+        for (n, field) in fields.iter().enumerate().rev() {
+            assert_eq!(object.load(field), Value::I32(n as i32 + 1));
+            object.store(field, Value::I32(-(n as i32)));
+        }
+        assert_eq!(object.fields().len(), fields.len());
+        let copy = object.copy_value();
+        for (n, field) in fields.iter().enumerate() {
+            assert_eq!(copy.load(field), Value::I32(-(n as i32)));
+        }
+        assert_eq!(copy, object);
     }
 }

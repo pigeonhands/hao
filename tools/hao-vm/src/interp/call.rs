@@ -88,7 +88,7 @@ pub(super) fn field_receiver(
             let ty = field.get().declaring_type.upgrade()?;
             let held = obj
                 .borrow()
-                .fields
+                .fields()
                 .iter()
                 .find_map(|(f, value)| match value {
                     Value::Object(held) if f.ptr_eq(&slot_field) => Some(held.clone()),
@@ -316,7 +316,7 @@ pub(super) fn invoke(
         varargs,
         generics: site.generics,
     };
-    let result = run_frame_with(Some(method), body, &call_args, setup, run, depth + 1);
+    let result = run_frame_with(Some(method), body, call_args, setup, run, depth + 1);
     let has_write_back = !write_back.is_empty();
     for (pointer, cell) in write_back {
         let value = cell.borrow()[0].clone();
@@ -396,7 +396,7 @@ fn construct_object(
         varargs: Vec::new(),
         generics,
     };
-    match run_frame_with(Some(&ctor), body, &call_args, setup, run, depth + 1) {
+    match run_frame_with(Some(&ctor), body, call_args, setup, run, depth + 1) {
         Exit::Return(_) => {
             emu.push(Value::Object(obj));
             Some(CallEval::Void)

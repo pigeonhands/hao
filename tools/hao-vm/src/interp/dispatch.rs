@@ -202,10 +202,16 @@ pub(super) fn override_for(
     };
     let depth = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.len().checked_sub(depth + 1)?;
-    let (ty, type_args) = receiver_type(&emu.stack[receiver])?;
-    let method = caches.override_of(ty, type_args, token, |ty, type_args| {
-        resolve_on(token, ty, type_args)
-    })?;
+    let object = match &emu.stack[receiver] {
+        Value::Object(object) => object,
+        boxed => boxed.boxed_object()?,
+    };
+    let method = {
+        let state = object.borrow();
+        caches.override_of(&state.ty, &state.type_args, token, |ty, type_args| {
+            resolve_on(token, ty, type_args)
+        })?
+    };
     if let Some(object) = emu.stack[receiver].boxed_object().cloned() {
         emu.stack[receiver] = Value::Object(object);
     }

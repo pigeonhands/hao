@@ -138,6 +138,15 @@ impl Instantiation {
         caller: &Instantiation,
         receiver: Option<&Value>,
     ) -> Instantiation {
+        // A method named by its definition has no type arguments of its own,
+        // and takes its type's from the receiver: none when the type isn't
+        // generic.
+        if let MemberToken::Method(_) = token {
+            let declaring = callee.get().declaring_type.upgrade();
+            if declaring.is_none_or(|ty| ty.get().generic_params.is_empty()) {
+                return Instantiation::new(Vec::new(), Vec::new());
+            }
+        }
         let resolve_all =
             |args: &[TypeSig]| args.iter().map(|a| caller.resolve(a)).collect::<Vec<_>>();
         let (member, method_args) = match token {

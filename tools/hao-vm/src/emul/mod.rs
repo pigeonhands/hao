@@ -112,6 +112,14 @@ impl Emulator {
         }
     }
 
+    /// A frame's emulator: `args` as its arguments, `num_locals` unknown
+    /// locals, and the model stack reserved to `max_stack`.
+    pub(crate) fn with_frame(args: Vec<Value>, num_locals: usize, max_stack: usize) -> Self {
+        let mut emulator = Self::with_max_stack(0, num_locals, max_stack);
+        emulator.args = args;
+        emulator
+    }
+
     /// Notes the top `count` values (a call's arguments) so
     /// [`restore_args`](Self::restore_args) can put them back, and returns the
     /// stack depth beneath them.

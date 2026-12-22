@@ -131,6 +131,28 @@ pub(crate) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
     }
 }
 
+/// [`instance_of`], with an object's answer remembered per type: an object
+/// of the same type is an instance of the same types.
+pub(super) fn instance_of_memoized(
+    value: &Value,
+    target: &TypeDefOrRef,
+    caches: &mut super::RunCaches,
+) -> Option<bool> {
+    match value {
+        Value::Object(object) => {
+            let ty = object.borrow().ty.clone();
+            caches.derives_from(ty, target, |ty| {
+                if target.is_system_type(SystemType::Object) {
+                    Some(true)
+                } else {
+                    derives_from(ty, target)
+                }
+            })
+        }
+        value => instance_of(value, target),
+    }
+}
+
 /// Whether `ty` is `target` or derives from or implements it.
 fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
     let wanted = target.resolve();

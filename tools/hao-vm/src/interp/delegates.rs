@@ -151,12 +151,12 @@ pub(super) fn multicast_invoke(insn: &Instruction, emu: &Emulator) -> Option<(Va
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    if !token.name_is("Invoke") {
-        return None;
-    }
     let argc = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.get(emu.stack.len().checked_sub(argc + 1)?)?;
     let multicast = receiver.with_native(|d: &Delegate| d.is_multicast())?;
+    if !token.name_is("Invoke") {
+        return None;
+    }
     multicast.then(|| (receiver.clone(), argc))
 }
 
@@ -176,12 +176,12 @@ pub(super) fn redirect(insn: &Instruction, emu: &mut Emulator) -> Option<Instruc
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            if !token.name_is("Invoke") {
-                return None;
-            }
             let argc = token.with_method_sig(|sig| sig.params.len())?;
             let receiver = emu.stack.len().checked_sub(argc + 1)?;
             let delegate = delegate_of(&emu.stack[receiver])?;
+            if !token.name_is("Invoke") {
+                return None;
+            }
             // A combined delegate calls each of its delegates in turn.
             if delegate.is_multicast() {
                 return None;
