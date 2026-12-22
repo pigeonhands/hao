@@ -2,15 +2,22 @@
 //! running Mono runtime.
 //!
 //! Each wrapper is a `#[repr(transparent)]` newtype over a managed object
-//! address. Its methods call `UnityEngine` methods bound through the
-//! [`bindings!`](crate::bindings) macro (grouped per type, as in `hao-godot`'s
-//! `engine` module) and resolved on first use via the shared
+//! address, made with its `unsafe` `from_addr` (the caller vouches for the
+//! address) or returned by another wrapper. Its methods call `UnityEngine`
+//! methods bound with [`hao_runtime::bindings!`] (grouped per type) and
+//! resolved on first use via the shared
 //! [`Binding`](hao_runtime::binding::Binding). The declaring types come from
 //! the [`UnityType`] registry rather than raw strings.
 //!
 //! There is no build-time dependency on any Unity assembly: resolution happens
-//! at runtime once the game is running and [`set_runtime`](crate::set_runtime)
-//! has been called.
+//! at runtime once the game is running; the wrappers take the
+//! [`Runtime`](hao_runtime::Runtime) to call into.
+//!
+//! Unity's Mono collector doesn't move objects, and it scans attached
+//! threads' stacks conservatively, so an address held in a local stays good.
+//! One kept between frames (in a `static`, a heap allocation) isn't seen by
+//! the collector: keep such an object in an
+//! [`ObjectHandle`](hao_runtime::ObjectHandle) instead.
 
 mod component;
 mod game_object;
@@ -87,8 +94,9 @@ mod tests {
 
     #[test]
     fn wrappers_are_transparent_over_an_address() {
-        assert_eq!(Transform::from_addr(0x1234).0, 0x1234);
-        assert_eq!(GameObject::from_addr(0).0, 0);
+        // SAFETY: no method is called on these.
+        assert_eq!(unsafe { Transform::from_addr(0x1234) }.addr(), 0x1234);
+        assert_eq!(unsafe { GameObject::from_addr(0) }.addr(), 0);
         assert_eq!(
             std::mem::size_of::<Transform>(),
             std::mem::size_of::<usize>()

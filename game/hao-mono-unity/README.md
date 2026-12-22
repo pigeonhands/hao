@@ -10,11 +10,12 @@ so this crate adds only the Unity-specific parts.
 
 Unlike `hao-godot`, this crate does **not** inject itself. The host (for example
 [`xur-stub`](https://github.com/pigeonhands/xur)) captures the running Mono
-runtime and hands it over with [`set_runtime`]; the wrappers then take objects by
-address and need no raw offsets or `write_u32`.
+runtime and stores it with `set_runtime` (hao-runtime's, re-exported); the
+wrappers then take objects by address and need no raw offsets or `write_u32`.
 
-- `unity`: `#[repr(transparent)]` newtypes over managed object addresses whose
-  methods call `UnityEngine` methods resolved lazily on first use —
+- `unity`: `#[repr(transparent)]` newtypes over managed object addresses (made
+  with an `unsafe` `from_addr`, read back with `addr`) whose methods call
+  `UnityEngine` methods resolved lazily on first use —
   - `GameObject` (`transform`, `set_active`, `active_self`), `Transform`
     (`position`/`set_position`, `local_scale`/`set_local_scale`, `parent`),
     `Component` (`transform`, `game_object`), and `UnityObject` (`name`, `destroy`)
@@ -30,27 +31,34 @@ address and need no raw offsets or `write_u32`.
 - value types `Vector2`, `Vector2I` and `Vector3`, re-exported from `hao-runtime`
 
 There is no build-time dependency on any Unity assembly: every method and field is
-resolved at runtime once the game is running and [`set_runtime`] has been called,
-and each method is resolved by name and parameter count (so a missing or changed
-overload is an error, not a crash).
+resolved at runtime once the game is running, and each method is resolved by name
+and parameter count, or by its parameter types where overloads share a count (so
+a missing or changed overload is an error, not a crash). Bindings for more
+methods are declared with `hao_runtime::bindings!`.
 
 ```rust
 use hao_mono_unity::unity::Transform;
 use hao_mono_unity::{runtime, set_runtime, Runtime, Vector3};
 
-/// Call once from the injector, after it has attached to the game's Mono domain.
-pub fn init(rt: Runtime) {
-    set_runtime(rt);
+/// Called once by the injector, after it has attached to the game's Mono domain.
+pub fn init(attached: Runtime) {
+    // The first runtime stored stays.
+    let _ = set_runtime(attached);
 }
 
-/// Teleport a `Transform` (by managed-object address) to a world-space point.
-pub fn teleport(transform: usize, x: f32, y: f32, z: f32) -> hao_runtime::Result<()> {
-    Transform::from_addr(transform).set_position(runtime()?, Vector3::new(x, y, z))
+/// Teleport a `Transform` to a world-space point.
+///
+/// # Safety
+/// `transform` is the address of a live `UnityEngine.Transform`.
+pub unsafe fn teleport(transform: usize, x: f32, y: f32, z: f32) -> hao_runtime::Result<()> {
+    unsafe { Transform::from_addr(transform) }.set_position(runtime()?, Vector3::new(x, y, z))
 }
 ```
 
 The Unity runtime may only be used from its main thread; call the wrappers from a
-hook of a method the game runs there.
+hook of a method the game runs there. Unity's Mono collector doesn't move
+objects and scans thread stacks, so an address in a local stays good; keep an
+object between frames in a `hao_runtime::ObjectHandle`.
 
 ## Example
 

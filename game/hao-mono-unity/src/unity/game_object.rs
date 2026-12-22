@@ -4,7 +4,7 @@ use hao_runtime::{Result, Runtime};
 
 use super::{Transform, UnityType};
 
-crate::bindings! {
+hao_runtime::bindings! {
     GET_TRANSFORM:   UnityType::GameObject, "get_transform"   0;
     SET_ACTIVE:      UnityType::GameObject, "SetActive"       1;
     GET_ACTIVE_SELF: UnityType::GameObject, "get_activeSelf"  0;
@@ -13,12 +13,21 @@ crate::bindings! {
 /// A managed `UnityEngine.GameObject`, held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GameObject(pub usize);
+pub struct GameObject(pub(crate) usize);
 
 impl GameObject {
     /// Wrap a managed `GameObject` address (0 is the null reference).
-    pub const fn from_addr(addr: usize) -> Self {
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
     }
 
     /// The object's [`Transform`].

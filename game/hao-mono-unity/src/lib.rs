@@ -11,8 +11,30 @@
 //! pulling a game's (usually GPU-only) images back to the CPU.
 //!
 //! The runtime itself is captured by whoever injects the mod (e.g. `xur-stub`);
-//! call [`set_runtime`] once it is attached, then use [`runtime`] from the
-//! wrappers.
+//! store it once with [`set_runtime`], then get it with [`runtime`] wherever a
+//! wrapper needs it.
+//!
+//! ```no_run
+//! use hao_mono_unity::unity::Transform;
+//! use hao_mono_unity::{runtime, set_runtime, Runtime, Vector3};
+//!
+//! /// Called once by the injector, after it has attached to the game's Mono
+//! /// domain.
+//! pub fn init(attached: Runtime) {
+//!     // The first runtime stored stays.
+//!     let _ = set_runtime(attached);
+//! }
+//!
+//! /// Moves a `Transform` to a world-space point.
+//! ///
+//! /// # Safety
+//! /// `transform` is the address of a live `UnityEngine.Transform`.
+//! pub unsafe fn teleport(transform: usize, x: f32, y: f32, z: f32) -> hao_runtime::Result<()> {
+//!     // SAFETY: the caller's promise.
+//!     let transform = unsafe { Transform::from_addr(transform) };
+//!     transform.set_position(runtime()?, Vector3::new(x, y, z))
+//! }
+//! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
@@ -23,23 +45,5 @@ pub mod unity;
 
 pub use field::FieldOf;
 pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
-pub use hao_runtime::Runtime;
+pub use hao_runtime::{runtime, set_runtime, Runtime};
 pub use unity::UnityType;
-
-use std::sync::OnceLock;
-
-static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-
-/// Stores the attached Mono runtime for use by the [`unity`] wrappers. Call
-/// once after the host runtime has been captured.
-pub fn set_runtime(rt: Runtime) {
-    let _ = RUNTIME.set(rt);
-}
-
-/// Returns the stored runtime, or an error if [`set_runtime`] hasn't been
-/// called yet.
-pub fn runtime() -> hao_runtime::Result<&'static Runtime> {
-    RUNTIME.get().ok_or_else(|| {
-        hao_runtime::Error::NotFound("runtime not set — call set_runtime first".into())
-    })
-}

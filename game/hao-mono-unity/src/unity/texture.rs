@@ -24,7 +24,7 @@ use hao_runtime::{Error, InvokeArg, Result, Runtime};
 
 use super::{UnityObject, UnityType};
 
-crate::bindings! {
+hao_runtime::bindings! {
     TEXTURE_GET_WIDTH:     UnityType::Texture,       "get_width"        0;
     TEXTURE_GET_HEIGHT:    UnityType::Texture,       "get_height"       0;
     TEXTURE_IS_READABLE:   UnityType::Texture,       "get_isReadable"   0;
@@ -40,7 +40,7 @@ crate::bindings! {
     SPRITE_GET_PACKED:     UnityType::Sprite,        "get_packed"       0;
 }
 
-crate::bindings! {
+hao_runtime::bindings! {
     // Blit(Texture, RenderTexture): Blit(Texture, Material) has the same
     // parameter count, so the overload is picked by its parameter types.
     BLIT: UnityType::Graphics, "Blit" ("UnityEngine.Texture", "UnityEngine.RenderTexture");
@@ -95,22 +95,22 @@ pub struct Image {
 /// A managed `UnityEngine.Texture` (any texture kind), held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Texture(pub usize);
+pub struct Texture(pub(crate) usize);
 
 /// A managed `UnityEngine.Texture2D`, held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Texture2D(pub usize);
+pub struct Texture2D(pub(crate) usize);
 
 /// A managed `UnityEngine.RenderTexture`, held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RenderTexture(pub usize);
+pub struct RenderTexture(pub(crate) usize);
 
 /// A managed `UnityEngine.Sprite`, held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sprite(pub usize);
+pub struct Sprite(pub(crate) usize);
 
 /// Reads an `int` from a boxed invoke return.
 fn unbox_i32(rt: &Runtime, boxed: usize) -> Result<i32> {
@@ -134,8 +134,17 @@ fn non_null(addr: usize, what: &str) -> Result<usize> {
 
 impl Texture {
     /// Wrap a managed `Texture` address (0 is the null reference).
-    pub const fn from_addr(addr: usize) -> Self {
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
     }
 
     /// Width in pixels.
@@ -178,8 +187,17 @@ impl Texture {
 
 impl Texture2D {
     /// Wrap a managed `Texture2D` address (0 is the null reference).
-    pub const fn from_addr(addr: usize) -> Self {
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
     }
 
     /// This texture as its `Texture` base.
@@ -254,6 +272,20 @@ impl Texture2D {
 }
 
 impl RenderTexture {
+    /// Wrap a managed `RenderTexture` address (0 is the null reference).
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
+        Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
+    }
+
     /// A pooled temporary `w`×`h` render texture with no depth buffer and the
     /// default color format (`RenderTexture.GetTemporary(w, h, 0)`). Hand it
     /// back with [`release_temporary`](Self::release_temporary).
@@ -312,8 +344,17 @@ impl Graphics {
 
 impl Sprite {
     /// Wrap a managed `Sprite` address (0 is the null reference).
-    pub const fn from_addr(addr: usize) -> Self {
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
     }
 
     /// The texture holding the sprite's pixels (an atlas when packed).

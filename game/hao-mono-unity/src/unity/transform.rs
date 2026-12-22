@@ -6,7 +6,7 @@ use hao_runtime::{Result, Runtime};
 use super::UnityType;
 use crate::Vector3;
 
-crate::bindings! {
+hao_runtime::bindings! {
     GET_POSITION:    UnityType::Transform, "get_position"   0;
     SET_POSITION:    UnityType::Transform, "set_position"   1;
     GET_LOCAL_SCALE: UnityType::Transform, "get_localScale" 0;
@@ -17,12 +17,21 @@ crate::bindings! {
 /// A managed `UnityEngine.Transform`, held by object address.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Transform(pub usize);
+pub struct Transform(pub(crate) usize);
 
 impl Transform {
     /// Wrap a managed `Transform` address (0 is the null reference).
-    pub const fn from_addr(addr: usize) -> Self {
+    ///
+    /// # Safety
+    /// `addr` is 0 or the address of a live object of this type (or of a
+    /// subclass): the wrapper's methods call into the runtime with it.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
         Self(addr)
+    }
+
+    /// The managed object's address; 0 for the null reference.
+    pub const fn addr(&self) -> usize {
+        self.0
     }
 
     /// The object's world-space position.
