@@ -353,6 +353,7 @@ fn var_operand(opcode: OpCode, index: u16) -> Operand {
         | OpCode::Ldarg
         | OpCode::Ldarga
         | OpCode::Starg => Operand::Arg(index),
+        // Every other opcode with a variable-index operand names a local.
         _ => Operand::Local(index),
     }
 }

@@ -112,7 +112,18 @@ pub enum ElemKind {
 fn sz_array_element(sig: &TypeSig) -> Option<&TypeSig> {
     match sig.unmodified() {
         TypeSig::SzArray(element) => Some(element),
-        _ => None,
+        TypeSig::Primitive(_)
+        | TypeSig::ValueType(_)
+        | TypeSig::Class(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::Pinned(_)
+        | TypeSig::Array { .. }
+        | TypeSig::GenericInst { .. }
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_)
+        | TypeSig::FnPtr(_)
+        | TypeSig::Modified { .. } => None,
     }
 }
 
@@ -272,7 +283,14 @@ fn is_value_type(sig: &TypeSig) -> bool {
         TypeSig::ValueType(_) => true,
         TypeSig::GenericInst { generic, .. } => is_value_type(generic),
         TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => is_value_type(ty),
-        _ => false,
+        TypeSig::Class(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_)
+        | TypeSig::FnPtr(_) => false,
     }
 }
 

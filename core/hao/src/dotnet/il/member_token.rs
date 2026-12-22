@@ -6,9 +6,9 @@ use crate::dotnet::{
     entries::{
         well_known::{WellKnown, WellKnownMethod},
         Entry, Field, MemberRef, MemberRefParent, Method, MethodDefOrRef, MethodSpec, TypeDef,
-        TypeDefOrRef, TypeRef, TypeSpec,
+        TypeDefOrRef, TypeRef, TypeSpec, WeakEntry,
     },
-    signature::MethodSig,
+    signature::{MemberRefSig, MethodSig},
 };
 
 /// A metadata token operand, resolved to its entry: the type, field or method
@@ -61,11 +61,11 @@ macro_rules! member_token_from {
 
 member_token_from!(TypeDef, TypeRef, TypeSpec, Field, Method, MemberRef, MethodSpec);
 
-impl From<crate::dotnet::entries::MethodDefOrRef> for MemberToken {
-    fn from(value: crate::dotnet::entries::MethodDefOrRef) -> Self {
+impl From<MethodDefOrRef> for MemberToken {
+    fn from(value: MethodDefOrRef) -> Self {
         match value {
-            crate::dotnet::entries::MethodDefOrRef::Method(m) => Self::Method(m),
-            crate::dotnet::entries::MethodDefOrRef::MemberRef(m) => Self::MemberRef(m),
+            MethodDefOrRef::Method(m) => Self::Method(m),
+            MethodDefOrRef::MemberRef(m) => Self::MemberRef(m),
         }
     }
 }
@@ -100,7 +100,6 @@ impl MemberToken {
     /// `None` for a method token or a field of a type that isn't well-known.
     pub fn well_known_field(&self) -> Option<crate::dotnet::entries::well_known::WellKnownField> {
         use crate::dotnet::entries::well_known::WellKnownField;
-        use crate::dotnet::signature::MemberRefSig;
         match self {
             Self::MemberRef(m) => {
                 let m = m.get();
@@ -129,7 +128,11 @@ impl MemberToken {
                 };
                 WellKnownField::from_declaring_and_name(declaring, &f.name)
             }
-            _ => None,
+            Self::TypeDef(_)
+            | Self::TypeRef(_)
+            | Self::TypeSpec(_)
+            | Self::Method(_)
+            | Self::MethodSpec(_) => None,
         }
     }
 
@@ -150,11 +153,13 @@ impl MemberToken {
                 // A member of an instantiated generic (`IEnumerable<int>`): the
                 // parent is a TypeSpec, which names its open generic type.
                 MemberRefParent::TypeSpec(t) => T::from_type(&TypeDefOrRef::TypeSpec(t.clone()))?,
-                _ => return None,
+                MemberRefParent::TypeDef(_)
+                | MemberRefParent::ModuleRef(_)
+                | MemberRefParent::Method(_) => return None,
             };
             let sig = match &m.signature {
-                crate::dotnet::signature::MemberRefSig::Method(sig) => Some(sig),
-                _ => None,
+                MemberRefSig::Method(sig) => Some(sig),
+                MemberRefSig::Field(_) => None,
             };
             Some(f(&m.name, declaring, sig))
         }
@@ -173,7 +178,7 @@ impl MemberToken {
                 MethodDefOrRef::Method(m) => of_def(m, f),
                 MethodDefOrRef::MemberRef(m) => of_ref(m, f),
             },
-            _ => None,
+            Self::TypeDef(_) | Self::TypeRef(_) | Self::TypeSpec(_) | Self::Field(_) => None,
         }
     }
 
@@ -183,91 +188,59 @@ impl MemberToken {
             Self::TypeDef(t) => TypeDefOrRef::TypeDef(t.clone()),
             Self::TypeRef(t) => TypeDefOrRef::TypeRef(t.clone()),
             Self::TypeSpec(t) => TypeDefOrRef::TypeSpec(t.clone()),
-            _ => return None,
+            Self::Field(_) | Self::Method(_) | Self::MemberRef(_) | Self::MethodSpec(_) => {
+                return None
+            }
         })
     }
 
-    /// A human-readable `Namespace.Type::Member` name for the token, for
-    /// diagnostics. Unresolved parts fall back to an empty string.
+    /// A human-readable name for the token, for diagnostics:
+    /// `Namespace.Type::Member` for a method or field (a generic method
+    /// instance is named by the method it instantiates), the full name for a
+    /// type. A declaring type that can't be resolved is left empty.
     pub fn display_name(&self) -> String {
+        fn of_definition(declaring_type: &WeakEntry<TypeDef>, name: &str) -> String {
+            let declaring = declaring_type
+                .upgrade()
+                .map(|ty| ty.get().full_name())
+                .unwrap_or_default();
+            format!("{declaring}::{name}")
+        }
+        fn of_reference(reference: &Entry<MemberRef>) -> String {
+            let reference = reference.get();
+            let declaring = reference
+                .parent
+                .as_type()
+                .map(|ty| ty.full_name())
+                .unwrap_or_default();
+            format!("{declaring}::{}", reference.name)
+        }
+        fn of_method(method: &Entry<Method>) -> String {
+            let method = method.get();
+            of_definition(&method.declaring_type, &method.name)
+        }
         match self {
-            Self::Method(m) => {
-                let g = m.get();
-                let ty = g
-                    .declaring_type
-                    .upgrade()
-                    .map(|t| t.get().full_name())
-                    .unwrap_or_default();
-                format!("{ty}::{}", g.name)
+            Self::Method(method) => of_method(method),
+            Self::Field(field) => {
+                let field = field.get();
+                of_definition(&field.declaring_type, &field.name)
             }
-            Self::Field(f) => {
-                let g = f.get();
-                let ty = g
-                    .declaring_type
-                    .upgrade()
-                    .map(|t| t.get().full_name())
-                    .unwrap_or_default();
-                format!("{ty}::{}", g.name)
-            }
-            Self::MemberRef(mr) => {
-                let g = mr.get();
-                let class = g
-                    .parent
-                    .as_type()
-                    .map(|t| t.full_name())
-                    .unwrap_or_default();
-                format!("{class}::{}", g.name)
-            }
-            Self::MethodSpec(s) => {
-                // A generic method instance; name it by its underlying def/ref so
-                // the declaring type is included (e.g. for AppendFormatted<T>).
-                use crate::dotnet::entries::MethodDefOrRef;
-                match &s.get().method {
-                    MethodDefOrRef::Method(m) => {
-                        let g = m.get();
-                        let ty = g
-                            .declaring_type
-                            .upgrade()
-                            .map(|t| t.get().full_name())
-                            .unwrap_or_default();
-                        format!("{ty}::{}", g.name)
-                    }
-                    MethodDefOrRef::MemberRef(mr) => {
-                        let g = mr.get();
-                        let class = g
-                            .parent
-                            .as_type()
-                            .map(|t| t.full_name())
-                            .unwrap_or_default();
-                        format!("{class}::{}", g.name)
-                    }
-                }
-            }
-            Self::TypeDef(t) => t.get().full_name(),
-            Self::TypeRef(t) => t.get().full_name(),
-            Self::TypeSpec(_) => "<typespec>".into(),
+            Self::MemberRef(reference) => of_reference(reference),
+            Self::MethodSpec(spec) => match &spec.get().method {
+                MethodDefOrRef::Method(method) => of_method(method),
+                MethodDefOrRef::MemberRef(reference) => of_reference(reference),
+            },
+            Self::TypeDef(ty) => ty.get().full_name(),
+            Self::TypeRef(ty) => ty.get().full_name(),
+            Self::TypeSpec(ty) => ty.get().full_name(),
         }
     }
 
-    /// The signature of a method operand, used to work out stack usage.
+    /// The signature of a method operand, used to work out stack usage; `None`
+    /// for a field or type token. To read it without cloning, use
+    /// [`with_method_sig`](Self::with_method_sig).
     pub fn method_sig(&self) -> Option<MethodSig> {
-        match self {
-            Self::Method(m) => Some(m.get().signature.clone()),
-            Self::MemberRef(m) => match &m.get().signature {
-                crate::dotnet::signature::MemberRefSig::Method(sig) => Some(sig.clone()),
-                _ => None,
-            },
-            Self::MethodSpec(m) => match &m.get().method {
-                crate::dotnet::entries::MethodDefOrRef::Method(m) => {
-                    Some(m.get().signature.clone())
-                }
-                crate::dotnet::entries::MethodDefOrRef::MemberRef(m) => match &m.get().signature {
-                    crate::dotnet::signature::MemberRefSig::Method(sig) => Some(sig.clone()),
-                    _ => None,
-                },
-            },
-            _ => None,
-        }
+        self.with_method_sig(MethodSig::clone)
     }
 
     /// The number of declared parameters of a method operand, excluding `this`.
@@ -291,7 +264,11 @@ impl MemberToken {
         match self {
             Self::Method(m) => m.get().is_ctor(),
             Self::MemberRef(m) => m.get().name.parse() == Ok(MethodSpecialName::Ctor),
-            _ => false,
+            Self::MethodSpec(_)
+            | Self::Field(_)
+            | Self::TypeDef(_)
+            | Self::TypeRef(_)
+            | Self::TypeSpec(_) => false,
         }
     }
 
@@ -324,7 +301,7 @@ impl MemberToken {
                 }
                 MethodDefOrRef::MemberRef(r) => r.get().parent.as_type(),
             },
-            _ => None,
+            Self::TypeDef(_) | Self::TypeRef(_) | Self::TypeSpec(_) => None,
         }
     }
 }

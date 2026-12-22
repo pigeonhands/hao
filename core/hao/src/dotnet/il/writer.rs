@@ -24,9 +24,7 @@ pub(crate) trait BodyEncoder {
 /// the offsets the emitted code uses. `fix_operand_forms` never adds or removes
 /// instructions, so an index into `body.instructions` is also an index here.
 pub(crate) fn fixed_body(body: &MethodBody) -> Result<(Cow<'_, [Instruction]>, Vec<u32>)> {
-    let instructions = fix_operand_forms(&body.instructions)?;
-    let offsets = instruction_offsets(&instructions);
-    Ok((instructions, offsets))
+    fix_operand_forms(&body.instructions)
 }
 
 /// The IL byte offset of each instruction in `body` (and the code size as the
@@ -244,27 +242,82 @@ fn write_exception_handlers(
 /// handler comes before it, as the runtime requires. Clauses at the same depth
 /// (such as several `catch`es of one `try`) keep their order.
 fn inner_clauses_first(clauses: Vec<Clause>) -> Vec<Clause> {
-    let contains = |outer: (u32, u32), inner: (u32, u32)| {
-        outer != inner && outer.0 <= inner.0 && inner.1 <= outer.1
-    };
-    let depth = |clause: &Clause| {
-        let try_block = (clause.try_offset, clause.try_offset + clause.try_length);
-        clauses
-            .iter()
-            .filter(|other| {
-                let other_try = (other.try_offset, other.try_offset + other.try_length);
-                let other_handler = (
-                    other.handler_offset,
-                    other.handler_offset + other.handler_length,
-                );
-                contains(other_try, try_block) || contains(other_handler, try_block)
-            })
-            .count()
-    };
-    let depths: Vec<usize> = clauses.iter().map(depth).collect();
+    let depths = nesting_depths(&clauses);
     let mut ordered: Vec<(usize, Clause)> = depths.into_iter().zip(clauses).collect();
     ordered.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
     ordered.into_iter().map(|(_, clause)| clause).collect()
+}
+
+/// For each clause, how many protected blocks and handlers (of any clause)
+/// strictly enclose its protected block.
+///
+/// A block `(start, end)` encloses `(a, b)` when `start <= a`, `b <= end` and
+/// the two differ. The blocks are visited by ascending start while a Fenwick
+/// tree counts the ends seen so far, so each clause's count is the number of
+/// earlier-starting blocks ending at or after its own end.
+fn nesting_depths(clauses: &[Clause]) -> Vec<usize> {
+    let try_block = |clause: &Clause| {
+        (
+            clause.try_offset,
+            clause.try_offset.saturating_add(clause.try_length),
+        )
+    };
+    let handler = |clause: &Clause| {
+        (
+            clause.handler_offset,
+            clause.handler_offset.saturating_add(clause.handler_length),
+        )
+    };
+    let mut enclosing: Vec<(u32, u32)> = clauses
+        .iter()
+        .flat_map(|clause| [try_block(clause), handler(clause)])
+        .collect();
+    enclosing.sort_unstable();
+    let mut ends: Vec<u32> = enclosing.iter().map(|&(_, end)| end).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let rank = |end: u32| ends.partition_point(|&e| e < end);
+
+    // Clause indices by ascending protected-block start.
+    let mut by_start: Vec<usize> = (0..clauses.len()).collect();
+    by_start.sort_by_key(|&index| try_block(&clauses[index]).0);
+
+    // `ends_seen[i]` (as a Fenwick tree) counts inserted blocks whose end has
+    // rank `i`.
+    let mut ends_seen = vec![0usize; ends.len() + 1];
+    let mut inserted = 0;
+    let mut depths = vec![0; clauses.len()];
+    let mut next_enclosing = 0;
+    for index in by_start {
+        let (start, end) = try_block(&clauses[index]);
+        while enclosing
+            .get(next_enclosing)
+            .is_some_and(|&(other_start, _)| other_start <= start)
+        {
+            let mut slot = rank(enclosing[next_enclosing].1) + 1;
+            while slot < ends_seen.len() {
+                ends_seen[slot] += 1;
+                slot += slot.isolate_lowest_one();
+            }
+            inserted += 1;
+            next_enclosing += 1;
+        }
+        // Inserted blocks ending before `end` don't reach it.
+        let mut ending_before = 0;
+        let mut slot = rank(end);
+        while slot > 0 {
+            ending_before += ends_seen[slot];
+            slot -= slot.isolate_lowest_one();
+        }
+        // The rest enclose the block, except those equal to it.
+        let first_equal = enclosing.partition_point(|&block| block < (start, end));
+        let equal = enclosing[first_equal..]
+            .iter()
+            .take_while(|&&block| block == (start, end))
+            .count();
+        depths[index] = inserted - ending_before - equal;
+    }
+    depths
 }
 
 /// The byte size of a fat exception-handler section holding `clause_count`
@@ -318,18 +371,21 @@ fn any_short_branch_out_of_range(instructions: &[Instruction], offsets: &[u32]) 
 }
 
 /// Promotes short forms whose operands no longer fit (branch offsets, variable
-/// indices, `ldc.i4.s` values). Returns the instructions borrowed unchanged when
-/// nothing needs promoting — the common case — cloning only when a form changes.
-fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instruction]>> {
+/// indices, `ldc.i4.s` values), returning the instructions with
+/// [`instruction_offsets`] over them. The instructions are borrowed unchanged
+/// when nothing needs promoting — the common case — and cloned only when a
+/// form changes.
+fn fix_operand_forms(instructions: &[Instruction]) -> Result<(Cow<'_, [Instruction]>, Vec<u32>)> {
     let needs_var_ldc = instructions
         .iter()
         .any(|i| promoted_var_or_ldc(i).is_some());
     // Variable/`ldc` promotion changes instruction sizes, so branches must be
     // (re)checked after it; when there's none, check them on the slice as-is.
-    if !needs_var_ldc
-        && !any_short_branch_out_of_range(instructions, &instruction_offsets(instructions))?
-    {
-        return Ok(Cow::Borrowed(instructions));
+    if !needs_var_ldc {
+        let offsets = instruction_offsets(instructions);
+        if !any_short_branch_out_of_range(instructions, &offsets)? {
+            return Ok((Cow::Borrowed(instructions), offsets));
+        }
     }
 
     let mut instructions = instructions.to_vec();
@@ -341,7 +397,8 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instructio
 
     widen_short_branches(&mut instructions)
         .map_err(|label| HaoError::WriteError(format!("label {label} is out of range")))?;
-    Ok(Cow::Owned(instructions))
+    let offsets = instruction_offsets(&instructions);
+    Ok((Cow::Owned(instructions), offsets))
 }
 
 #[cfg(test)]
@@ -352,7 +409,8 @@ mod tests {
     #[test]
     fn fix_operand_forms_borrows_when_nothing_changes() {
         let instructions = vec![Instruction::ldc_i4(0), Instruction::ret()];
-        let fixed = fix_operand_forms(&instructions).unwrap();
+        let (fixed, offsets) = fix_operand_forms(&instructions).unwrap();
+        assert_eq!(offsets, instruction_offsets(&fixed));
         assert!(matches!(fixed, Cow::Borrowed(_)));
     }
 
@@ -362,7 +420,8 @@ mod tests {
             Instruction::new(OpCode::Ldloc_S, Operand::Local(300)),
             Instruction::ret(),
         ];
-        let fixed = fix_operand_forms(&instructions).unwrap();
+        let (fixed, offsets) = fix_operand_forms(&instructions).unwrap();
+        assert_eq!(offsets, instruction_offsets(&fixed));
         assert!(matches!(fixed, Cow::Owned(_)));
         assert_eq!(fixed[0].opcode, OpCode::Ldloc);
     }
@@ -379,7 +438,8 @@ mod tests {
         instructions.push(Instruction::ret());
         assert_eq!(instructions.len(), ret_index + 1);
 
-        let fixed = fix_operand_forms(&instructions).unwrap();
+        let (fixed, offsets) = fix_operand_forms(&instructions).unwrap();
+        assert_eq!(offsets, instruction_offsets(&fixed));
         assert!(matches!(fixed, Cow::Owned(_)));
         assert_eq!(fixed[0].opcode, OpCode::Br);
     }
@@ -458,6 +518,85 @@ mod tests {
         let bytes = encode_body(&body, false, &mut NoTokens).unwrap();
         let read = BodyReader::new(&bytes, &NoTokens).read().unwrap();
         assert_eq!(read.exception_handlers, vec![inner_try, in_handler, outer]);
+    }
+
+    /// The depth each clause is sorted by, counted the direct way.
+    fn nesting_depths_by_comparison(clauses: &[Clause]) -> Vec<usize> {
+        let encloses = |outer: (u32, u32), inner: (u32, u32)| {
+            outer != inner && outer.0 <= inner.0 && inner.1 <= outer.1
+        };
+        clauses
+            .iter()
+            .map(|clause| {
+                let try_block = (clause.try_offset, clause.try_offset + clause.try_length);
+                clauses
+                    .iter()
+                    .flat_map(|other| {
+                        [
+                            (other.try_offset, other.try_offset + other.try_length),
+                            (
+                                other.handler_offset,
+                                other.handler_offset + other.handler_length,
+                            ),
+                        ]
+                    })
+                    .filter(|&block| encloses(block, try_block))
+                    .count()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nesting_depths_count_the_enclosing_blocks() {
+        let clause = |try_block: (u32, u32), handler: (u32, u32)| Clause {
+            flags: 2,
+            try_offset: try_block.0,
+            try_length: try_block.1 - try_block.0,
+            handler_offset: handler.0,
+            handler_length: handler.1 - handler.0,
+            class_or_filter: 0,
+        };
+        // Two catches of one try, a try nested in the first catch, one nested
+        // in that, an unrelated region, and a region enclosing everything.
+        let clauses = vec![
+            clause((0, 10), (10, 30)),
+            clause((0, 10), (30, 40)),
+            clause((12, 20), (20, 25)),
+            clause((13, 15), (15, 18)),
+            clause((50, 60), (60, 70)),
+            clause((0, 80), (80, 90)),
+            clause((2, 4), (4, 6)),
+        ];
+        assert_eq!(nesting_depths(&clauses), [1, 1, 2, 3, 1, 0, 3]);
+        assert_eq!(
+            nesting_depths(&clauses),
+            nesting_depths_by_comparison(&clauses)
+        );
+
+        // Every region of a deterministic pseudo-random layout agrees too.
+        let mut state = 0x2545_F491u32;
+        let mut next = |bound: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % bound
+        };
+        let random: Vec<Clause> = (0..200)
+            .map(|_| {
+                let start = next(400);
+                let length = 1 + next(40);
+                let handler_start = next(400);
+                let handler_length = 1 + next(40);
+                clause(
+                    (start, start + length),
+                    (handler_start, handler_start + handler_length),
+                )
+            })
+            .collect();
+        assert_eq!(
+            nesting_depths(&random),
+            nesting_depths_by_comparison(&random)
+        );
     }
 
     #[test]
