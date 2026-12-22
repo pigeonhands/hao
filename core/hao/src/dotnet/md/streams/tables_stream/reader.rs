@@ -6,6 +6,10 @@ use crate::{
     io::{DataReader, ReadData},
 };
 
+/// A table whose rows don't fit in the tables stream.
+const TABLE_PAST_STREAM_END: HaoError =
+    HaoError::BadImageFormat("a metadata table runs past the end of the tables stream");
+
 /// Reads rows and columns of the tables stream, sizing each column from the
 /// header.
 pub struct TablesStreamReader<'a> {
@@ -87,11 +91,11 @@ where
         // must not overflow (debug panic / release wrap) — a corrupt layout errors.
         let length = (location.rows.0 as usize)
             .checked_mul(location.row_size)
-            .ok_or(HaoError::InvalidStreamIndex("#~", usize::MAX))?;
+            .ok_or(TABLE_PAST_STREAM_END)?;
         let end = location
             .start_offset
             .checked_add(length)
-            .ok_or(HaoError::InvalidStreamIndex("#~", usize::MAX))?;
+            .ok_or(TABLE_PAST_STREAM_END)?;
         let slice = heap_data
             .get(location.start_offset..end)
             .ok_or(HaoError::InvalidStreamIndex("#~", end))?;
