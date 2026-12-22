@@ -344,35 +344,46 @@ impl Pipeline {
     /// methods unflattened). `progress` may be a closure
     /// `|e: &ProgressEvent| { .. }`.
     ///
-    /// The whole detect→deobfuscate→cleanup sequence repeats until a full round
-    /// changes nothing (so one deobfuscator's work can unlock another's),
-    /// bounded by [`max_rounds`](Self::max_rounds) and by each deobfuscator's
-    /// [`max_runs`](Deobfuscator::max_runs) so a hostile or oscillating input
-    /// cannot loop forever.
+    /// The detect→deobfuscate→cleanup sequence repeats until a full round
+    /// changes nothing, so one deobfuscator's work can unlock another's: a
+    /// deobfuscator runs again in the next round unless it left the module
+    /// alone and nothing has changed it since. The rounds are bounded by
+    /// [`max_rounds`](Self::max_rounds) and each deobfuscator by its
+    /// [`max_runs`](Deobfuscator::max_runs), so a hostile or oscillating input
+    /// cannot loop forever. A deobfuscator's detection is reported once, the
+    /// first time it recognizes the module.
     pub fn run_with(&mut self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
         progress.event(&ProgressEvent::Begin {
             deobfuscators: self.deobfuscators.len(),
         });
-        let mut runs = vec![0u32; self.deobfuscators.len()];
+        let count = self.deobfuscators.len();
+        let mut runs = vec![0u32; count];
+        let mut announced = vec![false; count];
+        // Counts the changes made to the module, and remembers the count at
+        // which each deobfuscator last found nothing to do: one that left the
+        // module as it is now alone would leave it alone again.
+        let mut module_version = 0u64;
+        let mut finished_at: Vec<Option<u64>> = vec![None; count];
         let mut round = 0u32;
         let cleanup_leaves = default_block_leaves();
         let mut simplifier = MethodSimplifier::default();
         loop {
             let mut changed = false;
-            for (r, count) in self.deobfuscators.iter_mut().zip(runs.iter_mut()) {
-                if *count >= r.deobfuscator.max_runs() {
+            for (index, r) in self.deobfuscators.iter_mut().enumerate() {
+                if runs[index] >= r.deobfuscator.max_runs()
+                    || finished_at[index] == Some(module_version)
+                {
                     continue;
                 }
                 let confidence = r.deobfuscator.detect(&module);
-                if confidence.is_detected() {
+                if confidence.is_detected() && !announced[index] {
+                    announced[index] = true;
                     progress.event(&ProgressEvent::Detected {
                         name: r.deobfuscator.name().to_owned(),
                         confidence,
                     });
                 }
                 if r.forced || confidence.is_detected() {
-                    // Own the name before the `&mut` deobfuscate call releases the
-                    // immutable borrow of `r.deobfuscator`.
                     let name = r.deobfuscator.name().to_owned();
                     progress.event(&ProgressEvent::DeobfuscateBegin { name: name.clone() });
                     let did = r.deobfuscator.deobfuscate(&mut module, progress)?;
@@ -380,12 +391,20 @@ impl Pipeline {
                     // for another round.
                     simplifier.module_changed();
                     progress.event(&ProgressEvent::DeobfuscateEnd { name });
-                    *count += 1;
-                    changed |= did;
+                    runs[index] += 1;
+                    if did {
+                        module_version += 1;
+                        changed = true;
+                        // It may find more in what it just produced.
+                        finished_at[index] = None;
+                    } else {
+                        finished_at[index] = Some(module_version);
+                    }
                 }
             }
-            if self.cleanup {
-                changed |= simplifier.run(&module, &cleanup_leaves, progress);
+            if self.cleanup && simplifier.run(&module, &cleanup_leaves, progress) {
+                module_version += 1;
+                changed = true;
             }
             round += 1;
             if !changed {
@@ -631,9 +650,8 @@ mod tests {
     }
 
     #[test]
-    fn default_max_runs_is_one() {
-        // changed_runs huge (always reports changed), but default max_runs=1 →
-        // it runs exactly once, in the first round.
+    fn max_runs_caps_one_deobfuscator() {
+        // It always reports a change, but may run only once.
         let runs = std::rc::Rc::new(std::cell::Cell::new(0));
         Pipeline::new()
             .with(Counter {
@@ -643,11 +661,30 @@ mod tests {
             })
             .run(empty_module())
             .unwrap();
-        assert_eq!(
-            runs.get(),
-            1,
-            "default max_runs=1 runs the deobfuscator once"
-        );
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_settled_deobfuscator_runs_again_when_another_changes_the_module() {
+        // `first` never changes anything; `second` does, twice. `first` runs
+        // in round 1, then once after each of `second`'s changes.
+        let first = std::rc::Rc::new(std::cell::Cell::new(0));
+        let second = std::rc::Rc::new(std::cell::Cell::new(0));
+        Pipeline::new()
+            .with(Counter {
+                runs: first.clone(),
+                changed_runs: 0,
+                max_runs: u32::MAX,
+            })
+            .with(Counter {
+                runs: second.clone(),
+                changed_runs: 2,
+                max_runs: u32::MAX,
+            })
+            .run(empty_module())
+            .unwrap();
+        assert_eq!(second.get(), 3, "two changes, then one run that settles");
+        assert_eq!(first.get(), 3, "round 1, then once per change after it");
     }
 
     #[test]

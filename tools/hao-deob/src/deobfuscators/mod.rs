@@ -116,11 +116,12 @@ pub trait Deobfuscator {
         BlockInputs::Module
     }
 
-    /// How many times a [`Pipeline`](crate::Pipeline) may re-run this unit (default
-    /// `1`). Raise it for a protector whose own output it can further reduce on a
-    /// second pass; the pipeline's [`max_rounds`](crate::Pipeline::max_rounds)
-    /// ceiling still bounds the total work on a hostile or oscillating input.
+    /// How many times one [`Pipeline`](crate::Pipeline) run may run this unit.
+    /// A pipeline runs a unit again, round after round up to its
+    /// [`max_rounds`](crate::Pipeline::max_rounds), until the unit leaves the
+    /// module alone and nothing else changes it; the default sets no lower
+    /// limit. Return `1` for a unit that must not see its own output again.
     fn max_runs(&self) -> u32 {
-        1
+        u32::MAX
     }
 }
