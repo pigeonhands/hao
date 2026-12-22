@@ -1,0 +1,429 @@
+//! Hosting CoreCLR (.NET 8+) by loading `libcoreclr` directly.
+//!
+//! The runtime is configured in memory, and the delegates hostfxr would hand
+//! out come straight from `ComponentActivator` in `System.Private.CoreLib`, so
+//! no `.runtimeconfig.json` is needed.
+
+mod host;
+mod invoke;
+mod lookup;
+mod objects;
+
+use std::{
+    collections::HashMap,
+    ffi::{c_char, c_void},
+    path::Path,
+    ptr,
+    sync::{Mutex, OnceLock},
+};
+
+pub use hao::dotnet::module::resolver::find_dotnet_root;
+use native::Library;
+
+pub use host::CoreClrOptions;
+use host::{coreclr_name, CreateDelegate, Framework, Host};
+use lookup::MethodKey;
+
+use crate::error::{Error, Result};
+use crate::math::{Vector2, Vector3};
+
+/// A `char_t`, the character type the hosting APIs take. Wide on Windows.
+#[cfg(windows)]
+pub(crate) type CharT = u16;
+#[cfg(not(windows))]
+pub(crate) type CharT = c_char;
+
+/// Encodes a string as a nul-terminated `char_t` array.
+pub(crate) fn wide(value: &str) -> Vec<CharT> {
+    #[cfg(windows)]
+    return value.encode_utf16().chain([0]).collect();
+    #[cfg(not(windows))]
+    return value.bytes().map(|b| b as CharT).chain([0]).collect();
+}
+
+// Delegates from ComponentActivator.
+type GetFunctionPointer = unsafe extern "system" fn(
+    *const CharT,
+    *const CharT,
+    *const CharT,
+    *mut c_void,
+    *mut c_void,
+    *mut *mut c_void,
+) -> i32;
+type LoadAssemblyBytes =
+    unsafe extern "system" fn(*const u8, usize, *const u8, usize, *mut c_void, *mut c_void) -> i32;
+type LoadFrom = unsafe extern "system" fn(*const CharT) -> i32;
+type GetMethod = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut c_void;
+type GetMethodFromLoaded =
+    unsafe extern "system" fn(*const CharT, *const CharT, *const CharT) -> *mut c_void;
+type FindMethodFromLoaded = unsafe extern "system" fn(
+    *const CharT,
+    *const CharT,
+    *const CharT,
+    i32,
+    *const CharT,
+) -> *mut c_void;
+/// `Hao.Loader::Invoke{I64,F64,F32,F32x4}`: calls `target` with six integer
+/// slots and writes its return to the last pointer; returns 0 or the `HResult`
+/// of the managed exception it caught.
+type InvokeIntegers<R> =
+    unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64, *mut R) -> i32;
+/// `Hao.Loader::InvokeF32x{2,3}`: calls instance method `target` on `this`.
+type InvokeOnThis<R> = unsafe extern "system" fn(usize, u64, *mut R) -> i32;
+/// `Hao.Loader::InvokeWith*`: calls `target(this, value)`; a struct value is
+/// passed by pointer and loaded by the helper.
+type InvokeWith<V> = unsafe extern "system" fn(usize, u64, V) -> i32;
+type GetTypeNames = unsafe extern "system" fn(*const CharT) -> *mut CharT;
+type GetMethodNames = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut CharT;
+type SuppressGC = unsafe extern "system" fn(i64) -> i64;
+type ResumeGC = unsafe extern "system" fn();
+
+/// `GetFunctionPointer`'s sentinel for a `[UnmanagedCallersOnly]` method.
+const UNMANAGED_CALLERS_ONLY: *const CharT = usize::MAX as *const CharT;
+
+const ACTIVATOR: &[u8] = b"Internal.Runtime.InteropServices.ComponentActivator\0";
+
+fn check(function: &'static str, code: i32) -> Result<()> {
+    // An HRESULT, negative on failure.
+    if code >= 0 {
+        Ok(())
+    } else {
+        Err(Error::Host {
+            function,
+            code: code as u32,
+        })
+    }
+}
+
+/// The `Hao.Loader` helpers, built and loaded on first use.
+struct Loader {
+    load_from: LoadFrom,
+    get_method: GetMethod,
+    get_method_from_loaded: GetMethodFromLoaded,
+    find_method_from_loaded: FindMethodFromLoaded,
+    invoke_i64: InvokeIntegers<u64>,
+    invoke_f64: InvokeIntegers<f64>,
+    invoke_f32: InvokeIntegers<f32>,
+    invoke_f32x4: InvokeIntegers<[f32; 4]>,
+    invoke_f32x2: InvokeOnThis<Vector2>,
+    invoke_f32x3: InvokeOnThis<Vector3>,
+    invoke_with_f32: InvokeWith<f32>,
+    invoke_with_f64: InvokeWith<f64>,
+    invoke_with_f32x2: InvokeWith<*const Vector2>,
+    invoke_with_f32x3: InvokeWith<*const Vector3>,
+    get_type_names: GetTypeNames,
+    get_method_names: GetMethodNames,
+    suppress_gc: SuppressGC,
+    resume_gc: ResumeGC,
+}
+
+pub(crate) struct CoreClr {
+    // Kept so libcoreclr stays loaded when hao started it; `None` when attaching
+    // to a runtime the host already started and keeps alive.
+    _coreclr: Option<Library>,
+    major: u16,
+    get_function_pointer: GetFunctionPointer,
+    load_assembly_bytes: LoadAssemblyBytes,
+    loader: OnceLock<Loader>,
+    // Serializes `loader()` initialization so the loader assembly is loaded and
+    // its helpers resolved exactly once, even under concurrent first-calls.
+    loader_init: std::sync::Mutex<()>,
+    // `Hao.Loader::Enumerate`, JIT-compiled and cached by `warm_enumerate`.
+    // Resolution is `[UnmanagedCallersOnly]`-based and must happen off a
+    // cooperative-mode thread; the cached pointer is then callable on one.
+    enumerate: OnceLock<usize>,
+    // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
+    alloc_string: OnceLock<usize>,
+    // `Hao.Loader::CoopInvoke{I64,F64}` — the non-`[UnmanagedCallersOnly]` twins
+    // of the invoke helpers, JIT-compiled and cached (via `warm_try_call`, off a
+    // cooperative-mode thread) so [`try_call`](Self::try_call) can invoke a
+    // target through their managed `try`/`catch` from a cooperative-mode thread,
+    // turning a managed exception into an error instead of a process abort.
+    coop_invoke_i64: OnceLock<usize>,
+    coop_invoke_f64: OnceLock<usize>,
+    // Native entry points found by the loader's reflection lookups. A prepared
+    // method's entry point doesn't change, so each lookup runs once; failures
+    // aren't cached (the assembly may load later).
+    methods: Mutex<HashMap<MethodKey, usize>>,
+    #[cfg(target_arch = "x86_64")]
+    hook_targets: OnceLock<crate::hook::TargetLookup>,
+}
+
+// The ComponentActivator delegates are thread safe.
+unsafe impl Send for CoreClr {}
+unsafe impl Sync for CoreClr {}
+
+impl CoreClr {
+    pub fn new(options: &CoreClrOptions) -> Result<Self> {
+        let framework = Framework::find(options)?;
+        let path = framework.dir.join(coreclr_name());
+        let coreclr = unsafe { Library::open(&path) }
+            .map_err(|e| Error::Library(path.display().to_string(), e))?;
+        let host = Host::start(&coreclr, &framework, options)?;
+        Ok(Self {
+            major: framework.major,
+            get_function_pointer: host.activator_delegate("GetFunctionPointer")?,
+            load_assembly_bytes: host.activator_delegate("LoadAssemblyBytes")?,
+            loader: OnceLock::new(),
+            loader_init: std::sync::Mutex::new(()),
+            enumerate: OnceLock::new(),
+            alloc_string: OnceLock::new(),
+            coop_invoke_i64: OnceLock::new(),
+            coop_invoke_f64: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
+            #[cfg(target_arch = "x86_64")]
+            hook_targets: OnceLock::new(),
+            _coreclr: Some(coreclr),
+        })
+    }
+
+    /// Attaches to a CoreCLR another host (e.g. a game) already started in this
+    /// process, using the host handle, domain and `coreclr_create_delegate`
+    /// captured as it initialised. `major` is the .NET major version (e.g. 9),
+    /// used to build the loader assembly. No new runtime is started.
+    pub fn attach(
+        handle: *mut c_void,
+        domain: u32,
+        create_delegate: *const c_void,
+        major: u16,
+    ) -> Result<Self> {
+        let host = Host {
+            handle,
+            domain,
+            create_delegate: unsafe {
+                std::mem::transmute::<*const c_void, CreateDelegate>(create_delegate)
+            },
+        };
+        Ok(Self {
+            major,
+            get_function_pointer: host.activator_delegate("GetFunctionPointer")?,
+            load_assembly_bytes: host.activator_delegate("LoadAssemblyBytes")?,
+            loader: OnceLock::new(),
+            loader_init: std::sync::Mutex::new(()),
+            enumerate: OnceLock::new(),
+            alloc_string: OnceLock::new(),
+            coop_invoke_i64: OnceLock::new(),
+            coop_invoke_f64: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
+            #[cfg(target_arch = "x86_64")]
+            hook_targets: OnceLock::new(),
+            _coreclr: None,
+        })
+    }
+
+    /// The `Hao.Loader` helpers, generated with hao and loaded once. Fails on a
+    /// thread inside managed code, which can't enter them (see
+    /// [`crate::gc_mode`]).
+    fn loader(&self) -> Result<&Loader> {
+        outside_managed_code("calling a Hao.Loader helper")?;
+        if let Some(loader) = self.loader.get() {
+            return Ok(loader);
+        }
+        // Hold the init lock so the side-effecting assembly load and helper
+        // resolution below run exactly once, even if several threads reach here
+        // before initialization completes. Double-check after acquiring it.
+        let _guard = self.loader_init.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(loader) = self.loader.get() {
+            return Ok(loader);
+        }
+        self.load_assembly_bytes(&crate::loader::loader_assembly(self.major)?)?;
+        let load_from = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "LoadFrom")?;
+        let get_method = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetMethod")?;
+        let get_method_from_loaded =
+            self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetMethodFromLoaded")?;
+        let find_method_from_loaded =
+            self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "FindMethodFromLoaded")?;
+        // Every helper is resolved through the same entry; `transmute_copy`
+        // turns the pointer into the field's own function-pointer type.
+        let helper = |name: &str| -> Result<*const c_void> {
+            self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", name)
+        };
+        let get_type_names =
+            self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetTypeNames")?;
+        let get_method_names =
+            self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetMethodNames")?;
+        let suppress_gc = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "SuppressGC")?;
+        let resume_gc = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "ResumeGC")?;
+        let loader = unsafe {
+            Loader {
+                load_from: std::mem::transmute::<*const c_void, LoadFrom>(load_from),
+                get_method: std::mem::transmute::<*const c_void, GetMethod>(get_method),
+                get_method_from_loaded: std::mem::transmute::<*const c_void, GetMethodFromLoaded>(
+                    get_method_from_loaded,
+                ),
+                find_method_from_loaded: std::mem::transmute::<*const c_void, FindMethodFromLoaded>(
+                    find_method_from_loaded,
+                ),
+                invoke_i64: std::mem::transmute_copy(&helper("InvokeI64")?),
+                invoke_f64: std::mem::transmute_copy(&helper("InvokeF64")?),
+                invoke_f32: std::mem::transmute_copy(&helper("InvokeF32")?),
+                invoke_f32x4: std::mem::transmute_copy(&helper("InvokeF32x4")?),
+                invoke_f32x2: std::mem::transmute_copy(&helper("InvokeF32x2")?),
+                invoke_f32x3: std::mem::transmute_copy(&helper("InvokeF32x3")?),
+                invoke_with_f32: std::mem::transmute_copy(&helper("InvokeWithF32")?),
+                invoke_with_f64: std::mem::transmute_copy(&helper("InvokeWithF64")?),
+                invoke_with_f32x2: std::mem::transmute_copy(&helper("InvokeWithF32x2")?),
+                invoke_with_f32x3: std::mem::transmute_copy(&helper("InvokeWithF32x3")?),
+                get_type_names: std::mem::transmute::<*const c_void, GetTypeNames>(get_type_names),
+                get_method_names: std::mem::transmute::<*const c_void, GetMethodNames>(
+                    get_method_names,
+                ),
+                suppress_gc: std::mem::transmute::<*const c_void, SuppressGC>(suppress_gc),
+                resume_gc: std::mem::transmute::<*const c_void, ResumeGC>(resume_gc),
+            }
+        };
+        // We hold the init lock and double-checked above, so no other thread can
+        // have set it; this initializes exactly once.
+        let _ = self.loader.set(loader);
+        Ok(self.loader.get().expect("loader just initialized"))
+    }
+
+    /// Loads with `Assembly.LoadFrom`, so dependencies next to the assembly
+    /// are found. `ComponentActivator.LoadAssembly` would need hostfxr.
+    pub fn load_assembly(&self, path: &Path) -> Result<()> {
+        let load_from = self.loader()?.load_from;
+        check("Assembly.LoadFrom", unsafe {
+            load_from(wide(&path.to_string_lossy()).as_ptr())
+        })
+    }
+
+    pub fn load_assembly_bytes(&self, bytes: &[u8]) -> Result<()> {
+        outside_managed_code("loading an assembly")?;
+        let code = unsafe {
+            (self.load_assembly_bytes)(
+                bytes.as_ptr(),
+                bytes.len(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        check("load_assembly_bytes", code)
+    }
+
+    /// A pointer to a static `[UnmanagedCallersOnly]` method.
+    pub fn function_pointer(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void> {
+        outside_managed_code("resolving an [UnmanagedCallersOnly] method")?;
+        let full_type = wide(&format!("{}, {}", type_name, assembly));
+        let method_name = wide(method);
+        let mut function = ptr::null_mut();
+        let code = unsafe {
+            (self.get_function_pointer)(
+                full_type.as_ptr(),
+                method_name.as_ptr(),
+                UNMANAGED_CALLERS_ONLY,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut function,
+            )
+        };
+        // GetFunctionPointer returns COR_E_INVALIDOPERATION for a method that
+        // isn't [UnmanagedCallersOnly]. Point at the method that handles those.
+        if code as u32 == 0x8013_1509 {
+            return Err(Error::Other(format!(
+                "{}::{} is not [UnmanagedCallersOnly]; use Runtime::method_pointer to call it",
+                type_name, method
+            )));
+        }
+        check("get_function_pointer", code)?;
+        Ok(function)
+    }
+
+    /// Where the hook module keeps its lookup helpers.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn hook_targets(&self) -> &OnceLock<crate::hook::TargetLookup> {
+        &self.hook_targets
+    }
+
+    /// The .NET major version this runtime was started or attached with.
+    pub fn major(&self) -> u16 {
+        self.major
+    }
+
+    /// Returns `\n`-separated type full names from a loaded assembly.
+    pub fn type_names(&self, assembly: &str) -> Result<Vec<String>> {
+        let asm_w = wide(assembly);
+        let ptr = unsafe { (self.loader()?.get_type_names)(asm_w.as_ptr()) };
+        if ptr.is_null() {
+            return Err(Error::NotFound(format!(
+                "no types in loaded assembly \"{}\"",
+                assembly,
+            )));
+        }
+        let s = read_cotask_utf16(ptr);
+        Ok(s.lines().map(String::from).collect())
+    }
+
+    /// Returns `\n`-separated method names from a type in a loaded assembly.
+    pub fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
+        let type_w = wide(type_name);
+        let asm_w = wide(assembly);
+        let ptr = unsafe { (self.loader()?.get_method_names)(type_w.as_ptr(), asm_w.as_ptr()) };
+        if ptr.is_null() {
+            return Err(Error::NotFound(format!(
+                "no methods for {} in loaded assembly \"{}\"",
+                type_name, assembly,
+            )));
+        }
+        let s = read_cotask_utf16(ptr);
+        Ok(s.lines().map(String::from).collect())
+    }
+}
+
+pub(super) const LOADER_ASSEMBLY: &str = "Hao.Loader";
+
+/// Fails with [`Error::Other`] when the calling thread is marked as inside
+/// managed code (cooperative GC mode, in a raw detour), where `operation` — which enters managed
+/// code through an `[UnmanagedCallersOnly]` entry point — would abort the
+/// process instead.
+fn outside_managed_code(operation: &str) -> Result<()> {
+    if crate::gc_mode::is_cooperative() {
+        return Err(Error::Other(format!(
+            "{operation} is not possible inside a raw detour (the thread is already in \
+             managed code); resolve bindings beforehand with Runtime::resolve_all"
+        )));
+    }
+    Ok(())
+}
+
+/// Reads a null-terminated UTF-16 LE string from a `CoTaskMem`-allocated
+/// pointer and frees the memory.  `Marshal.StringToCoTaskMemUni` always
+/// writes UTF-16 on all platforms.
+pub(crate) fn read_cotask_utf16(ptr: *mut CharT) -> String {
+    unsafe {
+        let mut len = 0usize;
+        let base = ptr as *const u16;
+        while *base.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(base, len);
+        let result = String::from_utf16_lossy(slice);
+        free_cotask(ptr as *mut c_void);
+        result
+    }
+}
+
+/// Frees memory from `Marshal.AllocCoTaskMem` (and the `StringToCoTaskMem*`
+/// family): the COM task allocator on Windows, `malloc` elsewhere.
+///
+/// # Safety
+/// `ptr` must come from that allocator and not have been freed.
+unsafe fn free_cotask(ptr: *mut c_void) {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Com::CoTaskMemFree(ptr)
+    };
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn free(ptr: *mut c_void);
+        }
+        unsafe { free(ptr) };
+    }
+}
