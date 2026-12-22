@@ -32,6 +32,7 @@
 mod assembly;
 mod attribute_value;
 mod attributes;
+mod base_types;
 mod constant;
 mod handle;
 mod members;
@@ -47,6 +48,7 @@ pub mod well_known;
 pub use assembly::*;
 pub use attribute_value::*;
 pub use attributes::*;
+pub use base_types::BaseTypes;
 pub use constant::*;
 pub use handle::*;
 pub use members::*;
