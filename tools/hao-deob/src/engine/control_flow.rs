@@ -49,21 +49,28 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
         let cases = blocks[disp].targets().to_vec();
         // The state register the dispatcher switches on, and its compile-time
         // value on entry to each block (for the keyed transition, whose index
-        // depends on the state a fragment was entered with).
+        // depends on the state a fragment was entered with). Propagating it
+        // walks the whole method, so it waits for an edge that needs it.
         let state_local = dispatcher_state_local(&blocks[disp]);
-        let entry_state = match state_local {
-            Some(sl) => propagate_state(blocks, disp, sl, &mut emu),
-            None => HashMap::new(),
-        };
+        let mut entry_state: Option<HashMap<BlockId, i32>> = None;
         // Predecessors as of the start of this dispatcher's pass; rewiring one
         // does not affect another's edge to the same dispatcher.
         let preds = blocks.predecessors(disp).to_vec();
         for p in preds {
-            if p == disp {
+            // A `leave` runs the enclosing `finally` blocks before it arrives,
+            // so the state its block computed isn't the one dispatched on.
+            if p == disp || ends_with_leave(&blocks[p]) {
                 continue;
             }
-            let seed = entry_state.get(&p).copied();
-            let Some(k) = dispatch_index(blocks, p, disp, state_local, seed, &mut emu) else {
+            let unseeded = dispatch_index(blocks, p, disp, state_local, None, &mut emu);
+            let index = unseeded.or_else(|| {
+                let state_local = state_local?;
+                let seed = *entry_state
+                    .get_or_insert_with(|| propagate_state(blocks, disp, state_local, &mut emu))
+                    .get(&p)?;
+                dispatch_index(blocks, p, disp, Some(state_local), Some(seed), &mut emu)
+            });
+            let Some(k) = index else {
                 continue;
             };
             if let Some(&target) = cases.get(k) {
@@ -74,6 +81,14 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
         }
     }
     changed
+}
+
+/// Whether `block` exits a protected region with a `leave`.
+fn ends_with_leave(block: &Block) -> bool {
+    block
+        .instructions
+        .last()
+        .is_some_and(|last| matches!(last.opcode, OpCode::Leave | OpCode::Leave_S))
 }
 
 /// Every block ending in a `switch` (the dispatchers).
@@ -261,7 +276,12 @@ fn propagate_state(
         for insn in &blocks[b].instructions {
             e.emulate(insn);
         }
-        let exit = e.local(state_local as usize);
+        // What a `finally` run by a `leave` does to the state isn't followed.
+        let exit = if ends_with_leave(&blocks[b]) {
+            Value::Unknown
+        } else {
+            e.local(state_local as usize)
+        };
 
         for succ in blocks.successors(b).collect::<Vec<_>>() {
             if succ != disp {
