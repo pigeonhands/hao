@@ -56,12 +56,17 @@ api! {
     il2cpp_domain_get: fn() -> Ptr;
     il2cpp_get_corlib: fn() -> Ptr;
     il2cpp_thread_attach: fn(Ptr) -> Ptr;
+    il2cpp_thread_current: fn() -> Ptr;
+    il2cpp_thread_detach: fn(Ptr);
     il2cpp_domain_assembly_open: fn(Ptr, *const c_char) -> Ptr;
     il2cpp_assembly_get_image: fn(Ptr) -> Ptr;
     il2cpp_class_from_name: fn(Ptr, *const c_char, *const c_char) -> Ptr;
     il2cpp_class_get_name: fn(Ptr) -> *const c_char;
     il2cpp_class_get_namespace: fn(Ptr) -> *const c_char;
+    il2cpp_class_get_parent: fn(Ptr) -> Ptr;
+    il2cpp_class_is_subclass_of: fn(Ptr, Ptr, bool) -> bool;
     il2cpp_class_from_type: fn(Ptr) -> Ptr;
+    il2cpp_class_get_element_class: fn(Ptr) -> Ptr;
     il2cpp_class_value_size: fn(Ptr, *mut u32) -> i32;
     il2cpp_class_get_method_from_name: fn(Ptr, *const c_char, i32) -> Ptr;
     il2cpp_class_get_field_from_name: fn(Ptr, *const c_char) -> Ptr;
@@ -70,6 +75,8 @@ api! {
     il2cpp_field_get_type: fn(Ptr) -> Ptr;
     il2cpp_field_get_flags: fn(Ptr) -> i32;
     il2cpp_field_get_offset: fn(Ptr) -> usize;
+    il2cpp_field_static_get_value: fn(Ptr, *mut c_void);
+    il2cpp_field_static_set_value: fn(Ptr, *mut c_void);
     il2cpp_method_get_name: fn(Ptr) -> *const c_char;
     il2cpp_method_get_token: fn(Ptr) -> u32;
     il2cpp_object_get_class: fn(Ptr) -> Ptr;
@@ -93,10 +100,14 @@ api! {
     il2cpp_class_get_type: fn(Ptr) -> Ptr;
     il2cpp_type_get_object: fn(Ptr) -> Ptr;
     il2cpp_object_new: fn(Ptr) -> Ptr;
+    // A handle is 32 bits wide in older runtimes and a pointer in newer
+    // ones. It is only ever handed back to the two functions below, which
+    // read the width they wrote, so the wider type carries both.
     il2cpp_gchandle_new: fn(Ptr, bool) -> Ptr;
     il2cpp_gchandle_get_target: fn(Ptr) -> Ptr;
     il2cpp_gchandle_free: fn(Ptr);
-    il2cpp_array_length: fn(Ptr) -> usize;
+    il2cpp_array_length: fn(Ptr) -> u32;
+    il2cpp_array_element_size: fn(Ptr) -> i32;
     il2cpp_array_new: fn(Ptr, usize) -> Ptr;
     il2cpp_domain_get_assemblies: fn(Ptr, *mut usize) -> *mut Ptr;
     il2cpp_image_get_class_count: fn(Ptr) -> usize;

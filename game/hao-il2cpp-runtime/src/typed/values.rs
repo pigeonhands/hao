@@ -48,9 +48,13 @@ pub struct Parameter {
 }
 
 /// A managed object reference (`Il2CppObject*`), possibly null.
+///
+/// One comes from the runtime (a hook argument, a call's return, a new
+/// object) or, for an address from elsewhere, from [`Object::from_ptr`]:
+/// safe calls take the reference for what it says it is.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Object(pub Ptr);
+pub struct Object(pub(crate) Ptr);
 
 unsafe impl Send for Object {}
 unsafe impl Sync for Object {}
@@ -58,6 +62,15 @@ unsafe impl Sync for Object {}
 impl Object {
     /// The null reference.
     pub const NULL: Object = Object(std::ptr::null_mut());
+
+    /// The object at `address` (an `Il2CppObject*`).
+    ///
+    /// # Safety
+    /// `address` must be null or the address of a live managed object, which
+    /// the collector keeps alive for as long as the reference is used.
+    pub const unsafe fn from_ptr(address: Ptr) -> Self {
+        Self(address)
+    }
 
     /// Whether this is the null reference.
     pub fn is_null(&self) -> bool {

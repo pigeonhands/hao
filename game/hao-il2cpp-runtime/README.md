@@ -95,14 +95,25 @@ unsafe impl Il2CppValue for Vector2 {
 ```
 
 Enums are passed as their underlying integer. The garbage collector doesn't scan Rust memory, so
-objects kept between calls should be held through a `GcHandle`.
+objects kept between calls should be held through a `GcHandle`. An `Object` comes from the
+runtime (a hook argument, a return value, `Class::new_object`); one for an address from elsewhere
+is made with the `unsafe` `Object::from_ptr`.
 
 - `Method::hook_raw` takes an `extern "C"` detour instead, with Il2Cpp's hidden `MethodInfo*` as
   the last parameter. `original!` gets the original function and must be the first thing the
   detour does: it reads the trampoline address from registers the hook sets.
 - `Class::fields` and `Class::field` give each field with its `name`, `type_name`, `offset` and
-  `is_static`; `Class::field_offset` with `read_field`/`write_field` reads and writes instance
-  fields of game objects.
+  `is_static`; `Field::read`/`write` read and write it on an object (`Class::field_offset` with
+  `read_field`/`write_field` do the same by offset), and `Field::read_static`/`write_static` on
+  the class for a static field.
+- `Class::parent` and `Class::is_subclass_of` walk the class hierarchy, and
+  `Il2Cpp::class_from_type` gives the class of a field's or parameter's type.
+- `Array<T>` reads a managed `T[]`: `len`, `get`, `to_vec`.
+- `Method::runtime_invoke` calls through `il2cpp_runtime_invoke`, which returns a managed
+  exception as `Error::Exception` instead of unwinding.
+- A thread the game didn't start calls `Il2Cpp::attach_thread` before it runs managed code and
+  `detach_thread` before it ends. `init_thread` is the thread that ran `il2cpp_init`: Unity's
+  main thread.
 - `on_init` also runs straight away if the mod is injected after the game's Il2Cpp runtime has
   already started (it attaches the injecting thread first), not only when loaded before it.
 - `Il2Cpp::load` + `init_standalone` run a game's Il2Cpp runtime without Unity, which is how the
@@ -137,5 +148,6 @@ exports. The `reflect` feature adds facet reflection roots, as in [hao](../hao#r
 ## Tests
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-runtime` loads the game's Il2Cpp runtime
-into the test process, hooks `String.Concat` and `Int32.Parse` with raw and typed hooks, and checks
-Unity struct and enum types. Without the variable the tests skip.
+into the test process, hooks `String.Concat` and `Int32.Parse` with raw and typed hooks, reads
+static fields, arrays and the class hierarchy, and checks Unity struct and enum types. Without the
+variable that test skips; the others hook functions of the test process itself.

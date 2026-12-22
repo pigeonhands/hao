@@ -2,9 +2,7 @@
 
 use std::sync::LazyLock;
 
-use hao_il2cpp_runtime::{
-    Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo, ARRAY_HEADER_SIZE,
-};
+use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo};
 
 use crate::{
     binding::unity_class,
@@ -173,19 +171,9 @@ fn component_type<T: ComponentType>() -> Result<SystemType> {
 
 /// Collects the elements of a managed `T[]` whose object is `array`.
 fn read_object_array<T: ComponentType>(array: Object) -> Vec<T> {
-    if array.is_null() {
-        return Vec::new();
-    }
-    let Some(il2cpp) = il2cpp().ok() else {
-        return Vec::new();
-    };
-    let length = unsafe { (il2cpp.api().il2cpp_array_length)(array.as_ptr()) };
-    (0..length)
-        .map(|i| {
-            let offset = ARRAY_HEADER_SIZE + i * std::mem::size_of::<usize>();
-            T::from_object(unsafe { hao_il2cpp_runtime::read_field(array, offset) })
-        })
-        .collect()
+    // SAFETY: the engine returned `array` as a `T[]`, an array of references.
+    let elements = unsafe { hao_il2cpp_runtime::Array::<Object>::from_object(array) };
+    elements.to_vec().into_iter().map(T::from_object).collect()
 }
 
 /// Every active object of type `T` in the loaded scenes (`Object.FindObjectsOfType`).

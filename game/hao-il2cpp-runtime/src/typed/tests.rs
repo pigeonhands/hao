@@ -151,6 +151,21 @@ fn hooks_sharing_a_closure_type_keep_their_own_state() {
     assert_eq!(call_add(add_first, 10, 5.0), 15);
 }
 
+/// The stand-in `il2cpp_runtime_invoke` aborts, as every function not
+/// replaced does: a call with the wrong number of arguments must not reach it.
+#[test]
+fn runtime_invoke_counts_its_arguments() {
+    let method = fake_method(
+        add_first as *const c_void,
+        false,
+        &[element::I8, element::R8],
+        element::I8,
+    );
+    let mut one_argument = [std::ptr::null_mut()];
+    let invoked = unsafe { method.runtime_invoke(crate::Object::NULL, &mut one_argument) };
+    assert!(matches!(invoked, Err(Error::Signature(_))), "{invoked:?}");
+}
+
 struct CountsDrops(Arc<AtomicUsize>);
 
 impl Drop for CountsDrops {

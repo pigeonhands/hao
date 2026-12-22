@@ -6,6 +6,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Error, Debug)]
 /// What went wrong loading the game binary, finding things in it, or calling
 /// and hooking its methods.
+#[non_exhaustive]
 pub enum Error {
     /// The game binary couldn't be opened, or isn't loaded in this process.
     #[error("could not load the game binary: {0}")]
@@ -40,4 +41,7 @@ pub enum Error {
     /// The called method threw a managed exception; holds its `ToString()`.
     #[error("{0}")]
     Exception(String),
+    /// Work handed to the main thread wasn't run; holds the reason.
+    #[error("main-thread dispatch: {0}")]
+    Dispatch(String),
 }

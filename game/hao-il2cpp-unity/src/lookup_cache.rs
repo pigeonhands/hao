@@ -136,7 +136,10 @@ mod tests {
         let lookups = Cell::new(0);
         let type_at = |address: usize| {
             lookups.set(lookups.get() + 1);
-            Ok(SystemType(Object(address as *mut std::ffi::c_void)))
+            // SAFETY: only the address is read back.
+            Ok(SystemType(unsafe {
+                Object::from_ptr(address as *mut std::ffi::c_void)
+            }))
         };
         for _ in 0..3 {
             let player = cache.get::<Player>(|| type_at(0x10)).unwrap();

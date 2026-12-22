@@ -94,6 +94,52 @@ fn hooks_il2cpp_code() {
     let empty = string.fields().find(|f| f.name() == "Empty").unwrap();
     assert!(empty.is_static());
     assert_eq!(empty.type_name(), "System.String");
+    // A static field is read from the class, whichever accessor is used.
+    let empty_string: Il2CppString = unsafe { empty.read_static() };
+    assert_eq!(empty_string.to_rust().as_deref(), Some(""));
+    let through_read: Il2CppString = unsafe { empty.read(Object::NULL) };
+    assert_eq!(through_read, empty_string);
+
+    // The class hierarchy, and a type's class.
+    let object_class = il2cpp.class("mscorlib", "System", "Object").unwrap();
+    let exception = il2cpp.class("mscorlib", "System", "Exception").unwrap();
+    let format_exception = il2cpp
+        .class("mscorlib", "System", "FormatException")
+        .unwrap();
+    assert!(object_class.parent().is_none());
+    assert_eq!(exception.parent().unwrap().as_ptr(), object_class.as_ptr());
+    assert!(format_exception.is_subclass_of(exception));
+    assert!(format_exception.is_subclass_of(format_exception));
+    assert!(!exception.is_subclass_of(format_exception));
+    let length_type = unsafe { (il2cpp.api().il2cpp_field_get_type)(length.as_ptr()) };
+    assert_eq!(
+        unsafe { il2cpp.class_from_type(length_type) }
+            .unwrap()
+            .name(),
+        "Int32"
+    );
+
+    // Arrays by element type, and the raw length function.
+    let bytes = il2cpp.byte_array(&[1, 2, 3]).unwrap();
+    assert_eq!(
+        unsafe { (il2cpp.api().il2cpp_array_length)(bytes.as_ptr()) },
+        3
+    );
+    let bytes = unsafe { hao_il2cpp_runtime::Array::<u8>::from_object(bytes) };
+    assert_eq!(bytes.to_vec(), [1, 2, 3]);
+
+    // A thread attaches to call managed code and detaches before it ends.
+    std::thread::spawn(move || {
+        il2cpp.detach_thread(); // not attached: nothing to do
+        il2cpp.attach_thread();
+        assert_eq!(
+            il2cpp.string("on a thread").unwrap().to_rust().unwrap(),
+            "on a thread"
+        );
+        il2cpp.detach_thread();
+    })
+    .join()
+    .unwrap();
 
     let method = string
         .methods()
@@ -219,14 +265,17 @@ fn hooks_il2cpp_code() {
     // A boxed int's value follows the object header.
     assert_eq!(
         unsafe {
-            hao_il2cpp_runtime::read_field::<i32>(Object(boxed), 2 * std::mem::size_of::<usize>())
+            hao_il2cpp_runtime::read_field::<i32>(
+                Object::from_ptr(boxed),
+                2 * std::mem::size_of::<usize>(),
+            )
         },
         42
     );
     let (_, exception) = invoke("not a number");
     assert!(!exception.is_null());
     assert_eq!(
-        unsafe { il2cpp.class_of(Object(exception)) }.name(),
+        unsafe { il2cpp.class_of(Object::from_ptr(exception)) }.name(),
         "FormatException"
     );
     parse_hook.remove().unwrap();

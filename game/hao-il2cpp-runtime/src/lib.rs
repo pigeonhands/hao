@@ -46,6 +46,7 @@
 #![warn(missing_docs)]
 
 mod api;
+mod array;
 mod error;
 mod loader;
 mod lookup_generation;
@@ -63,6 +64,7 @@ use std::{
 use native::Library;
 
 pub use api::{Api, Ptr};
+pub use array::Array;
 pub use error::{Error, Result};
 pub use loader::{init_thread, on_init};
 pub use lookup_generation::{invalidate_failed_lookups, lookup_generation};
@@ -224,6 +226,32 @@ impl Il2Cpp {
     /// Lets the calling thread run managed code. Needed on threads the game didn't start.
     pub fn attach_thread(&self) {
         unsafe { (self.api.il2cpp_thread_attach)((self.api.il2cpp_domain_get)()) };
+    }
+
+    /// Takes the calling thread back out of the runtime, undoing
+    /// [`Il2Cpp::attach_thread`]: a thread that ends while attached stalls the
+    /// collector. Does nothing on a thread that isn't attached.
+    pub fn detach_thread(&self) {
+        unsafe {
+            let thread = (self.api.il2cpp_thread_current)();
+            if !thread.is_null() {
+                (self.api.il2cpp_thread_detach)(thread);
+            }
+        }
+    }
+
+    /// The class of a type (`Il2CppType*`, e.g. from the raw
+    /// `il2cpp_field_get_type` or `il2cpp_method_get_param`), with generic
+    /// arguments applied; `None` when the runtime has none for it.
+    ///
+    /// # Safety
+    /// `il2cpp_type` must be a live `Il2CppType*` of this runtime.
+    pub unsafe fn class_from_type(&'static self, il2cpp_type: Ptr) -> Option<Class> {
+        let class = unsafe { (self.api.il2cpp_class_from_type)(il2cpp_type) };
+        (!class.is_null()).then_some(Class {
+            il2cpp: self,
+            ptr: class,
+        })
     }
 
     /// Finds a class, e.g. `class("Assembly-CSharp", "Game.Player", "Health")`.
@@ -434,6 +462,22 @@ impl Class {
         unsafe { c_str((self.il2cpp.api.il2cpp_class_get_namespace)(self.ptr)) }
     }
 
+    /// The class this one derives from; `None` for `System.Object` and for
+    /// interfaces.
+    pub fn parent(&self) -> Option<Class> {
+        let parent = unsafe { (self.il2cpp.api.il2cpp_class_get_parent)(self.ptr) };
+        (!parent.is_null()).then_some(Class {
+            il2cpp: self.il2cpp,
+            ptr: parent,
+        })
+    }
+
+    /// Whether this class is `base` or derives from it, however far up.
+    /// Interfaces a class implements don't count.
+    pub fn is_subclass_of(&self, base: Class) -> bool {
+        unsafe { (self.il2cpp.api.il2cpp_class_is_subclass_of)(self.ptr, base.ptr, false) }
+    }
+
     /// Finds a method by name and parameter count (`-1` for any).
     pub fn method(&self, name: &str, parameter_count: i32) -> Result<Method> {
         let c_name = cstring(name)?;
@@ -598,7 +642,8 @@ impl Field {
     }
 
     /// The byte offset from the start of an object (for instance fields), with
-    /// [`read_field`]/[`write_field`].
+    /// [`read_field`]/[`write_field`]. A static field's is into its class's
+    /// static storage, not an object.
     pub fn offset(&self) -> usize {
         unsafe { (self.il2cpp.api.il2cpp_field_get_offset)(self.ptr) }
     }
@@ -617,26 +662,61 @@ impl Field {
         typed::ElementType::from(raw)
     }
 
-    /// Reads this instance field's value from `object`.
+    /// Reads this field's value from `object`. A static field has no place
+    /// in an object: its value is read from the class, as
+    /// [`Field::read_static`] does, and `object` is ignored.
     ///
     /// # Safety
     /// `T` must match the field's layout, and `object` must be an instance of
     /// the field's class.
     pub unsafe fn read<T: Copy>(&self, object: Object) -> T {
+        if self.is_static() {
+            return unsafe { self.read_static() };
+        }
         unsafe { read_field(object, self.offset()) }
     }
 
-    /// Writes this instance field's value on `object`.
+    /// Writes this field's value on `object`, or on the class for a static
+    /// field, as [`Field::write_static`] does. Only for fields that don't
+    /// hold references.
     ///
     /// # Safety
     /// As for [`Field::read`].
     pub unsafe fn write<T: Copy>(&self, object: Object, value: T) {
+        if self.is_static() {
+            return unsafe { self.write_static(value) };
+        }
         unsafe { write_field(object, self.offset(), value) }
+    }
+
+    /// Reads this static field's value, running the class's static
+    /// constructor first if it hasn't run.
+    ///
+    /// # Safety
+    /// The field must be static ([`Field::is_static`]) and `T` must match its
+    /// layout.
+    pub unsafe fn read_static<T: Copy>(&self) -> T {
+        let mut value = std::mem::MaybeUninit::<T>::uninit();
+        unsafe {
+            (self.il2cpp.api.il2cpp_field_static_get_value)(self.ptr, value.as_mut_ptr().cast());
+            value.assume_init()
+        }
+    }
+
+    /// Writes this static field's value.
+    ///
+    /// # Safety
+    /// As for [`Field::read_static`].
+    pub unsafe fn write_static<T: Copy>(&self, value: T) {
+        let mut value = value;
+        unsafe {
+            (self.il2cpp.api.il2cpp_field_static_set_value)(self.ptr, (&raw mut value).cast());
+        }
     }
 }
 
-/// Keeps an object alive and findable after the garbage collector moves or
-/// would free it. The collector doesn't scan Rust memory, so objects kept
+/// Keeps an object alive: a strong handle the collector counts as a
+/// reference. The collector doesn't scan Rust memory, so objects kept
 /// between calls (in statics or closures) need one. Freed on drop.
 pub struct GcHandle {
     il2cpp: &'static Il2Cpp,
@@ -647,7 +727,9 @@ unsafe impl Send for GcHandle {}
 unsafe impl Sync for GcHandle {}
 
 impl GcHandle {
-    /// Pins `object` so it stays alive until the handle is dropped.
+    /// A strong handle on `object`, which stays alive until the handle is
+    /// dropped. The object isn't pinned; Il2Cpp's collector doesn't move
+    /// objects either way.
     pub fn new(il2cpp: &'static Il2Cpp, object: Object) -> Self {
         Self {
             il2cpp,
@@ -655,7 +737,7 @@ impl GcHandle {
         }
     }
 
-    /// The object, wherever the collector has moved it since.
+    /// The object the handle keeps alive.
     pub fn target(&self) -> Object {
         Object(unsafe { (self.il2cpp.api.il2cpp_gchandle_get_target)(self.handle) })
     }
@@ -719,9 +801,24 @@ impl Method {
     }
 
     /// Calls the method through `il2cpp_runtime_invoke`, which catches managed
-    /// exceptions. Each element of `args` is a pointer to the argument value
-    /// (for value types) or the object pointer itself (for reference types).
-    pub fn runtime_invoke(&self, this: Object, args: &mut [Ptr]) -> Result<Object> {
+    /// exceptions: one comes back as [`Error::Exception`]. Each element of
+    /// `args` is a pointer to the argument value (for value types) or the
+    /// object pointer itself (for reference types). Giving a different
+    /// number of them than the method has parameters is an
+    /// [`Error::Signature`].
+    ///
+    /// # Safety
+    /// `this` must be an instance of the method's class (null for a static
+    /// method), and each of `args` what the parameter in its place takes.
+    pub unsafe fn runtime_invoke(&self, this: Object, args: &mut [Ptr]) -> Result<Object> {
+        if args.len() != self.parameter_count() as usize {
+            return Err(Error::Signature(format!(
+                "{}: expected {} arguments, got {}",
+                self.signature(),
+                self.parameter_count(),
+                args.len()
+            )));
+        }
         let args_ptr = if args.is_empty() {
             std::ptr::null_mut()
         } else {
@@ -945,6 +1042,51 @@ mod tests {
             Err(Error::NotFound(_))
         ));
         assert_eq!(TOKENS_READ.load(Ordering::SeqCst), 12, "indexed once");
+    }
+
+    static STATIC_VALUE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(42);
+
+    unsafe extern "C" fn static_field_flags(_field: Ptr) -> i32 {
+        FIELD_STATIC
+    }
+    unsafe extern "C" fn static_get_value(_field: Ptr, value: *mut c_void) {
+        unsafe {
+            value
+                .cast::<i32>()
+                .write(STATIC_VALUE.load(Ordering::SeqCst))
+        };
+    }
+    unsafe extern "C" fn static_set_value(_field: Ptr, value: *mut c_void) {
+        STATIC_VALUE.store(unsafe { value.cast::<i32>().read() }, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn static_field_offset(_field: Ptr) -> usize {
+        // Into the class's static storage; within the object it lands on 7.
+        2 * std::mem::size_of::<usize>()
+    }
+
+    #[test]
+    fn a_static_field_is_read_and_written_on_its_class() {
+        let il2cpp = fake_il2cpp(|api| {
+            api.il2cpp_field_get_flags = static_field_flags;
+            api.il2cpp_field_get_offset = static_field_offset;
+            api.il2cpp_field_static_get_value = static_get_value;
+            api.il2cpp_field_static_set_value = static_set_value;
+        });
+        let field = Field {
+            il2cpp,
+            ptr: std::ptr::NonNull::dangling().as_ptr(),
+        };
+        let mut object_memory = [0usize, 0, 7, 7];
+        let object = Object(object_memory.as_mut_ptr().cast());
+        unsafe {
+            assert_eq!(field.read::<i32>(object), 42);
+            assert_eq!(field.read_static::<i32>(), 42);
+            field.write(object, 43i32);
+            assert_eq!(field.read_static::<i32>(), 43);
+            field.write_static(44i32);
+            assert_eq!(field.read::<i32>(object), 44);
+        }
+        assert_eq!(object_memory, [0, 0, 7, 7]);
     }
 
     fn reference_type(element: i32, namespace: &'static str, name: &'static str) -> TypeInfo {
