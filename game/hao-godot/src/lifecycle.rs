@@ -3,8 +3,9 @@
 //! Three setup paths, in order of preference:
 //!
 //! **Path A — SceneTree hook** ([`hook_scene_tree`]): rewrites
-//! `SceneTree._Process` in GodotSharp via IL patching — works for any
-//! Godot game with no game-specific knowledge. Call early (before
+//! `SceneTree.InvokeGodotClassMethod` (the method the engine calls the tree's
+//! per-frame notifications through) in GodotSharp via IL patching — works for
+//! any Godot game with no game-specific knowledge. Call early (before
 //! GodotSharp loads). Native code patching is only a fallback: when the
 //! assembly was already loaded (DLL injection), [`ensure_scene_tree_pump`]
 //! hooks the JIT'd method, and when the IL rewrite fails the method is
@@ -19,23 +20,25 @@
 //! on the game thread each frame.
 //!
 //! Once any path is set up, [`on_process`] registers per-frame
-//! callbacks, and [`crate::dispatch`] auto-drains its queue each frame.
+//! callbacks, and [`crate::dispatch`] runs what was queued each frame.
 //! Only one native pump hook is ever installed; set up a single path so
 //! callbacks run once per frame.
 //!
-//! Callbacks and queued jobs run inside `catch_unwind`: a Rust panic is
-//! logged and the frame carries on. A managed exception thrown through a
-//! callback (from a binding call) is not a Rust panic and is not caught.
+//! Callbacks and queued closures run inside `catch_unwind`: a Rust panic is
+//! logged and the frame carries on.
 
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
 };
-use std::thread::ThreadId;
+
+use crate::dispatch::main_thread_queue;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
-static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
+/// The per-frame callbacks, replaced as a whole when one is added so a frame
+/// takes them with one reference count.
+static CALLBACKS: Mutex<Option<Arc<[Callback]>>> = Mutex::new(None);
 static PUMP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -44,8 +47,6 @@ static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Address hooked by [`start_pump`], [`SCENE_TREE_PUMP`] for the hook on
 /// `SceneTree`, or 0 while no native pump is installed.
 static NATIVE_PUMP_ADDR: AtomicUsize = AtomicUsize::new(0);
-/// Godot's main thread, recorded by the first [`tick`].
-static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 /// Claims [`NATIVE_PUMP_ADDR`] for the hook that names its method. No method is
 /// at this address.
@@ -63,37 +64,54 @@ pub fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::Relaxed)
 }
 
-/// Signals all lifecycle hooks to stop firing. Call from a cleanup handler
-/// to prevent crashes during engine teardown.
+/// Stops the lifecycle for good: per-frame callbacks no longer run, and
+/// [`crate::dispatch`] accepts nothing more. Closures still queued are run if
+/// this is called on the main thread and dropped otherwise, so no
+/// [`dispatch::call`](crate::dispatch::call) is left waiting. Call from a
+/// cleanup handler to prevent crashes during engine teardown.
 pub fn shutdown() {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    main_thread_queue().shut_down();
 }
 
-/// Returns `true` once either [`start_pump`] or [`intercept_process`] has
-/// been called. Used by [`crate::dispatch`] to reject early queue calls.
+/// Returns `true` once a pump is installed: a rewrite of
+/// [`hook_scene_tree`] or [`intercept_process`] was applied, or a native hook
+/// of [`ensure_scene_tree_pump`] or [`start_pump`] is in place.
 pub fn is_pump_active() -> bool {
     PUMP_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Records that something calls [`tick`] every frame, so the dispatch queue
+/// accepts work.
+fn mark_pump_active() {
+    PUMP_ACTIVE.store(true, Ordering::SeqCst);
+    main_thread_queue().mark_pump_installed();
 }
 
 /// Whether the calling thread is Godot's main thread. Known once the pump
 /// has run a frame; `false` before then.
 pub fn is_main_thread() -> bool {
-    MAIN_THREAD.get() == Some(&std::thread::current().id())
+    main_thread_queue().is_main_thread()
 }
 
 /// Runs `callback` once per frame on the game's main thread. A panic in
 /// `callback` is caught and logged; the remaining callbacks still run.
 pub fn on_process(callback: impl Fn() + Send + Sync + 'static) {
-    CALLBACKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Arc::new(callback));
+    let mut callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    // Callbacks are added a handful of times and read every frame: the list
+    // is rebuilt here so that a frame only clones one `Arc`.
+    let mut all: Vec<Callback> = callbacks.as_deref().unwrap_or_default().to_vec();
+    all.push(Arc::new(callback));
+    *callbacks = Some(all.into());
 }
 
 // ── pump core ──────────────────────────────────────────────────────────
 
 fn tick() {
-    MAIN_THREAD.get_or_init(|| std::thread::current().id());
+    let queue = main_thread_queue();
+    // Before the callbacks, so a `dispatch::call` one of them makes runs
+    // inline.
+    queue.set_main_thread();
     if !TICK_LOGGED.swap(true, Ordering::Relaxed) {
         tracing::info!("lifecycle: tick() called for the first time");
     }
@@ -101,17 +119,18 @@ fn tick() {
         return;
     }
     let callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for callback in callbacks {
-        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback())) {
-            tracing::error!("lifecycle callback panicked: {e:?}");
+    for callback in callbacks.iter().flat_map(|callbacks| callbacks.iter()) {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback())) {
+            tracing::error!("lifecycle callback panicked: {panic:?}");
         }
     }
-    crate::dispatch::drain_pending();
+    queue.pump();
 }
 
 // ── Path A: SceneTree hook ─────────────────────────────────────────────
 
-/// Sets up a lifecycle pump on `SceneTree._Process` from GodotSharp.
+/// Sets up a lifecycle pump on `SceneTree.InvokeGodotClassMethod` from
+/// GodotSharp, which the engine calls for the tree's per-frame notifications.
 ///
 /// On platforms with assembly interception (unix), this rewrites the
 /// method's IL to include a P/Invoke call to [`hao_godot_tick`] — the
@@ -167,7 +186,7 @@ pub fn hook_scene_tree(lib_name: &str) {
 /// calls [`hao_godot_tick`] itself, so no native hook is needed.
 fn mark_scene_tree_patched() {
     SCENE_TREE_PATCHED.store(true, Ordering::SeqCst);
-    PUMP_ACTIVE.store(true, Ordering::SeqCst);
+    mark_pump_active();
 }
 
 /// Spawns a thread that waits for the runtime and GodotSharp to be fully
@@ -311,7 +330,7 @@ pub fn intercept_process(
     hao_runtime::rewrite::intercept_assembly(assembly_basename, move |bytes| {
         let result = hao_runtime::rewrite::patch_call(bytes, &ty, &method, &lib, "hao_godot_tick");
         if result.is_ok() {
-            PUMP_ACTIVE.store(true, Ordering::SeqCst);
+            mark_pump_active();
         }
         result
     });
@@ -399,7 +418,7 @@ fn install_native_pump(
         ));
     }
     install().inspect_err(|_| NATIVE_PUMP_ADDR.store(0, Ordering::SeqCst))?;
-    PUMP_ACTIVE.store(true, Ordering::SeqCst);
+    mark_pump_active();
     Ok(())
 }
 
@@ -485,7 +504,7 @@ mod tests {
         assert_eq!(TICKS.load(Ordering::SeqCst), 2);
 
         // The pump ran on this thread, so `call` runs inline instead of
-        // waiting for a drain that this thread would have to perform.
+        // waiting for a pump that this thread would have to perform.
         assert!(is_main_thread());
         assert_eq!(crate::dispatch::call(|| 7).unwrap(), 7);
 
