@@ -33,6 +33,7 @@ struct Api {
     set_dirs: unsafe extern "C" fn(*const c_char, *const c_char),
     jit_init_version: unsafe extern "C" fn(*const c_char, *const c_char) -> Ptr,
     thread_attach: unsafe extern "C" fn(Ptr) -> Ptr,
+    domain_get: unsafe extern "C" fn() -> Ptr,
     domain_assembly_open: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     image_open_from_data_with_name:
         unsafe extern "C" fn(*const c_char, u32, c_int, *mut c_int, c_int, *const c_char) -> Ptr,
@@ -145,6 +146,21 @@ fn cstr(ptr: *const c_char) -> String {
         .into_owned()
 }
 
+/// Attaches the calling thread to `domain` unless it is in it already.
+///
+/// `mono_thread_attach` on an attached thread is not a no-op: a runtime with
+/// cooperative suspension moves the thread to its GC-safe state and then takes
+/// the domain lock, and aborts the process when another thread holds that lock
+/// at the time. A thread whose current domain is `domain` needs nothing.
+///
+/// # Safety
+/// `domain` is a live domain of the runtime `api` was resolved from.
+unsafe fn attach_to_domain(api: &Api, domain: Ptr) {
+    if unsafe { (api.domain_get)() } != domain {
+        unsafe { (api.thread_attach)(domain) };
+    }
+}
+
 impl Mono {
     /// Opens the Mono library and resolves its symbols, without initialising it.
     fn open(options: &MonoOptions) -> Result<(Library, Api)> {
@@ -188,6 +204,7 @@ impl Mono {
             set_dirs: symbol!("mono_set_dirs"),
             jit_init_version: symbol!("mono_jit_init_version"),
             thread_attach: symbol!("mono_thread_attach"),
+            domain_get: symbol!("mono_domain_get"),
             domain_assembly_open: symbol!("mono_domain_assembly_open"),
             image_open_from_data_with_name: symbol!("mono_image_open_from_data_with_name"),
             image_close: symbol!("mono_image_close"),
@@ -237,7 +254,7 @@ impl Mono {
                 "no Mono runtime is running in this process".into(),
             ));
         }
-        unsafe { (api.thread_attach)(domain) };
+        unsafe { attach_to_domain(&api, domain) };
         Ok(Self {
             _library: library,
             api: Box::new(api),
@@ -294,7 +311,7 @@ impl Mono {
             static ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         if !ATTACHED.with(std::cell::Cell::get) {
-            unsafe { (self.api.thread_attach)(self.domain) };
+            unsafe { attach_to_domain(&self.api, self.domain) };
             ATTACHED.with(|attached| attached.set(true));
         }
     }

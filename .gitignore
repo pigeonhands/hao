@@ -17,4 +17,4 @@ tests/hao-roundtrip/srmdump/bin/
 tests/hao-roundtrip/srmdump/obj/
 
 # Mono crash reports, written to the working directory of a crashed run
-mono_crash.*.json
+mono_crash.*

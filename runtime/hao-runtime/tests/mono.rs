@@ -165,3 +165,58 @@ fn binding_calls_attach_the_calling_thread() {
     .unwrap();
     assert_eq!(on_thread, (false, 42, true));
 }
+
+/// The thread that started Mono is attached already. Attaching it again while
+/// other threads hold the domain lock (here: loading and compiling) must not
+/// abort the process, so each round runs in a process of its own.
+#[test]
+fn the_thread_that_started_mono_attaches_under_contention() {
+    const IN_CHILD: &str = "HAO_MONO_ATTACH_CHILD";
+    const TEST: &str = "the_thread_that_started_mono_attaches_under_contention";
+    if std::env::var_os(IN_CHILD).is_none() {
+        for round in 0..40 {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(IN_CHILD, "1")
+                // A crash is reported through the exit status alone.
+                .env("MONO_CRASH_NOFILE", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "round {round} failed ({:?}):\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        return;
+    }
+    let Some(runtime) = mono() else { return };
+    let busy: Vec<_> = (0..32)
+        .map(|index| {
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                let name = format!("MonoContention{index}");
+                runtime
+                    .load_assembly_bytes(&name, &exports_assembly(&name))
+                    .unwrap();
+                runtime
+                    .function_pointer(&name, "Native.Exports", "Add")
+                    .unwrap();
+            })
+        })
+        .collect();
+    runtime
+        .load_assembly_bytes(
+            "MonoContentionStarter",
+            &exports_assembly("MonoContentionStarter"),
+        )
+        .unwrap();
+    for thread in busy {
+        thread.join().unwrap();
+    }
+}
