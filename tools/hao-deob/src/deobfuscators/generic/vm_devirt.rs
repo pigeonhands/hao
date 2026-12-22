@@ -50,10 +50,12 @@ impl Deobfuscator for VmDevirt {
             return Ok(false);
         }
         progress.event(&ProgressEvent::MethodsDevirtualized { count });
-        // Every stub now runs real CIL, so the interpreter is unreferenced — drop it
-        // (by identity, so a `public` interpreter goes too), leaving the module clean
-        // even when no protector cleanup runs.
-        vm::remove_interpreter(module);
+        // Once every stub runs real CIL the interpreter is unreferenced: drop it
+        // (by identity, so a `public` interpreter goes too), leaving the module
+        // clean even when no protector cleanup runs.
+        if let Some(interpreter) = &report.interpreter {
+            vm::remove_interpreter_type(module, interpreter);
+        }
         Ok(true)
     }
 

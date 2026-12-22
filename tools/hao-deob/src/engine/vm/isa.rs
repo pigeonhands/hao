@@ -167,13 +167,6 @@ pub(crate) mod call_flags {
     pub(crate) const IS_CTOR: u8 = 4;
 }
 
-/// The number of distinct VM opcodes hao-obf's interpreter emits; its `OpMap`
-/// has this many entries, which is also how many handler cases
-/// [`model`](super::model) recovers. The tag-inverse table is a fixed-size array
-/// of this width (a VM with a different opcode *count* would need a `Vec`-backed
-/// permutation — see the devirtualizer's out-of-scope notes).
-pub(crate) const OPCODE_COUNT: usize = 62;
-
 /// Why decoding a bytecode stream failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IsaError {
@@ -195,17 +188,18 @@ impl std::fmt::Display for IsaError {
 impl std::error::Error for IsaError {}
 
 /// The per-build tag-byte remapping, as recovered from the interpreter's
-/// `OpMap` (the `inverse[tag] = canonical` table its `.cctor` embeds).
+/// opcode map (the `inverse[tag] = canonical` table its `.cctor` embeds). It
+/// has one entry per case of the dispatch `switch`, however many that is.
 #[derive(Debug, Clone)]
 pub(crate) struct TagPermutation {
-    inverse: [u8; OPCODE_COUNT],
+    inverse: Vec<u8>,
 }
 
 impl TagPermutation {
-    /// Builds the permutation from the recovered `OpMap` (`inverse[tag] =
+    /// Builds the permutation from the recovered opcode map (`inverse[tag] =
     /// canonical opcode index`). This is all the decoder needs — operands are
     /// not remapped, so the forward table is never used.
-    pub(crate) fn from_inverse_table(inverse: [u8; OPCODE_COUNT]) -> Self {
+    pub(crate) fn from_inverse_table(inverse: Vec<u8>) -> Self {
         Self { inverse }
     }
 

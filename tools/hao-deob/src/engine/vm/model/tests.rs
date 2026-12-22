@@ -54,8 +54,10 @@ fn expected() -> Vec<Semantic> {
 #[test]
 fn recovered_semantics_match_the_expected_isa() {
     let m = obfuscated();
-    let haovm = crate::engine::vm::find_haovm(&m).expect("interpreter present");
-    let model = recover_model(&haovm).expect("dispatch recovered");
+    let interpreter = crate::engine::vm::find_interpreter(&m)
+        .expect("interpreter present")
+        .ty;
+    let model = recover_model(&interpreter).expect("dispatch recovered");
     assert_eq!(
         model.semantics,
         expected(),

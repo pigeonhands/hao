@@ -7,6 +7,7 @@ use super::local_types::{abt_of_typesig, infer_local_types, Abt};
 use super::VmTables;
 use crate::prelude::*;
 use hao::dotnet::il::{Const, EmitLabel, Emitter};
+
 use hao::dotnet::signature::TypeSig;
 
 /// Lifts a decoded method's VM bytecode back to a CIL [`MethodBody`] — the 1:1
@@ -55,27 +56,68 @@ pub(super) fn lift(
         });
     }
     let labels: Vec<EmitLabel> = (0..n).map(|_| e.label()).collect();
-    let end = e.label();
-    let target = |abs: u32| -> EmitLabel {
-        match offset_to_index.get(&abs) {
-            Some(&i) => labels[i],
-            None => end,
-        }
+    // A branch to anywhere but the start of an instruction of this method has
+    // no CIL equivalent.
+    let target = |abs: u32| -> Result<EmitLabel> {
+        offset_to_index
+            .get(&abs)
+            .map(|&i| labels[i])
+            .ok_or_else(|| Error::Deob(format!("vm: branch to {abs}, which starts no instruction")))
     };
 
     for (i, (_, vm)) in decoded.iter().enumerate() {
         e.mark(labels[i]);
         lift_one(&mut e, vm, &target, tables)?;
     }
-    e.mark(end);
     Ok(e.finish())
+}
+
+/// The CIL instruction for a VM call of `token` with `flags` and `argc`
+/// declared arguments. The interpreter invokes through reflection, which
+/// dispatches virtually and checks the receiver, so an instance call is a
+/// `callvirt`. The flags and count must agree with the method `token` names;
+/// a receiver of a value type is boxed on the VM's stack, which no single CIL
+/// call takes.
+fn call_opcode(token: &MemberToken, flags: u8, argc: u8) -> Result<OpCode> {
+    let mismatch = |what: &str| Error::Deob(format!("vm: call of {}: {what}", token.name()));
+    let (has_this, parameter_count) = token
+        .with_method_sig(|sig| (sig.has_this(), sig.params.len()))
+        .ok_or_else(|| mismatch("not a method"))?;
+    if parameter_count != usize::from(argc) {
+        return Err(mismatch("argument count differs from its signature"));
+    }
+    if flags & call_flags::IS_CTOR != 0 {
+        return if token.is_ctor() {
+            Ok(OpCode::Newobj)
+        } else {
+            Err(mismatch("constructs with a method that is no constructor"))
+        };
+    }
+    if token.is_ctor() {
+        return Err(mismatch("calls a constructor without constructing"));
+    }
+    if has_this != (flags & call_flags::HAS_THIS != 0) {
+        return Err(mismatch("receiver flag differs from its signature"));
+    }
+    if !has_this {
+        return Ok(OpCode::Call);
+    }
+    // A type of another assembly that isn't loaded is taken to be a class.
+    let on_value_type = token
+        .declaring_type()
+        .and_then(|owner| owner.resolve_definition())
+        .is_some_and(|owner| owner.get().is_value_type());
+    if on_value_type {
+        return Err(mismatch("instance call on a value type"));
+    }
+    Ok(OpCode::Callvirt)
 }
 
 /// Emits the CIL for one [`VmInstr`].
 pub(super) fn lift_one(
     e: &mut Emitter,
     vm: &VmInstr,
-    target: &impl Fn(u32) -> EmitLabel,
+    target: &impl Fn(u32) -> Result<EmitLabel>,
     tables: &VmTables,
 ) -> Result<()> {
     use VmInstr as V;
@@ -122,63 +164,62 @@ pub(super) fn lift_one(
             e.stloc(*n);
         }
         V::Br(t) => {
-            e.branch(OpCode::Br, target(*t));
+            e.branch(OpCode::Br, target(*t)?);
         }
         V::Brtrue(t) => {
-            e.branch(OpCode::Brtrue, target(*t));
+            e.branch(OpCode::Brtrue, target(*t)?);
         }
         V::Brfalse(t) => {
-            e.branch(OpCode::Brfalse, target(*t));
+            e.branch(OpCode::Brfalse, target(*t)?);
         }
         V::Beq(t) => {
-            e.branch(OpCode::Beq, target(*t));
+            e.branch(OpCode::Beq, target(*t)?);
         }
         V::BneUn(t) => {
-            e.branch(OpCode::Bne_Un, target(*t));
+            e.branch(OpCode::Bne_Un, target(*t)?);
         }
         V::Bge(t) => {
-            e.branch(OpCode::Bge, target(*t));
+            e.branch(OpCode::Bge, target(*t)?);
         }
         V::BgeUn(t) => {
-            e.branch(OpCode::Bge_Un, target(*t));
+            e.branch(OpCode::Bge_Un, target(*t)?);
         }
         V::Bgt(t) => {
-            e.branch(OpCode::Bgt, target(*t));
+            e.branch(OpCode::Bgt, target(*t)?);
         }
         V::BgtUn(t) => {
-            e.branch(OpCode::Bgt_Un, target(*t));
+            e.branch(OpCode::Bgt_Un, target(*t)?);
         }
         V::Ble(t) => {
-            e.branch(OpCode::Ble, target(*t));
+            e.branch(OpCode::Ble, target(*t)?);
         }
         V::BleUn(t) => {
-            e.branch(OpCode::Ble_Un, target(*t));
+            e.branch(OpCode::Ble_Un, target(*t)?);
         }
         V::Blt(t) => {
-            e.branch(OpCode::Blt, target(*t));
+            e.branch(OpCode::Blt, target(*t)?);
         }
         V::BltUn(t) => {
-            e.branch(OpCode::Blt_Un, target(*t));
+            e.branch(OpCode::Blt_Un, target(*t)?);
         }
         V::Switch(ts) => {
-            e.switch(ts.iter().map(|&t| target(t)).collect());
+            e.switch(ts.iter().map(|&t| target(t)).collect::<Result<_>>()?);
         }
         V::Ret => {
             e.ret();
         }
-        V::Call { method, flags, .. } => {
+        V::Call {
+            method,
+            argc,
+            flags,
+        } => {
             let tok = tables
                 .methods
                 .get(*method as usize)
                 .cloned()
                 .ok_or_else(|| Error::Deob(format!("vm: method index {method} out of range")))?;
-            if flags & call_flags::IS_CTOR != 0 {
-                e.newobj(tok);
-            } else if flags & call_flags::HAS_THIS != 0 {
-                e.callvirt(tok);
-            } else {
-                e.call(tok);
-            }
+            let opcode = call_opcode(&tok, *flags, *argc)?;
+            e.emit(Instruction::new(opcode, Operand::Token(tok)));
         }
         V::Ldfld(n) => {
             let tok = tables
@@ -261,4 +302,101 @@ fn simple_opcode(vm: &VmInstr) -> Option<OpCode> {
         V::CltUn => OpCode::Clt_Un,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::vm::isa::{Lcg, OperandCipher};
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::*;
+
+    fn tables(methods: Vec<MemberToken>) -> VmTables {
+        VmTables {
+            code: Vec::new(),
+            lcg: Lcg {
+                seed: 0,
+                a: 0,
+                c: 0,
+            },
+            opcode_map: Vec::new(),
+            entries: Vec::new(),
+            methods,
+            fields: Vec::new(),
+            strings: Vec::new(),
+            cipher: OperandCipher::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn a_branch_into_the_middle_of_nowhere_is_refused() {
+        let inside = [(0, VmInstr::Br(5)), (5, VmInstr::Ret)];
+        assert!(lift(&inside, 100, &tables(Vec::new()), &[]).is_err());
+        let aligned = [(0, VmInstr::Br(105)), (5, VmInstr::Ret)];
+        let body = lift(&aligned, 100, &tables(Vec::new()), &[]).unwrap();
+        assert_eq!(body.instructions.len(), 2);
+    }
+
+    /// A class with an instance method, a static method and a constructor,
+    /// and a struct with an instance method.
+    fn members() -> (Module, [MemberToken; 4]) {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let value_type = module.corlib_type(SystemType::ValueType).unwrap();
+        let class = module.add_type(TypeDef::new(TypeAttributes::Public, "T", "C", Some(object)));
+        let structure = module.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Sealed,
+            "T",
+            "S",
+            Some(value_type),
+        ));
+        let instance = |owner: &Entry<TypeDef>| {
+            owner.add_method(Method::new(
+                MethodFlags::Public,
+                "Get",
+                MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::INT32]),
+            ))
+        };
+        let members = [
+            instance(&class).into(),
+            class
+                .add_method(Method::public_static(
+                    "Make",
+                    MethodSig::new_static(TypeSig::INT32, vec![]),
+                ))
+                .into(),
+            class.add_method(Method::new_ctor(vec![])).into(),
+            instance(&structure).into(),
+        ];
+        (module, members)
+    }
+
+    #[test]
+    fn a_call_is_lifted_only_when_its_flags_fit_the_method() {
+        use call_flags::{HAS_THIS, IS_CTOR, PUSH_RESULT};
+        let (_module, [instance, static_method, constructor, on_struct]) = members();
+
+        assert_eq!(
+            call_opcode(&instance, HAS_THIS | PUSH_RESULT, 1).unwrap(),
+            OpCode::Callvirt
+        );
+        assert_eq!(
+            call_opcode(&static_method, PUSH_RESULT, 0).unwrap(),
+            OpCode::Call
+        );
+        assert_eq!(
+            call_opcode(&constructor, IS_CTOR | PUSH_RESULT, 0).unwrap(),
+            OpCode::Newobj
+        );
+
+        // A receiver flag or argument count the signature contradicts.
+        assert!(call_opcode(&instance, PUSH_RESULT, 1).is_err());
+        assert!(call_opcode(&static_method, HAS_THIS, 0).is_err());
+        assert!(call_opcode(&instance, HAS_THIS, 2).is_err());
+        // Constructing with a method, calling a constructor.
+        assert!(call_opcode(&static_method, IS_CTOR, 0).is_err());
+        assert!(call_opcode(&constructor, HAS_THIS, 0).is_err());
+        // A boxed receiver can't be handed to a value type's method.
+        assert!(call_opcode(&on_struct, HAS_THIS, 1).is_err());
+    }
 }

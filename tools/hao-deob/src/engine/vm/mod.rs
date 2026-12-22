@@ -1,58 +1,48 @@
-//! Devirtualizer for hao-obf's VM protection — a best-effort inverse, built by
-//! **analysis** of an emitted interpreter, not by importing hao-obf.
+//! Devirtualizer for stack-VM protections: methods compiled to a bytecode
+//! blob that an interpreter type emitted into the module runs.
 //!
-//! hao-obf virtualizes static `int(int…)` methods into a shared bytecode blob
-//! interpreted by an emitted `HaoVm` type, replacing each original body with a
-//! thin stub that calls `HaoVm.Run(methodId, args)`. This pass recovers the
-//! original CIL statically, without running the interpreter, and without any
-//! Cargo dependency on hao-obf — the bytecode format is reverse-engineered in
-//! `isa` and this pass decodes with that local model. The two crates
-//! are independent adversaries: if a hao-obf build changes the VM encoding, this
-//! pass is allowed to fall behind until re-analyzed.
+//! A virtualized method's body is a thin stub that calls the interpreter's
+//! dispatch method with a method id and its arguments. This pass recovers the
+//! original CIL statically, without running the interpreter, from what the
+//! interpreter itself shows. Nothing is keyed on a name: every type, method
+//! and field is found by its shape.
 //!
-//! 1. `find_haovm` recognizes the interpreter by its **observable surface**: a
-//!    static, empty-namespace type named `HaoVm` with a `Run` method and a
-//!    `.cctor` that builds the `Code`/`OpMap`/`Entries` and
-//!    `Methods`/`Fields`/`Strings` tables. The operand stack is not part of
-//!    it: an interpreter may keep one in static fields or per call.
-//! 2. `recover_tables` statically reads the `.cctor` to recover the encrypted
-//!    blob bytes, the LCG keystream (`recover_lcg` — seed *and* recurrence), the
-//!    `OpMap` tag-inverse table, the `Entries` offsets, and the method/field/
-//!    string operand tables (the `Methods`/`Fields` tokens come straight off the
-//!    `ldtoken` operands). The `OpMap` recovered here *is* the per-build opcode
-//!    permutation, read by analysis.
-//! 3. `recover_model` recovers what each canonical opcode *means* from
-//!    the interpreter's dispatch `switch` (rather than assuming hao-obf's order),
-//!    and the length of the frame header in front of each method's bytecode.
-//!    The blob is decrypted, decoded per method with `decode_all`
-//!    (driven by the recovered `TagPermutation` and semantics), and `lift`
-//!    turns each `VmInstr` back into CIL, restored onto its stub method.
+//! 1. `find_interpreter` recognises the interpreter: a type with a `.cctor`, a
+//!    `(int32, object[]) -> object` dispatch method, and static array fields
+//!    that `recover_tables` reads out of the `.cctor`: the encrypted blob, its
+//!    keystream (seed and recurrence), the opcode map (the per-build tag
+//!    permutation), the method entry offsets and the method, field and string
+//!    operand tables. Two fields that could hold the same table recover
+//!    nothing.
+//! 2. `recover_model` recovers what each opcode *means* from the handlers of
+//!    the dispatch `switch`, and the length of the frame header in front of
+//!    each method's bytecode. The switch also gives the number of opcodes.
+//! 3. `find_stubs` finds the methods whose whole body is the stub shape. Each
+//!    one's bytecode is decrypted, decoded with `decode_all` and turned back
+//!    into CIL by `lift`, which is installed only if its evaluation stack is
+//!    consistent.
 //!
-//! The leftover `HaoVm` type is then unreferenced (every stub now runs real
-//! code) and removed by the dead-type cleanup.
+//! The interpreter type is then unreferenced and [`remove_interpreter_type`]
+//! drops it.
 //!
-//! **Coverage.** `lift_one` carries a `V::…` arm for every `VmInstr` the
-//! local model decodes: the integer core — 32- *and* 64-bit (`ldc.i4`/`ldc.i8`,
-//! `conv.*`, and arithmetic/bitwise/compare/branch opcodes), **floating point**
-//! (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), method calls, `ldstr`,
-//! and field access — instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`).
-//! Because the VM is type-erased (one `Add` serves every width),
-//! `infer_local_types` abstractly interprets the lifted stream to give each
+//! **Coverage.** `lift_one` has an arm for every `VmInstr` the model decodes:
+//! the integer core in 32 and 64 bits (`ldc.i4`/`ldc.i8`, `conv.*`, arithmetic,
+//! bitwise, compare and branch opcodes), floating point (`ldc.r4`/`ldc.r8`,
+//! `conv.r4`/`conv.r8`/`conv.r.un`), method calls, `ldstr`, and field access,
+//! instance and static. The VM is type-erased (one `Add` serves every width),
+//! so `infer_local_types` abstractly interprets the lifted stream to give each
 //! local its CIL type: `int32`/`int64`/`float32`/`float64` for numbers (a slot
 //! widens only when a wider value is provably stored into it), and for
-//! references the type stored into it (a string literal, a constructed class,
-//! a call result, a field or argument), `object` when paths disagree.
+//! references the type stored into it, `object` when paths disagree.
 //!
-//! **Not yet handled:** arrays (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`,
-//! `box`/`unbox`, and exception regions. An emitted method that uses any of
-//! these decodes to an unknown tag (or a `VmInstr` with no `lift_one` arm) and
-//! is left virtualized rather than mis-lifted. Likewise, if any dispatch handler
-//! fails to classify (`recover_model` reports a
-//! `Semantic::Unknown`), the whole VM is left
-//! virtualized — the devirtualizer never acts on an ISA it cannot fully recover.
+//! **Not handled:** arrays (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`,
+//! `box`/`unbox`, and exception regions. A method that can't be decoded or
+//! lifted keeps its stub, and if any dispatch handler fails to classify
+//! (`recover_model` reports a `Semantic::Unknown`) the whole VM is left
+//! virtualized: the devirtualizer never acts on an instruction set it hasn't
+//! fully recovered.
 
-/// The devirtualizer's own reverse-engineered model of hao-obf's VM bytecode
-/// format and keystream — kept independent of `hao-obf` (no Cargo dep).
+/// The bytecode format: framing, keystream and operand cipher.
 pub(crate) mod isa;
 
 mod lift;
@@ -60,28 +50,30 @@ mod local_types;
 mod recognize;
 mod tables;
 
-/// C3: recovers the opcode-index→semantics map by analysing the interpreter's
-/// dispatch `switch` and handler bodies (rather than assuming hao-obf's order).
+/// The opcode-index→semantics map, recovered from the interpreter's dispatch
+/// `switch` and handler bodies.
 pub(crate) mod model;
 
-use self::isa::{Lcg, OperandCipher, TagPermutation, OPCODE_COUNT};
+use self::isa::{Lcg, OperandCipher, TagPermutation};
 use self::lift::lift;
-use self::recognize::{find_haovm, find_stubs, is_run_shape, sig_is_object};
+use self::recognize::{find_interpreter, find_stubs, is_run_shape, sig_is_object, Interpreter};
 use self::tables::{classify_elem, recover_tables, ElemKind};
 use crate::engine::blocks::method_arg_types;
 use crate::prelude::*;
-use hao::dotnet::entries::{Entry, Method};
+use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::il::{Const, SlotAccess};
+use hao::dotnet::signature::TypeSig;
 
-/// Recovered contents of the `HaoVm` type's `.cctor`, everything the lifter needs
-/// to turn the blob back into CIL.
+/// Recovered contents of the interpreter type's `.cctor`: everything the lifter
+/// needs to turn the blob back into CIL.
 struct VmTables {
     /// The bytecode blob as stored in `Code` — still LCG-encrypted.
     code: Vec<u8>,
     /// The LCG keystream (seed + recurrence) the `.cctor` decrypts `Code` with.
     lcg: Lcg,
-    /// `OpMap[tag] = canonical opcode` — the per-build tag permutation's inverse.
-    opmap: [u8; OPCODE_COUNT],
+    /// `opcode_map[tag] = canonical opcode`: the per-build tag permutation's
+    /// inverse, one entry per case of the dispatch `switch`.
+    opcode_map: Vec<u8>,
     /// `Entries[methodId]` — the blob offset each virtualized method starts at.
     entries: Vec<u32>,
     /// `Methods[i]` — the call/newobj target tokens.
@@ -96,12 +88,11 @@ struct VmTables {
     cipher: OperandCipher,
 }
 
-/// Devirtualizes every method hao-obf's VM protection virtualized, restoring the
+/// Devirtualizes every method a VM protection virtualized, restoring the
 /// original CIL onto each stub. A no-op (returns 0) on a module with no VM
-/// interpreter ([`present`]). The now-dead interpreter type is left for the
-/// scaffolding cleanup (the [`VmDevirt`](crate::deobfuscators::generic::VmDevirt)
-/// leaf drops it). A method that can't be decoded or lifted keeps its stub (see
-/// [`devirtualize_reporting`]).
+/// interpreter ([`present`]). The dead interpreter type is left in place
+/// ([`remove_interpreter`] drops it). A method that can't be decoded or lifted
+/// keeps its stub (see [`devirtualize_reporting`]).
 pub fn devirtualize(module: &mut Module) -> Result<usize> {
     Ok(devirtualize_reporting(module).lifted)
 }
@@ -112,7 +103,10 @@ pub const SKIPPED_METHOD_EVENT: &str = "vm-method-skipped";
 
 /// What [`devirtualize_reporting`] did.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct DevirtualizeReport {
+    /// The interpreter type that was recognised, if one was.
+    pub interpreter: Option<Entry<TypeDef>>,
     /// How many stubs got their original CIL back.
     pub lifted: usize,
     /// The stubs left in place, with why: their bytecode didn't decode or
@@ -124,47 +118,31 @@ pub struct DevirtualizeReport {
 /// instead of failing the whole run.
 pub fn devirtualize_reporting(module: &mut Module) -> DevirtualizeReport {
     let mut report = DevirtualizeReport::default();
-    let Some(haovm) = find_haovm(module) else {
+    let Some(Interpreter {
+        ty: interpreter,
+        tables,
+    }) = find_interpreter(module)
+    else {
         return report;
     };
-    let Some(tables) = recover_tables(&haovm) else {
+    report.interpreter = Some(interpreter.clone());
+    // Soundness gate: only devirtualize a VM whose per-handler semantics are
+    // fully recovered from its dispatch. A single unrecognized handler leaves
+    // the whole VM virtualized rather than risking a mis-lift.
+    let Some(semantics) = model::recover_model(&interpreter) else {
         return report;
     };
-    // Soundness gate: only devirtualize a VM whose per-handler semantics we can
-    // fully recover by analysing its dispatch (rather than assuming hao-obf's
-    // opcode order). A single unrecognized handler leaves the whole VM
-    // virtualized rather than risking a mis-lift.
-    let Some(semantics) = model::recover_model(&haovm) else {
-        return report;
-    };
-    if !semantics.is_complete() {
+    // The opcode map sends each tag to a case of the dispatch `switch`, so
+    // the switch gives its size.
+    if !semantics.is_complete() || tables.opcode_map.len() != semantics.semantics.len() {
         return report;
     }
 
-    let perm = TagPermutation::from_inverse_table(tables.opmap);
+    let perm = TagPermutation::from_inverse_table(tables.opcode_map.clone());
     let blob = tables.lcg.decrypt(&tables.code);
 
-    for (id, method) in find_stubs(module, &haovm) {
-        let Some(&start) = tables.entries.get(id as usize) else {
-            continue;
-        };
-        let end = tables
-            .entries
-            .get(id as usize + 1)
-            .copied()
-            .unwrap_or(blob.len() as u32);
-        let start = start.saturating_add(semantics.header_len);
-        let lifted = blob
-            .get(start as usize..end as usize)
-            .ok_or_else(|| format!("method {id}: blob range {start}..{end} out of bounds"))
-            .and_then(|slice| {
-                model::decode_all(slice, &perm, &tables.cipher, &semantics)
-                    .map_err(|e| format!("method {id}: decoding failed: {e}"))
-            })
-            .and_then(|decoded| {
-                let arg_types = method_arg_types(&method.get());
-                lift(&decoded, start, &tables, &arg_types).map_err(|e| format!("method {id}: {e}"))
-            });
+    for (id, method) in find_stubs(module, &interpreter) {
+        let lifted = lift_method(id, &method, &blob, &tables, &perm, &semantics);
         match lifted {
             Ok(body) => {
                 method.get_mut().body = Some(body);
@@ -176,27 +154,67 @@ pub fn devirtualize_reporting(module: &mut Module) -> DevirtualizeReport {
     report
 }
 
-/// Whether a VM interpreter — hao-obf's or any structurally-equivalent one — is
-/// present in `module`. Used by [`VmDevirt`](crate::deobfuscators::generic::VmDevirt)
-/// to detect a module worth devirtualizing without committing to a name.
-pub fn present(module: &Module) -> bool {
-    find_haovm(module).is_some()
+/// Decodes and lifts virtualized method `id`, whose stub is `method`. The
+/// lifted body must leave the evaluation stack consistent on every path: a
+/// body that doesn't is not what the stub ran.
+fn lift_method(
+    id: i32,
+    method: &Entry<Method>,
+    blob: &[u8],
+    tables: &VmTables,
+    perm: &TagPermutation,
+    semantics: &model::RecoveredModel,
+) -> std::result::Result<MethodBody, String> {
+    let index = usize::try_from(id).map_err(|_| format!("method {id}: negative id"))?;
+    let start = *tables
+        .entries
+        .get(index)
+        .ok_or_else(|| format!("method {id}: no entry offset"))?;
+    let end = tables
+        .entries
+        .get(index + 1)
+        .copied()
+        .unwrap_or(blob.len() as u32);
+    let start = start.saturating_add(semantics.header_len);
+    let slice = blob
+        .get(start as usize..end as usize)
+        .ok_or_else(|| format!("method {id}: blob range {start}..{end} out of bounds"))?;
+    let decoded = model::decode_all(slice, perm, &tables.cipher, semantics)
+        .map_err(|e| format!("method {id}: decoding failed: {e}"))?;
+    let (arg_types, returns_value) = {
+        let method = method.get();
+        (
+            method_arg_types(&method),
+            method.signature.ret != TypeSig::VOID,
+        )
+    };
+    let body =
+        lift(&decoded, start, tables, &arg_types).map_err(|e| format!("method {id}: {e}"))?;
+    body.stack_heights(returns_value)
+        .map_err(|e| format!("method {id}: lifted code has an inconsistent stack: {e}"))?;
+    Ok(body)
 }
 
-/// Removes the VM interpreter type once [`devirtualize`] has lifted every stub, so
-/// the dead interpreter is dropped even when it is `public` (the generic
-/// reachability pass keeps visible types) and no protector cleanup runs. Returns
-/// whether a type was removed.
-///
-/// Guarded by a reachability check: the interpreter is removed only if nothing
-/// outside it still references it, so a partially-devirtualized module (a stub the
-/// lifter couldn't recover) is left intact rather than dangling.
+/// Whether a VM interpreter is present in `module`, recognised by structure
+/// alone.
+pub fn present(module: &Module) -> bool {
+    find_interpreter(module).is_some()
+}
+
+/// Removes the VM interpreter type once [`devirtualize`] has lifted every
+/// stub, even when it is `public` (dead-type removal keeps visible types).
+/// Returns whether a type was removed; see [`remove_interpreter_type`].
 pub fn remove_interpreter(module: &mut Module) -> bool {
-    let Some(haovm) = find_haovm(module) else {
-        return false;
-    };
+    find_interpreter(module).is_some_and(|found| remove_interpreter_type(module, &found.ty))
+}
+
+/// Removes `interpreter`, a type [`devirtualize_reporting`] recognised, if
+/// nothing outside it and its nested types still references it: a module with
+/// a stub the lifter couldn't recover keeps its interpreter. Returns whether
+/// the type was removed.
+pub fn remove_interpreter_type(module: &mut Module, interpreter: &Entry<TypeDef>) -> bool {
     // The interpreter's own references vanish with it and its nested types.
-    let removed = haovm.with_nested();
+    let removed = interpreter.with_nested();
     let referenced = module.all_types().into_iter().any(|t| {
         if removed.contains(&t) {
             return false;
@@ -209,12 +227,7 @@ pub fn remove_interpreter(module: &mut Module) -> bool {
     if referenced {
         return false;
     }
-    module.retain_types(|t| *t != haovm) > 0
-}
-
-/// Whether `insn` is `stsfld`/`ldsfld`/etc. naming a field with this simple name.
-fn field_named(insn: &Instruction, name: &str) -> bool {
-    matches!(&insn.operand, Operand::Token(t) if t.name() == name)
+    module.retain_types(|t| t != interpreter) > 0
 }
 
 /// Whether `insn` is `ldc.i4 value`.

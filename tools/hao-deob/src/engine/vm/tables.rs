@@ -2,10 +2,10 @@
 //! encrypted blob, keystream, opcode map, entry offsets, operand tables and
 //! operand cipher.
 
-use super::isa::{self, Lcg, OperandCipher, OPCODE_COUNT};
-use super::{field_named, is_i4, loaded_local, stored_local, VmTables};
+use super::isa::{self, Lcg, OperandCipher};
+use super::{is_i4, loaded_local, stored_local, VmTables};
 use crate::prelude::*;
-use hao::dotnet::entries::{Entry, TypeDef};
+use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::il::Const;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
@@ -52,66 +52,61 @@ pub(super) fn classify_elem(elem: &TypeSig) -> ElemKind {
 /// is identified by the **shape** of the static array field that holds it, never
 /// by field name: its element type (`byte`/`int`/`string`/`MethodBase`/
 /// `FieldInfo`), with the two `byte[]`s told apart by which one the `.cctor`
-/// decrypts in place. BCL element names (`MethodBase`/`FieldInfo`) can't be
-/// stripped, so this recovers from a fully-renamed build. Returns `None` if any
-/// table is missing — which is also how
-/// [`is_vm_interpreter`](super::recognize::is_vm_interpreter) rejects a non-VM
+/// decrypts in place. Returns `None` if a table is missing or if two fields
+/// could fill the same role: picking one of them would be a guess. That is
+/// also how [`find_interpreter`](super::recognize::find_interpreter) rejects a
 /// type that merely happens to have a `Run`-shaped method.
-pub(super) fn recover_tables(haovm: &Entry<TypeDef>) -> Option<VmTables> {
-    let td = haovm.get();
+pub(super) fn recover_tables(interpreter: &Entry<TypeDef>) -> Option<VmTables> {
+    let td = interpreter.get();
     let cctor = td.methods.iter().find(|m| m.get().is_cctor()).cloned()?;
     let cctor = cctor.get();
     let body = cctor.body.as_ref()?;
     let instrs = &body.instructions;
 
-    // Classify each static array field by element type. The `Code`/`OpMap`
-    // byte[] pair is split structurally: only `Code` is re-read (`ldsfld`) in the
-    // cctor, by the in-place LCG decrypt loop; `OpMap` is only built and stored.
-    let (mut code_name, mut opmap_name) = (None, None);
-    let (mut entries_name, mut strings_name) = (None, None);
-    let (mut methods_name, mut fields_name) = (None, None);
-    for f in &td.fields {
-        let fd = f.get();
+    // Classify each static array field by element type. The code/opcode-map
+    // byte[] pair is split structurally: only the code blob is re-read
+    // (`ldsfld`) in the cctor, by the in-place decrypt loop; the opcode map is
+    // only built and stored.
+    let (mut code, mut opcode_map) = (Role::default(), Role::default());
+    let (mut entries, mut strings) = (Role::default(), Role::default());
+    let (mut methods, mut fields) = (Role::default(), Role::default());
+    for field in &td.fields {
+        let fd = field.get();
         if !fd.is_static() {
             continue;
         }
         let TypeSig::SzArray(elem) = &fd.signature.ty else {
             continue;
         };
-        match classify_elem(elem) {
-            ElemKind::Byte => {
-                if field_ldsfld_in(instrs, &fd.name) {
-                    code_name = Some(fd.name.clone());
-                } else {
-                    opmap_name = Some(fd.name.clone());
-                }
-            }
-            ElemKind::Int => entries_name = Some(fd.name.clone()),
-            ElemKind::Str => strings_name = Some(fd.name.clone()),
-            ElemKind::Methods => methods_name = Some(fd.name.clone()),
-            ElemKind::Fields => fields_name = Some(fd.name.clone()),
-            ElemKind::Other => {}
-        }
+        let role = match classify_elem(elem) {
+            ElemKind::Byte if loads_field(instrs, field) => &mut code,
+            ElemKind::Byte => &mut opcode_map,
+            ElemKind::Int => &mut entries,
+            ElemKind::Str => &mut strings,
+            ElemKind::Methods => &mut methods,
+            ElemKind::Fields => &mut fields,
+            ElemKind::Other => continue,
+        };
+        role.claim(field);
     }
 
-    let code_name = code_name?;
-    let code: Vec<u8> = byte_array(instrs, &code_name)?;
-    let opmap_vec = byte_array(instrs, &opmap_name?)?;
-    let opmap: [u8; OPCODE_COUNT] = opmap_vec.try_into().ok()?;
-    let entries: Vec<u32> = int_array(instrs, &entries_name?)?
+    let code_field = code.only()?;
+    let code: Vec<u8> = byte_array(instrs, &code_field)?;
+    let opcode_map = byte_array(instrs, &opcode_map.only()?)?;
+    let entries: Vec<u32> = int_array(instrs, &entries.only()?)?
         .into_iter()
         .map(|v| v as u32)
         .collect();
-    let methods = token_array(instrs, &methods_name?)?;
-    let fields = token_array(instrs, &fields_name?)?;
-    let strings = string_array(instrs, &strings_name?)?;
+    let methods = token_array(instrs, &methods.only()?)?;
+    let fields = token_array(instrs, &fields.only()?)?;
+    let strings = string_array(instrs, &strings.only()?)?;
     let lcg = recover_lcg(instrs)?;
-    let cipher = recover_operand_cipher(haovm, &code_name);
+    let cipher = recover_operand_cipher(interpreter, &code_field);
 
     Some(VmTables {
         code,
         lcg,
-        opmap,
+        opcode_map,
         entries,
         methods,
         fields,
@@ -120,13 +115,36 @@ pub(super) fn recover_tables(haovm: &Entry<TypeDef>) -> Option<VmTables> {
     })
 }
 
-/// Whether the `.cctor` loads (`ldsfld`) the static field named `name`. True for
-/// the `Code` blob — re-read by the in-place decrypt loop — and false for `OpMap`,
-/// which is only built and stored; this is what tells the two `byte[]`s apart.
-fn field_ldsfld_in(instrs: &[Instruction], name: &str) -> bool {
+/// The fields that could hold one table.
+#[derive(Default)]
+struct Role(Vec<Entry<Field>>);
+
+impl Role {
+    fn claim(&mut self, field: &Entry<Field>) {
+        self.0.push(field.clone());
+    }
+
+    /// The field holding the table, when exactly one could.
+    fn only(self) -> Option<Entry<Field>> {
+        match <[Entry<Field>; 1]>::try_from(self.0) {
+            Ok([field]) => Some(field),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Whether `insn` names `field` as its operand.
+pub(super) fn names_field(insn: &Instruction, field: &Entry<Field>) -> bool {
+    matches!(&insn.operand, Operand::Token(MemberToken::Field(named)) if named == field)
+}
+
+/// Whether the `.cctor` loads (`ldsfld`) `field`. True for the code blob,
+/// re-read by the in-place decrypt loop, and false for the opcode map, which
+/// is only built and stored; this is what tells the two `byte[]`s apart.
+fn loads_field(instrs: &[Instruction], field: &Entry<Field>) -> bool {
     instrs
         .iter()
-        .any(|i| i.opcode == OpCode::Ldsfld && field_named(i, name))
+        .any(|i| i.opcode == OpCode::Ldsfld && names_field(i, field))
 }
 
 /// Recovers the per-build [`OperandCipher`] by analyzing the interpreter's byte
@@ -137,9 +155,9 @@ fn field_ldsfld_in(instrs: &[Instruction], name: &str) -> bool {
 /// key, 4 ⇒ the `i32` key (also covers 32-bit immediates, branch targets and the
 /// `switch` count), 8 ⇒ the `i64` key — so the keys are read straight out of the
 /// emitted IL without executing anything.
-fn recover_operand_cipher(haovm: &Entry<TypeDef>, code_name: &str) -> OperandCipher {
+fn recover_operand_cipher(interpreter: &Entry<TypeDef>, code: &Entry<Field>) -> OperandCipher {
     let mut cipher = OperandCipher::IDENTITY;
-    for m in haovm.get().methods.iter() {
+    for m in interpreter.get().methods.iter() {
         let md = m.get();
         if md.is_cctor() {
             continue;
@@ -151,7 +169,7 @@ fn recover_operand_cipher(haovm: &Entry<TypeDef>, code_name: &str) -> OperandCip
         // Only the blob's byte readers: they load `Code` and index it per byte.
         if !instrs
             .iter()
-            .any(|i| i.opcode == OpCode::Ldsfld && field_named(i, code_name))
+            .any(|i| i.opcode == OpCode::Ldsfld && names_field(i, code))
         {
             continue;
         }
@@ -178,15 +196,21 @@ fn trailing_xor_const(instrs: &[Instruction]) -> Option<Const> {
 }
 
 /// The slice of `.cctor` instructions that fills the array stored into static
-/// field `field_name`: from just after the array's `newarr` up to (not
+/// field `field`, which the `.cctor` must store exactly once: from just after the array's `newarr` up to (not
 /// including) its `stsfld`. Each table is built `newarr …; (dup; …; stelem)*;
 /// stsfld F` or `newarr …; dup; ldtoken data; call InitializeArray; stsfld F`, and the one non-array region in between (the in-place `Code`
 /// decrypt loop) contains no `newarr`, so the nearest preceding `newarr` always
 /// opens the right array.
-fn fill_region<'a>(instrs: &'a [Instruction], field_name: &str) -> Option<&'a [Instruction]> {
-    let stsfld = instrs
+fn fill_region<'a>(instrs: &'a [Instruction], field: &Entry<Field>) -> Option<&'a [Instruction]> {
+    let mut stores = instrs
         .iter()
-        .position(|i| i.opcode == OpCode::Stsfld && field_named(i, field_name))?;
+        .enumerate()
+        .filter(|(_, i)| i.opcode == OpCode::Stsfld && names_field(i, field))
+        .map(|(index, _)| index);
+    // A field stored twice holds whichever array ran last; neither is read.
+    let (Some(stsfld), None) = (stores.next(), stores.next()) else {
+        return None;
+    };
     let newarr = instrs[..stsfld]
         .iter()
         .rposition(|i| i.opcode == OpCode::Newarr)?;
@@ -233,7 +257,7 @@ fn initialized_bytes(region: &[Instruction]) -> Option<Vec<u8>> {
 
 /// Reads a `byte[]` table (`Code`, `OpMap`): its `FieldRVA` data, or the
 /// `ldc.i4` that each group stores with `stelem.i1`.
-fn byte_array(instrs: &[Instruction], field: &str) -> Option<Vec<u8>> {
+fn byte_array(instrs: &[Instruction], field: &Entry<Field>) -> Option<Vec<u8>> {
     let region = fill_region(instrs, field)?;
     if let Some(bytes) = initialized_bytes(region) {
         return Some(bytes);
@@ -245,7 +269,7 @@ fn byte_array(instrs: &[Instruction], field: &str) -> Option<Vec<u8>> {
 }
 
 /// Reads an `int[]` table (`Entries`), from `FieldRVA` data or element stores.
-fn int_array(instrs: &[Instruction], field: &str) -> Option<Vec<i32>> {
+fn int_array(instrs: &[Instruction], field: &Entry<Field>) -> Option<Vec<i32>> {
     let region = fill_region(instrs, field)?;
     if let Some(bytes) = initialized_bytes(region) {
         let (values, []) = bytes.as_chunks::<4>() else {
@@ -257,7 +281,7 @@ fn int_array(instrs: &[Instruction], field: &str) -> Option<Vec<i32>> {
 }
 
 /// Reads a `string[]` table (`Strings`): the `ldstr` literal in each group.
-fn string_array(instrs: &[Instruction], field: &str) -> Option<Vec<String>> {
+fn string_array(instrs: &[Instruction], field: &Entry<Field>) -> Option<Vec<String>> {
     let region = fill_region(instrs, field)?;
     element_groups(region)
         .into_iter()
@@ -273,7 +297,7 @@ fn string_array(instrs: &[Instruction], field: &str) -> Option<Vec<String>> {
 /// Reads a token table (`Methods`, `Fields`): each group is `dup; ldc idx;
 /// ldtoken member; ldtoken type; call GetXFromHandle; stelem.ref`, so the value
 /// is the first `ldtoken` operand (the member itself).
-fn token_array(instrs: &[Instruction], field: &str) -> Option<Vec<MemberToken>> {
+fn token_array(instrs: &[Instruction], field: &Entry<Field>) -> Option<Vec<MemberToken>> {
     let region = fill_region(instrs, field)?;
     element_groups(region)
         .into_iter()
@@ -344,25 +368,29 @@ mod tests {
     use super::*;
     use hao::prelude::*;
 
-    /// `F = new <element>[length] { … }`, filled by `fill`.
-    fn table(
-        module: &mut Module,
-        element: SystemType,
-        length: i32,
-        fill: impl FnOnce(&mut Emitter),
-    ) -> Vec<Instruction> {
-        let element = module.corlib_type(element).unwrap();
-        let field = Entry::new(Field::new(
+    fn table_field() -> Entry<Field> {
+        Entry::new(Field::new(
             FieldFlags::Static,
             "F",
             FieldSig {
                 ty: TypeSig::sz_array(TypeSig::INT32),
             },
-        ));
+        ))
+    }
+
+    /// `field = new <element>[length] { … }`, filled by `fill`.
+    fn table(
+        module: &mut Module,
+        field: &Entry<Field>,
+        element: SystemType,
+        length: i32,
+        fill: impl FnOnce(&mut Emitter),
+    ) -> Vec<Instruction> {
+        let element = module.corlib_type(element).unwrap();
         Emitter::build(|e| {
             e.ldc_i4(length).newarr(element);
             fill(e);
-            e.stsfld(field).ret();
+            e.stsfld(field.clone()).ret();
         })
         .instructions
     }
@@ -371,7 +399,8 @@ mod tests {
     fn a_table_reads_the_same_from_element_stores_and_from_initial_data() {
         let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
         let values = [1i32, -2, 0x0102_0304];
-        let stored = table(&mut module, SystemType::Int32, 3, |e| {
+        let field = table_field();
+        let stored = table(&mut module, &field, SystemType::Int32, 3, |e| {
             for (i, value) in values.iter().enumerate() {
                 e.dup()
                     .ldc_i4(i as i32)
@@ -390,12 +419,49 @@ mod tests {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         data.initial_value = Some(bytes.clone());
         let data = Entry::new(data);
-        let initialized = table(&mut module, SystemType::Int32, 3, |e| {
+        let initialized = table(&mut module, &field, SystemType::Int32, 3, |e| {
             e.dup().ldtoken(data).call(initialize);
         });
 
-        assert_eq!(int_array(&stored, "F").unwrap(), values);
-        assert_eq!(int_array(&initialized, "F").unwrap(), values);
-        assert_eq!(byte_array(&initialized, "F").unwrap(), bytes);
+        assert_eq!(int_array(&stored, &field).unwrap(), values);
+        assert_eq!(int_array(&initialized, &field).unwrap(), values);
+        assert_eq!(byte_array(&initialized, &field).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_table_is_read_by_field_identity_not_name() {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let (field, namesake) = (table_field(), table_field());
+        let stored = table(&mut module, &field, SystemType::Int32, 1, |e| {
+            e.dup().ldc_i4(0).ldc_i4(9).op(OpCode::Stelem_I4);
+        });
+        assert_eq!(int_array(&stored, &field).unwrap(), [9]);
+        assert!(int_array(&stored, &namesake).is_none());
+    }
+
+    #[test]
+    fn a_table_stored_twice_is_not_read() {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let field = table_field();
+        let mut twice = table(&mut module, &field, SystemType::Int32, 1, |e| {
+            e.dup().ldc_i4(0).ldc_i4(9).op(OpCode::Stelem_I4);
+        });
+        twice.pop();
+        twice.extend(table(&mut module, &field, SystemType::Int32, 1, |e| {
+            e.dup().ldc_i4(0).ldc_i4(7).op(OpCode::Stelem_I4);
+        }));
+        assert!(int_array(&twice, &field).is_none());
+    }
+
+    #[test]
+    fn two_fields_for_one_role_recover_nothing() {
+        let mut role = Role::default();
+        role.claim(&table_field());
+        assert!(role.only().is_some());
+        let mut ambiguous = Role::default();
+        ambiguous.claim(&table_field());
+        ambiguous.claim(&table_field());
+        assert!(ambiguous.only().is_none());
+        assert!(Role::default().only().is_none());
     }
 }
