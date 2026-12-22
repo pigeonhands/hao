@@ -739,3 +739,113 @@ fn only_a_call_stands_alone() {
         assert!(syn::parse2::<ManagedBody>(body).is_err(), "{stmt}");
     }
 }
+
+#[test]
+fn try_blocks_leave_and_register_their_handlers() {
+    let s = expand_str(quote! {
+        types { Failure: class(failure) },
+        params(n: i32),
+        result: i32,
+        body {
+            loop {
+                try {
+                    if n == 0 { break; }
+                    return n;
+                } catch (Failure) |caught| {
+                    throw caught;
+                } finally {
+                    n -= 1;
+                }
+            }
+            return 0;
+        }
+    });
+    assert!(s.contains("try_finally"), "finally wraps the region: {s}");
+    assert!(s.contains("exception_handler"), "catch clause: {s}");
+    assert!(
+        s.contains("__e.branch(::hao::dotnet::il::OpCode::Leave,__break)"),
+        "break leaves the try: {s}"
+    );
+    assert!(
+        s.contains("__e.branch(::hao::dotnet::il::OpCode::Leave,__done)"),
+        "return leaves the try: {s}"
+    );
+    assert!(
+        s.contains("__e.branch(::hao::dotnet::il::OpCode::Br,__done)"),
+        "return outside the try branches: {s}"
+    );
+    assert!(s.contains("caught.load(__e);__e.throw()"), "throw: {s}");
+}
+
+#[test]
+fn misplaced_jumps_and_rethrows_are_errors() {
+    let in_finally = expand_str(quote! {
+        params(),
+        result: i32,
+        body {
+            loop {
+                try { return 1; } finally { break; }
+            }
+        }
+    });
+    assert!(
+        in_finally.contains("`break;`cannotleavea`finally`or`fault`block"),
+        "{in_finally}"
+    );
+    let returning = expand_str(quote! {
+        params(),
+        result: i32,
+        body {
+            try { return 1; } fault { return 2; }
+        }
+    });
+    assert!(
+        returning.contains("`return`cannotleavea`finally`or`fault`block"),
+        "{returning}"
+    );
+    let outside = expand_str(quote! {
+        params(),
+        result: (),
+        body { break; throw; }
+    });
+    assert!(
+        outside.contains("`break;`isonlyvalidinsidealoop"),
+        "{outside}"
+    );
+    assert!(
+        outside.contains("`throw;`isonlyvalidinsidea`catch`block"),
+        "{outside}"
+    );
+}
+
+#[test]
+fn a_try_needs_a_handler() {
+    let parsed = syn::parse2::<ManagedBody>(quote! {
+        params(),
+        result: (),
+        body { try { return; } }
+    });
+    let message = parsed.err().expect("a bare `try` is rejected").to_string();
+    assert!(
+        message.contains("needs a `catch`, `finally` or `fault`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn comparisons_take_literal_operands_at_the_local_width() {
+    let s = expand_str(quote! {
+        params(wide: i64, small: u32),
+        result: i32,
+        body {
+            if wide < 5 { return 1; }
+            if 7 >= small { return 2; }
+            wide /= 3;
+            small >>= 2;
+            return 0;
+        }
+    });
+    assert!(s.contains("ldc_i8(5)"), "literal beside an i64: {s}");
+    assert!(s.contains("Clt_Un"), "unsigned >= compares unsigned: {s}");
+    assert!(s.contains("OpCode::Div") && s.contains("Shr_Un"), "{s}");
+}

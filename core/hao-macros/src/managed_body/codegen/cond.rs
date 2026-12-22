@@ -5,9 +5,10 @@ use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::super::model::{Cond, IfCond, Stmt};
-use super::super::typing::binop_opcodes;
+use super::super::typing::emit_binop;
 use super::calls::{emit_args, emit_call, emit_recv_call};
 use super::ctx::LowerCtx;
+use super::flow::Flow;
 use super::stmt::emit_stmts;
 
 /// Emit the IL that pushes a leaf condition's truth value onto the stack (an
@@ -15,11 +16,7 @@ use super::stmt::emit_stmts;
 /// test). Shared by the single-condition lowering and the short-circuit chains.
 pub(super) fn emit_cond_value(cond: &IfCond, ctx: &LowerCtx) -> TokenStream {
     match cond {
-        IfCond::Cmp { a, op, b } => {
-            let ty = ctx.scope.primitive(a).or_else(|| ctx.scope.primitive(b));
-            let code = binop_opcodes(*op, ty);
-            quote! { #a.load(__e); #b.load(__e); #code }
-        }
+        IfCond::Cmp { a, op, b } => emit_binop(&ctx.scope, a, *op, b, None),
         IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
         IfCond::Call { m, args } => {
             let a = emit_args(args, ctx);
@@ -34,30 +31,29 @@ pub(super) fn emit_cond_value(cond: &IfCond, ctx: &LowerCtx) -> TokenStream {
     }
 }
 
-/// The former single-condition `if` lowering: a leaf (optionally negated by a
-/// single `!`) via `if_then`/`if_else`, with `if !cond { t }` emitting the
-/// `brtrue`-skip. Kept verbatim so a plain `if`/`else` emits identical IL.
+/// An `if` on one leaf (optionally negated by a single `!`): its value is
+/// pushed for `if_then`/`if_else`, with `if !cond { t }` emitting the
+/// `brtrue`-skip.
 pub(super) fn emit_leaf_if(
     leaf: &IfCond,
     not: bool,
     then: &[Stmt],
     els: &Option<Vec<Stmt>>,
-    leave: &TokenStream,
-    in_loop: bool,
+    flow: Flow,
     ctx: &LowerCtx,
 ) -> TokenStream {
     let condtoks = emit_cond_value(leaf, ctx);
-    let t = emit_stmts(then, leave, in_loop, ctx);
+    let t = emit_stmts(then, flow, ctx);
     match (not, els) {
         // `if cond { t } else { e }`
         (false, Some(els)) => {
-            let e = emit_stmts(els, leave, in_loop, ctx);
+            let e = emit_stmts(els, flow, ctx);
             quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
         }
         (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
         // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
         (true, Some(els)) => {
-            let e = emit_stmts(els, leave, in_loop, ctx);
+            let e = emit_stmts(els, flow, ctx);
             quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
         }
         // `if !cond { t }` — run `t` when the condition is false (brtrue skips it
@@ -154,8 +150,7 @@ pub(super) fn emit_composed_if(
     cond: &Cond,
     then: &[Stmt],
     els: &Option<Vec<Stmt>>,
-    leave: &TokenStream,
-    in_loop: bool,
+    flow: Flow,
     ctx: &LowerCtx,
 ) -> TokenStream {
     let mut n: u32 = 0;
@@ -163,7 +158,7 @@ pub(super) fn emit_composed_if(
     match els {
         None => {
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
-            let t = emit_stmts(then, leave, in_loop, ctx);
+            let t = emit_stmts(then, flow, ctx);
             quote! {{
                 let #elsel = __e.label();
                 #bf
@@ -174,8 +169,8 @@ pub(super) fn emit_composed_if(
         Some(els) => {
             let endl = cond_label(&mut n);
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
-            let t = emit_stmts(then, leave, in_loop, ctx);
-            let e = emit_stmts(els, leave, in_loop, ctx);
+            let t = emit_stmts(then, flow, ctx);
+            let e = emit_stmts(els, flow, ctx);
             quote! {{
                 let #elsel = __e.label();
                 let #endl = __e.label();

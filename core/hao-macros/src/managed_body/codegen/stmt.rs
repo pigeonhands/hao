@@ -12,6 +12,8 @@ use super::cond::{
     cond_label, emit_branch_if_false, emit_composed_if, emit_cond_value, emit_leaf_if,
 };
 use super::ctx::LowerCtx;
+use super::exceptions::{emit_throw, emit_try};
+use super::flow::Flow;
 use crate::type_token::{Primitive, TypeToken};
 
 /// Declares the local a `let` binds. Emitted right before the store of its
@@ -26,19 +28,14 @@ pub(super) fn declare_local(dst: &Ident, ty: &TypeToken, ctx: &LowerCtx) -> Toke
 }
 
 /// Lower one block: a nested scope whose `let`s become visible to the
-/// statements after them. `in_loop` is true when these statements are
-/// (transitively) inside a `for`/`while`/`loop` body, so `continue;` has a
-/// `__continue` label to branch to.
-pub(super) fn emit_stmts(
-    stmts: &[Stmt],
-    leave: &TokenStream,
-    in_loop: bool,
-    ctx: &LowerCtx,
-) -> TokenStream {
+/// statements after them. `flow` says where the block sits: whether a
+/// `return` branches or leaves, and whether a loop's `__continue`/`__break`
+/// labels are in reach.
+pub(super) fn emit_stmts(stmts: &[Stmt], flow: Flow, ctx: &LowerCtx) -> TokenStream {
     ctx.scope.nested(|| {
         let mut out = TokenStream::new();
         for s in stmts {
-            out.extend(emit_stmt(s, leave, in_loop, ctx));
+            out.extend(emit_stmt(s, flow, ctx));
             // Declared after its right-hand side is lowered, so the RHS still
             // sees a shadowed outer local of the same name.
             if let Some((dst, ty)) = s.declared_local() {
@@ -49,7 +46,7 @@ pub(super) fn emit_stmts(
     })
 }
 
-fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> TokenStream {
+fn emit_stmt(s: &Stmt, flow: Flow, ctx: &LowerCtx) -> TokenStream {
     match s {
         Stmt::Bind { target, rhs } => emit_bind(s, target, rhs, ctx),
         Stmt::InitArray {
@@ -68,29 +65,35 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
             }
         }
         Stmt::Construct { dst, ty, value } => emit_construct(s, dst, ty, value, ctx),
-        Stmt::Return(value) => {
+        Stmt::Return(value, span) => {
             let store = value
                 .as_ref()
                 .map(|rhs| emit_bind(s, &Target::Result, rhs, ctx));
-            quote! { #store __e.branch(#leave, __done); }
+            let jump = flow
+                .return_opcode(*span, ctx)
+                .map(|opcode| quote! { __e.branch(#opcode, __done); });
+            quote! { #store #jump }
         }
-        Stmt::Continue(span) => {
-            if !in_loop {
-                ctx.error(*span, "`continue;` is only valid inside a loop");
-                return TokenStream::new();
-            }
-            quote! { __e.branch(::hao::dotnet::il::OpCode::Br, __continue); }
-        }
+        Stmt::Continue(span) => match flow.loop_opcode("continue", *span, ctx) {
+            Some(opcode) => quote! { __e.branch(#opcode, __continue); },
+            None => TokenStream::new(),
+        },
+        Stmt::Break(span) => match flow.loop_opcode("break", *span, ctx) {
+            Some(opcode) => quote! { __e.branch(#opcode, __break); },
+            None => TokenStream::new(),
+        },
+        Stmt::Throw { value, span } => emit_throw(value, *span, flow, ctx),
+        Stmt::Try(statement) => emit_try(statement, flow, ctx),
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ctx.type_sig(ty);
             let b = ctx.scope.nested(|| {
                 ctx.scope.declare(x, ty.clone());
-                emit_stmts(body, leave, true, ctx)
+                emit_stmts(body, flow.loop_body(), ctx)
             });
             quote! {{
                 let __continue = __e.label();
                 let __top = __e.label();
-                let __end = __e.label();
+                let __break = __e.label();
                 let __idx = ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
                 __e.ldc_i4(0);
                 __idx.store(__e);
@@ -102,7 +105,7 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                 __e.op(::hao::dotnet::il::OpCode::Ldlen)
                     .op(::hao::dotnet::il::OpCode::Conv_I4)
                     .op(::hao::dotnet::il::OpCode::Clt);
-                __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
+                __e.branch(::hao::dotnet::il::OpCode::Brfalse, __break);
                 #arr.load(__e);
                 __idx.load(__e);
                 #arr.load_elem(__e);
@@ -113,34 +116,35 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                 __e.ldc_i4(1).op(::hao::dotnet::il::OpCode::Add);
                 __idx.store(__e);
                 __e.branch(::hao::dotnet::il::OpCode::Br, __top);
-                __e.mark(__end);
+                __e.mark(__break);
             }}
         }
         Stmt::Loop { body } => {
-            let b = emit_stmts(body, leave, true, ctx);
+            let b = emit_stmts(body, flow.loop_body(), ctx);
             quote! {{
                 let __continue = __e.label();
+                let __break = __e.label();
                 __e.mark(__continue);
                 #b
                 __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
+                __e.mark(__break);
             }}
         }
         Stmt::While { cond, body } => {
-            let b = emit_stmts(body, leave, true, ctx);
+            let b = emit_stmts(body, flow.loop_body(), ctx);
             match cond {
-                // A single (possibly-negated-leaf lowers verbatim as the former
-                // single-condition loop test: `cond; brfalse end`.
+                // A single leaf is the loop test itself: `cond; brfalse end`.
                 Cond::Leaf(leaf) => {
                     let condtoks = emit_cond_value(leaf, ctx);
                     quote! {{
                         let __continue = __e.label();
-                        let __end = __e.label();
+                        let __break = __e.label();
                         __e.mark(__continue);
                         #condtoks
-                        __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
+                        __e.branch(::hao::dotnet::il::OpCode::Brfalse, __break);
                         #b
                         __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
-                        __e.mark(__end);
+                        __e.mark(__break);
                     }}
                 }
                 // A composed condition short-circuits to the loop exit when false.
@@ -151,6 +155,7 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                     quote! {{
                         let __continue = __e.label();
                         let #end = __e.label();
+                        let __break = #end;
                         __e.mark(__continue);
                         #bf
                         #b
@@ -167,12 +172,12 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
         } => {
             let push = push_operand(idx, Some(Primitive::I32));
             let labels = cases.iter().map(|_| quote!(__e.label()));
-            let dflt = emit_stmts(default, leave, in_loop, ctx);
+            let dflt = emit_stmts(default, flow, ctx);
             let arms: Vec<TokenStream> = cases
                 .iter()
                 .enumerate()
                 .map(|(i, case)| {
-                    let body = emit_stmts(case, leave, in_loop, ctx);
+                    let body = emit_stmts(case, flow, ctx);
                     quote! {
                         __e.mark(__cases[#i]);
                         { #body }
@@ -192,19 +197,19 @@ fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> To
                 __e.mark(__end);
             }}
         }
-        // A bare leaf (or a negated leaf) keeps the former single-condition
-        // lowering verbatim (`if_then`/`if_else`, or the `brtrue`-skip for `!`);
-        // `&&`/`||` build a short-circuit branch chain instead.
+        // A bare leaf (or a negated leaf) pushes its value for
+        // `if_then`/`if_else` (or the `brtrue`-skip for `!`); `&&`/`||` build
+        // a short-circuit branch chain instead.
         Stmt::If { cond, then, els } => match cond {
-            Cond::Leaf(leaf) => emit_leaf_if(leaf, false, then, els, leave, in_loop, ctx),
+            Cond::Leaf(leaf) => emit_leaf_if(leaf, false, then, els, flow, ctx),
             Cond::Not(inner) if matches!(**inner, Cond::Leaf(_)) => {
                 let Cond::Leaf(leaf) = &**inner else {
                     unreachable!()
                 };
-                emit_leaf_if(leaf, true, then, els, leave, in_loop, ctx)
+                emit_leaf_if(leaf, true, then, els, flow, ctx)
             }
             Cond::Not(_) | Cond::And(..) | Cond::Or(..) => {
-                emit_composed_if(cond, then, els, leave, in_loop, ctx)
+                emit_composed_if(cond, then, els, flow, ctx)
             }
         },
         Stmt::Raw {

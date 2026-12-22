@@ -194,11 +194,23 @@ pub(crate) enum Stmt {
         value: Expr,
     },
     /// `return;` / `return <rhs>;` — store into the return slot (as
-    /// `result = <rhs>;` does), then exit.
-    Return(Option<Rhs>),
+    /// `result = <rhs>;` does), then exit. Carries the keyword's span.
+    Return(Option<Rhs>, Span),
     /// `continue;` — branch to the enclosing loop's continue target. Carries
     /// the keyword's span.
     Continue(Span),
+    /// `break;` — branch past the end of the enclosing loop. Carries the
+    /// keyword's span.
+    Break(Span),
+    /// `throw x;` — throw the exception object in the local `x`; a bare
+    /// `throw;` rethrows the exception a `catch` block is handling.
+    Throw {
+        value: Option<Ident>,
+        span: Span,
+    },
+    /// `try { .. }` followed by `catch` clauses, a `finally` block, both, or a
+    /// `fault` block.
+    Try(TryStmt),
     For {
         x: Ident,
         ty: TypeToken,
@@ -227,6 +239,31 @@ pub(crate) enum Stmt {
         result_binding: Option<Ident>,
         body: Block,
     },
+}
+
+/// A `try` statement.
+pub(crate) struct TryStmt {
+    pub(crate) body: Vec<Stmt>,
+    /// The `catch` clauses, tried in order.
+    pub(crate) catches: Vec<CatchClause>,
+    /// How the statement cleans up after its `try` and `catch` blocks.
+    pub(crate) cleanup: Option<Cleanup>,
+}
+
+/// `catch (Type) |ex| { .. }` — handles exceptions of `Type`, bound to the
+/// local `ex`; without `|ex|` the exception object is dropped.
+pub(crate) struct CatchClause {
+    pub(crate) ty: TypeToken,
+    pub(crate) binding: Option<Ident>,
+    pub(crate) body: Vec<Stmt>,
+}
+
+/// The block that ends a `try` statement.
+pub(crate) enum Cleanup {
+    /// `finally { .. }` — runs however the statement is left.
+    Finally(Vec<Stmt>),
+    /// `fault { .. }` — runs only when an exception leaves the `try` block.
+    Fault(Vec<Stmt>),
 }
 
 /// Where a [`Stmt::Bind`] puts its value.
@@ -312,8 +349,8 @@ pub(crate) enum Rhs {
 }
 
 /// A composable boolean condition for `if`/`while`. A bare [`Cond::Leaf`] (or a
-/// negated leaf) lowers exactly like the former single-condition form; `&&`/`||`
-/// (and `!`/parentheses) build a tree lowered to a short-circuit branch chain.
+/// negated leaf) pushes its value and branches on it; `&&`/`||` (and
+/// `!`/parentheses) build a tree lowered to a short-circuit branch chain.
 pub(crate) enum Cond {
     /// A single comparison / call / truthy test.
     Leaf(IfCond),
@@ -326,12 +363,14 @@ pub(crate) enum Cond {
 }
 
 pub(crate) enum IfCond {
-    /// `a <op> b` — a comparison of two locals (`==`, `!=`, `<`, `>`, `<=`,
-    /// `>=`); the opcodes come from the operands' types (see [`BinOp`]).
+    /// `a <op> b` — a comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`) of two
+    /// operands, each a local, a literal or `null`; the opcodes come from the
+    /// operands' types (see [`BinOp`]). The operands are boxed to keep
+    /// [`IfCond`] small.
     Cmp {
-        a: Ident,
+        a: Box<Operand>,
         op: BinOp,
-        b: Ident,
+        b: Box<Operand>,
     },
     RecvCall {
         recv: Ident,

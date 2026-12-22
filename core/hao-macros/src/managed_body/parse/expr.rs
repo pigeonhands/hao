@@ -197,11 +197,10 @@ fn parse_cond_leaf(input: ParseStream) -> syn::Result<Cond> {
     Ok(if not { Cond::Not(Box::new(cond)) } else { cond })
 }
 
-fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
-    let first: Ident = input.parse()?;
-    // `a <cmp> b` — a comparison of two locals. `&&`/`||` join conditions, so
-    // only the comparison operators are accepted here.
-    let is_comparison = [
+/// Whether the stream starts with a comparison operator. `&&`/`||` join
+/// conditions, so only the comparisons are operators inside one.
+fn peek_comparison(input: ParseStream) -> bool {
+    [
         input.peek(Token![==]),
         input.peek(Token![!=]),
         input.peek(Token![<=]),
@@ -209,11 +208,32 @@ fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
         input.peek(Token![<]) && !input.peek(Token![<<]),
         input.peek(Token![>]) && !input.peek(Token![>>]),
     ]
-    .contains(&true);
-    if is_comparison {
+    .contains(&true)
+}
+
+fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
+    // A condition that starts with a literal or `null` is a comparison.
+    if !input.peek(Ident) || input.peek(kw::null) {
+        let a: Operand = input.parse()?;
+        if !peek_comparison(input) {
+            return Err(input.error("expected a comparison operator"));
+        }
         let op = parse_binop(input)?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Cmp { a: first, op, b });
+        return Ok(IfCond::Cmp {
+            a: Box::new(a),
+            op,
+            b: Box::new(input.parse()?),
+        });
+    }
+    let first: Ident = input.parse()?;
+    // `a <cmp> b` — a comparison of two operands.
+    if peek_comparison(input) {
+        let op = parse_binop(input)?;
+        return Ok(IfCond::Cmp {
+            a: Box::new(Operand::Local(first)),
+            op,
+            b: Box::new(input.parse()?),
+        });
     }
     if input.peek(kw::is) {
         input.parse::<kw::is>()?;
@@ -252,6 +272,10 @@ pub(super) fn parse_compound(input: ParseStream) -> syn::Result<Option<BinOp>> {
             )*
         };
     }
-    try_op! { += => Add, -= => Sub, *= => Mul, &= => And, |= => Or, ^= => Xor }
+    try_op! {
+        <<= => Shl, >>= => Shr,
+        += => Add, -= => Sub, *= => Mul, /= => Div, %= => Rem,
+        &= => And, |= => Or, ^= => Xor,
+    }
     Ok(None)
 }

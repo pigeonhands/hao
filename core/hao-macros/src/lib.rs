@@ -50,7 +50,8 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 
 /// `managed_body!` — a `MethodBody` of managed calls with typed locals and
 /// imperative control flow (`let`, arithmetic, `if`/`while`/`loop`/`for`/
-/// `switch`, arrays, `return`). See `hao::managed_body!` for the full grammar.
+/// `switch`, `try`/`catch`/`finally`, arrays, `return`). See
+/// `hao::managed_body!` for the full grammar.
 ///
 /// ```ignore
 /// // int Double(int n) => n + n;

@@ -21,8 +21,9 @@
 //! emitted helper (e.g. a bytecode interpreter) needs:
 //!
 //! - **arithmetic/bitwise/comparison** — `let c: Ty = a + b;`, `x = a ^ b;`,
-//!   compound `x += b;` (operators `+ - * / % & | ^ << >>` and the comparisons
-//!   `== != < > <= >=`, each operand a local or a literal). Opcodes follow the
+//!   compound `x += b;` (operators `+ - * / % & | ^ << >>`, each with its
+//!   compound form, and the comparisons `== != < > <= >=`; each operand a
+//!   local or a literal). Opcodes follow the
 //!   operand types: unsigned locals use `div.un`/`rem.un`/`shr.un`/`clt.un`/
 //!   `cgt.un`, and a literal is loaded at the width of what it combines with or
 //!   is stored into (`ldc.i8` beside an `i64`, `ldc.r4`/`ldc.r8` beside a float);
@@ -54,9 +55,55 @@
 //! - **reflection marshal** — `boxed_params()` builds an `object[]` of all the
 //!   method's params, each value type boxed, for the box-args → invoke → unbox
 //!   reflection-call stub (as a `let` source or a call argument);
-//! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
-//!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
-//!   table.
+//! - **control flow** — `if`/`else`, `while`, `for x: Ty in arr`, an infinite
+//!   `loop { .. }`, and a `switch (idx) { case { .. } .. default { .. } }` jump
+//!   table. A condition is a comparison of two operands (`i < 5`,
+//!   `o != null`), a call, a truthy local or `x is T`, combined with `!`,
+//!   `&&`, `||` and parentheses. `break;` and `continue;` act on the
+//!   innermost loop (a `switch` is not one).
+//! - **exceptions** — `try { .. } catch (Type) |ex| { .. } finally { .. }`:
+//!   any number of `catch` clauses, tried in order, each naming a class
+//!   (a `types`/`import` name) and optionally binding the exception to a
+//!   local; an optional `finally`; or, without clauses, `try { .. } fault
+//!   { .. }`, whose block runs only when an exception leaves the `try`.
+//!   `throw x;` throws the exception in a local and a bare `throw;` in a
+//!   `catch` block rethrows the one being handled. `return`, `break` and
+//!   `continue` may leave a `try` or `catch` block (its `finally` runs) but
+//!   not a `finally` or `fault` block:
+//!
+//!   ```
+//!   # use hao::prelude::*;
+//!   # use hao::prelude::well_known::{ExceptionMethod, SystemType};
+//!   # let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//!   // static int Attempts(int limit)
+//!   let body = hao::managed_body! {
+//!       module: &mut module,
+//!       import {
+//!           class SystemType::Exception { ExceptionMethod::NewMessage }
+//!       }
+//!       params(limit: i32),
+//!       result: i32,
+//!       body {
+//!           let attempts: i32 = 0;
+//!           loop {
+//!               try {
+//!                   if attempts >= limit {
+//!                       break;
+//!                   }
+//!                   let failure: Exception = new Exception("try again");
+//!                   throw failure;
+//!               } catch (Exception) |caught| {
+//!                   _ = caught;
+//!               } finally {
+//!                   attempts += 1;
+//!               }
+//!           }
+//!           return attempts;
+//!       },
+//!   }?;
+//!   assert_eq!(body.exception_handlers.len(), 2);
+//!   # Ok::<(), hao::error::HaoError>(())
+//!   ```
 //! - **result/return** — `result = <src>;` writes the return slot (`<src>` is a
 //!   local, `const <expr>`, or an `[recv.]m(args)` call); `return;` branches to
 //!   the single epilogue; and `return <src>;` is sugar that does both at once.

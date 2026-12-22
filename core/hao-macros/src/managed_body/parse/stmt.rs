@@ -4,6 +4,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Block, Ident, Token};
 
 use super::super::model::{Operand, Rhs, Stmt, Target};
+use super::exceptions::{parse_throw, parse_try, peek_throw};
 use super::expr::{parse_args, parse_compound, parse_cond, parse_index};
 use super::kw;
 use super::let_stmt::parse_let;
@@ -28,12 +29,12 @@ impl Parse for Stmt {
         }
         // `return;` (bare exit) or `return <source>;` (set the slot, then exit)
         if input.peek(Token![return]) {
-            input.parse::<Token![return]>()?;
+            let span = input.parse::<Token![return]>()?.span;
             if input.peek(Token![;]) {
                 input.parse::<Token![;]>()?;
-                return Ok(Stmt::Return(None));
+                return Ok(Stmt::Return(None, span));
             }
-            return Ok(Stmt::Return(Some(parse_rhs(input, None)?)));
+            return Ok(Stmt::Return(Some(parse_rhs(input, None)?), span));
         }
         // `for x: Ty in arr { .. }`
         if input.peek(Token![for]) {
@@ -94,6 +95,18 @@ impl Parse for Stmt {
                 None
             };
             return Ok(Stmt::If { cond, then, els });
+        }
+        // `break;`
+        if input.peek(Token![break]) {
+            let keyword = input.parse::<Token![break]>()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::Break(keyword.span));
+        }
+        if input.peek(Token![try]) {
+            return parse_try(input);
+        }
+        if peek_throw(input) {
+            return parse_throw(input);
         }
         // `continue;`
         if input.peek(Token![continue]) {

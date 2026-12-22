@@ -17,6 +17,8 @@ mod calls;
 mod cond;
 mod ctx;
 mod decls;
+mod exceptions;
+mod flow;
 mod idents;
 mod preamble;
 mod stmt;
@@ -27,6 +29,7 @@ use decls::{
     emit_catch, emit_import_aliases, emit_import_decls, emit_imported, emit_method_decls,
     emit_params, emit_result_decl, emit_result_ret, emit_type_decls,
 };
+use flow::Flow;
 pub(crate) use idents::group_method_ident;
 use preamble::emit_preamble;
 use stmt::emit_stmts;
@@ -60,8 +63,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     // The `Emitter::build(..)` expression (the body itself). Lowering records
     // what the preamble must resolve.
     let build = if let Some(exc) = &mb.exception {
-        let leave = quote!(::hao::dotnet::il::OpCode::Leave);
-        let stmts = emit_stmts(&mb.body, &leave, false, &ctx);
+        let stmts = emit_stmts(&mb.body, Flow::body(true), &ctx);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
@@ -75,8 +77,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
             })
         }}
     } else {
-        let leave = quote!(::hao::dotnet::il::OpCode::Br);
-        let stmts = emit_stmts(&mb.body, &leave, false, &ctx);
+        let stmts = emit_stmts(&mb.body, Flow::body(false), &ctx);
         quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params

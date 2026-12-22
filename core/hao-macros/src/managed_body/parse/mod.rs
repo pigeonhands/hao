@@ -7,6 +7,7 @@ use super::model::{Catch, ManagedBody, ThisParam};
 use crate::type_token::TypeToken;
 
 mod decls;
+mod exceptions;
 mod expr;
 mod let_stmt;
 mod rhs;
@@ -26,6 +27,9 @@ pub(super) mod kw {
     syn::custom_keyword!(result);
     syn::custom_keyword!(body);
     syn::custom_keyword!(catch);
+    syn::custom_keyword!(finally);
+    syn::custom_keyword!(fault);
+    syn::custom_keyword!(throw);
     syn::custom_keyword!(from_class);
     syn::custom_keyword!(module);
     syn::custom_keyword!(import);

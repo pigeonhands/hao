@@ -4,7 +4,7 @@
 
 use syn::Ident;
 
-use super::model::{Stmt, Target};
+use super::model::{Cleanup, Stmt, Target};
 use crate::type_token::TypeToken;
 
 impl Stmt {
@@ -25,8 +25,11 @@ impl Stmt {
             },
             Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
             Stmt::InitArray { .. }
-            | Stmt::Return(_)
+            | Stmt::Return(..)
             | Stmt::Continue(_)
+            | Stmt::Break(_)
+            | Stmt::Throw { .. }
+            | Stmt::Try(_)
             | Stmt::For { .. }
             | Stmt::Loop { .. }
             | Stmt::While { .. }
@@ -55,11 +58,27 @@ impl Stmt {
                 }
                 blocks
             }
+            Stmt::Try(statement) => {
+                let mut blocks = vec![statement.body.as_slice()];
+                blocks.extend(
+                    statement
+                        .catches
+                        .iter()
+                        .map(|clause| clause.body.as_slice()),
+                );
+                match &statement.cleanup {
+                    Some(Cleanup::Finally(block) | Cleanup::Fault(block)) => blocks.push(block),
+                    None => {}
+                }
+                blocks
+            }
             Stmt::Bind { .. }
             | Stmt::Construct { .. }
             | Stmt::InitArray { .. }
-            | Stmt::Return(_)
+            | Stmt::Return(..)
             | Stmt::Continue(_)
+            | Stmt::Break(_)
+            | Stmt::Throw { .. }
             | Stmt::Raw { .. } => Vec::new(),
         }
     }
