@@ -842,7 +842,9 @@ Runnable, each building its module in memory with `hao`:
 - `cargo run -p hao-vm --example evaluate` — abstract emulation and concrete interpretation.
 - `cargo run -p hao-vm --release --example corpus -- <assembly.dll>` — run every method of an
   assembly on default arguments, sandboxed, and rank why runs stop: a measured list of what to
-  model next. `--method Type::Name` prints one method's report.
+  model next. An abstract type's methods run on a concrete subclass, and a throw that goes away
+  when the inputs are `Unknown` is listed apart, as caused by the made-up inputs.
+  `--method Type::Name` prints one method's report.
 - `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
 - `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
   opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see

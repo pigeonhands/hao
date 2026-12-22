@@ -4,6 +4,13 @@
 //! sandboxed (no file or network access, no P/Invoke), with a fresh static
 //! store and a step limit. A panic is a VM bug: those are listed by method.
 //!
+//! An abstract type's instance methods run on its first concrete subclass in
+//! the module (.NET never makes an instance of the abstract type itself).
+//! When a run throws, it runs again with every argument and every field of
+//! `this` `Unknown`. A throw that goes away (the rerun returns, or stops at a
+//! branch on an input before reaching it) came from the harness's own
+//! made-up inputs and is listed apart from the rest.
+//!
 //! Run with:
 //! `cargo run -p hao-vm --release --example corpus -- <assembly.dll> [--steps N] [--top N]
 //! [--type Namespace.Type] [--method Type::Name]`
@@ -11,6 +18,10 @@
 //! `--type` runs only the methods of types whose full name contains the text;
 //! `--method` runs only methods whose `Namespace.Type::Name` contains it, and
 //! prints each one's report.
+
+// The subclass map's `Entry` keys hash/compare by pointer identity, so their
+// interior mutability is irrelevant.
+#![allow(clippy::mutable_key_type)]
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -89,28 +100,112 @@ impl Tally {
     }
 }
 
-/// The arguments a method runs on: `this` and each parameter's default.
-fn arguments_of(method: &Entry<Method>) -> Vec<Value> {
+/// What the made-up inputs of a run are.
+#[derive(Clone, Copy)]
+enum Inputs {
+    /// Each parameter's default (`null` for a reference) and a fresh `this`
+    /// whose fields read as their zero.
+    Defaults,
+    /// `Unknown` for every parameter and every field of `this`: a made-up zero
+    /// can divide by zero as a made-up `null` can be dereferenced.
+    Unknown,
+}
+
+/// Whether instances of `ty` can't exist: an interface, or an abstract class.
+fn is_abstract(ty: &Entry<TypeDef>) -> bool {
+    let t = ty.get();
+    t.is_interface() || t.flags.contains(TypeAttributes::Abstract)
+}
+
+/// For each abstract in-module type, the first closed concrete type of the
+/// module that derives from it.
+fn concrete_subclasses(module: &Module) -> HashMap<Entry<TypeDef>, Entry<TypeDef>> {
+    let mut subclasses = HashMap::new();
+    for ty in module.all_types() {
+        if is_abstract(&ty) || !is_closed_type(Some(ty.clone())) {
+            continue;
+        }
+        let mut base = ty
+            .get()
+            .extends
+            .as_ref()
+            .and_then(|b| b.resolve_definition());
+        while let Some(ancestor) = base {
+            if is_abstract(&ancestor) {
+                subclasses
+                    .entry(ancestor.clone())
+                    .or_insert_with(|| ty.clone());
+            }
+            base = ancestor
+                .get()
+                .extends
+                .as_ref()
+                .and_then(|b| b.resolve_definition());
+        }
+    }
+    subclasses
+}
+
+/// The `this` of an instance method of `declaring`: a fresh instance of it,
+/// or of its concrete subclass when it is abstract. `None` when it is
+/// abstract and the module has no concrete subclass of it.
+fn this_object(
+    declaring: Entry<TypeDef>,
+    subclasses: &HashMap<Entry<TypeDef>, Entry<TypeDef>>,
+    inputs: Inputs,
+) -> Option<Value> {
+    let ty = if is_abstract(&declaring) {
+        subclasses.get(&declaring)?.clone()
+    } else {
+        declaring
+    };
+    let mut state = ObjectState::new(ty.clone());
+    if let Inputs::Unknown = inputs {
+        let mut level = Some(ty);
+        while let Some(current) = level {
+            for field in current.get().fields.iter().filter(|f| !f.get().is_static()) {
+                state.store(field, Value::Unknown);
+            }
+            level = current
+                .get()
+                .extends
+                .as_ref()
+                .and_then(|b| b.resolve_definition());
+        }
+    }
+    Some(state.into_object())
+}
+
+/// The arguments a method runs on: `this`, then a value for each parameter.
+/// `None` when `this` can't be made (see [`this_object`]).
+fn arguments_of(
+    method: &Entry<Method>,
+    subclasses: &HashMap<Entry<TypeDef>, Entry<TypeDef>>,
+    inputs: Inputs,
+) -> Option<Vec<Value>> {
     let m = method.get();
     let mut values = Vec::new();
     if m.signature.has_this() {
-        let declaring = m.declaring_type.upgrade();
-        values.push(match declaring {
-            Some(ty) => ObjectState::new(ty).into_object(),
+        values.push(match m.declaring_type.upgrade() {
+            Some(ty) => this_object(ty, subclasses, inputs)?,
             None => Value::Unknown,
         });
     }
-    values.extend(m.signature.params.iter().map(Value::default_of));
-    values
+    values.extend(m.signature.params.iter().map(|param| match inputs {
+        Inputs::Defaults => Value::default_of(param),
+        Inputs::Unknown => Value::Unknown,
+    }));
+    Some(values)
 }
 
 /// Whether a method can be run without choosing type arguments.
 fn is_closed(method: &Entry<Method>) -> bool {
     let m = method.get();
-    let mut ty = m.declaring_type.upgrade();
-    if !m.generic_params.is_empty() {
-        return false;
-    }
+    m.generic_params.is_empty() && is_closed_type(m.declaring_type.upgrade())
+}
+
+/// Whether neither `ty` nor a type it is nested in is generic.
+fn is_closed_type(mut ty: Option<Entry<TypeDef>>) -> bool {
     while let Some(t) = ty {
         if !t.get().generic_params.is_empty() {
             return false;
@@ -120,8 +215,7 @@ fn is_closed(method: &Entry<Method>) -> bool {
     true
 }
 
-fn run(method: &Entry<Method>, steps: usize) -> (Outcome, Option<VmReport>) {
-    let args = arguments_of(method);
+fn run(method: &Entry<Method>, args: &[Value], steps: usize) -> (Outcome, Option<VmReport>) {
     let opts = VmOptions {
         limits: VmLimits {
             steps,
@@ -132,7 +226,7 @@ fn run(method: &Entry<Method>, steps: usize) -> (Outcome, Option<VmReport>) {
         ..VmOptions::default()
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        run_method_reported_with(method, &args, &mut StaticStore::new(), opts)
+        run_method_reported_with(method, args, &mut StaticStore::new(), opts)
     }));
     match result {
         Err(payload) => {
@@ -171,6 +265,21 @@ fn run(method: &Entry<Method>, steps: usize) -> (Outcome, Option<VmReport>) {
     }
 }
 
+/// Whether `method` still throws `exception` when its arguments and the
+/// fields of `this` are `Unknown`: when it doesn't, the first throw
+/// came from the harness's made-up `null`s and zeros.
+fn throws_without_inputs(
+    method: &Entry<Method>,
+    subclasses: &HashMap<Entry<TypeDef>, Entry<TypeDef>>,
+    exception: &str,
+    steps: usize,
+) -> bool {
+    let Some(inputs) = arguments_of(method, subclasses, Inputs::Unknown) else {
+        return true;
+    };
+    matches!(run(method, &inputs, steps).0, Outcome::Threw(ty) if ty == exception)
+}
+
 fn main() {
     let args = match arguments() {
         Ok(args) => args,
@@ -190,9 +299,11 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
 
     let (mut returned, mut returned_unknown, mut limits, mut not_interpretable) = (0, 0, 0, 0);
-    let (mut open_generic, mut no_body) = (0, 0);
+    let (mut open_generic, mut no_body, mut no_instance) = (0, 0, 0);
+    let subclasses = concrete_subclasses(&module);
     let mut stops = Tally::default();
     let mut thrown = Tally::default();
+    let mut thrown_by_inputs = Tally::default();
     let mut panics = Tally::default();
     let mut unmodeled = Tally::default();
     for ty in module.all_types() {
@@ -217,7 +328,11 @@ fn main() {
                 open_generic += 1;
                 continue;
             }
-            let (outcome, report) = run(&method, args.steps);
+            let Some(inputs) = arguments_of(&method, &subclasses, Inputs::Defaults) else {
+                no_instance += 1;
+                continue;
+            };
+            let (outcome, report) = run(&method, &inputs, args.steps);
             if let Some(report) = &report {
                 for call in &report.unmodeled_calls {
                     unmodeled.add(call.to_string(), &name);
@@ -229,7 +344,13 @@ fn main() {
             match outcome {
                 Outcome::Returned { known: true } => returned += 1,
                 Outcome::Returned { known: false } => returned_unknown += 1,
-                Outcome::Threw(ty) => thrown.add(ty, &name),
+                Outcome::Threw(ty) => {
+                    if throws_without_inputs(&method, &subclasses, &ty, args.steps) {
+                        thrown.add(ty, &name)
+                    } else {
+                        thrown_by_inputs.add(ty, &name)
+                    }
+                }
                 Outcome::Stopped(site) => stops.add(site, &name),
                 Outcome::Limit => limits += 1,
                 Outcome::NotInterpretable => not_interpretable += 1,
@@ -239,20 +360,29 @@ fn main() {
     }
 
     let stopped: usize = stops.0.values().map(|(count, _)| count).sum();
-    let threw: usize = thrown.0.values().map(|(count, _)| count).sum();
+    let threw_by_inputs: usize = thrown_by_inputs.0.values().map(|(count, _)| count).sum();
+    let threw: usize = thrown.0.values().map(|(count, _)| count).sum::<usize>() + threw_by_inputs;
     let panicked: usize = panics.0.values().map(|(count, _)| count).sum();
     let ran = returned + returned_unknown + stopped + threw + limits + not_interpretable + panicked;
     println!("{}: {ran} methods run", args.assembly);
     println!("  returned a known value            {returned}");
     println!("  returned, result void or unknown  {returned_unknown}");
     println!("  threw                             {threw}");
+    println!("    because of a default input      {threw_by_inputs}");
     println!("  stopped                           {stopped}");
     println!("  step/depth limit                  {limits}");
     println!("  not interpretable                 {not_interpretable}");
     println!("  panicked                          {panicked}");
-    println!("  skipped: {open_generic} open generic, {no_body} without a body");
+    println!(
+        "  skipped: {open_generic} open generic, {no_body} without a body, \
+         {no_instance} on an abstract type with no concrete subclass"
+    );
     panics.print("Panics (VM bugs)", args.top);
     stops.print("Where runs stopped", args.top);
     thrown.print("Exceptions left uncaught", args.top);
+    thrown_by_inputs.print(
+        "Exceptions from default inputs (gone when they are Unknown)",
+        args.top,
+    );
     unmodeled.print("BCL calls not modeled (run on as Unknown)", args.top);
 }

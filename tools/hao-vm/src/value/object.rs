@@ -17,7 +17,7 @@ pub struct ObjectState {
     /// The instance's concrete type — drives field identity and virtual dispatch.
     pub ty: Entry<TypeDef>,
     /// Instance-field slots, keyed by field identity (`ptr_eq`); a field never
-    /// stored is [`Value::Unknown`] when read (its default is not modeled).
+    /// stored reads as its zero-initialized default (see [`load`](Self::load)).
     pub fields: Vec<(Entry<Field>, Value)>,
     /// The BCL part of an instance whose type derives from a modeled BCL type
     /// (an in-module exception's `System.Exception` state), set by its base
