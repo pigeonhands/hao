@@ -28,21 +28,23 @@ use hao_vm::Purity;
 /// environment (`Cpus = Environment.ProcessorCount`) or reaches an unmodeled
 /// call stops there.
 ///
-/// Returns the static fields of every type whose `.cctor` did **not** run to
-/// completion (stopped on an unknown branch, an unsupported op, an impure
-/// call, or a throw), plus the fields such a `.cctor` writes: their values in
-/// the store are not sound constants, and the caller never folds them.
+/// Returns the types whose `.cctor` did **not** run to completion (stopped on
+/// an unknown branch, an unsupported op, an impure call, or a throw), with
+/// their static fields plus the fields such a `.cctor` writes: their values
+/// in the store are not sound constants, and the caller never folds them.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 pub(super) fn run_initializers(
     module: &Module,
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
-) -> HashSet<Entry<Field>> {
+) -> Incomplete {
     let cctors: Vec<&Entry<Method>> = methods.iter().filter(|m| m.get().is_cctor()).collect();
     let intrinsics = ModuleIntrinsics::new(resources);
-    let mut incomplete: HashSet<Entry<Field>> = HashSet::new();
+    let mut incomplete = Incomplete::default();
     let mut taint = |owner: &Entry<TypeDef>, cctor: &Entry<Method>| {
+        incomplete.types.insert(owner.clone());
+        let incomplete = &mut incomplete.fields;
         incomplete.extend(owner.get().fields.iter().cloned());
         if let Some(body) = cctor.get().body.as_ref() {
             for insn in &body.instructions {
@@ -91,6 +93,15 @@ pub(super) fn run_initializers(
         }
     }
     incomplete
+}
+
+/// What the initializers that didn't complete left unsettled.
+#[derive(Default)]
+pub(super) struct Incomplete {
+    /// The types whose `.cctor` stopped partway.
+    pub(super) types: HashSet<Entry<TypeDef>>,
+    /// Their static fields, and those their `.cctor`s write.
+    pub(super) fields: HashSet<Entry<Field>>,
 }
 
 /// A [`DebugHook`] that records whether the run reached a `ret` in its top frame

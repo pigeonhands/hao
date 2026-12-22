@@ -1,11 +1,12 @@
 //! Folding reads of invariant statics — readonly scalars and constant-pool
 //! array elements — to the literals the populated static store holds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hao::dotnet::entries::{Entry, Field, Method};
 use hao::dotnet::il::{Const, Instruction, MethodBody, OpCode};
 
+use super::initialization::Initialization;
 use super::mutability::static_field;
 use crate::engine::blocks::Blocks;
 use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
@@ -24,14 +25,22 @@ pub(super) fn fold_readonly_static_scalars(
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
     written: &HashSet<Entry<Field>>,
+    initialization: &Initialization,
 ) -> usize {
     let mut folded = 0usize;
+    // Each field is read from the store once.
+    let mut values: HashMap<Entry<Field>, Option<i32>> = HashMap::new();
     for method in methods {
+        // A field written at runtime isn't a constant, nor is one whose
+        // initialization this method may run during.
+        let is_constant = |field: &Entry<Field>| {
+            !written.contains(field) && !initialization.may_read_early(method, field)
+        };
         method.edit_body(|body| {
             if !body
                 .instructions
                 .iter()
-                .any(|insn| loaded_static(insn).is_some_and(|f| !written.contains(f)))
+                .any(|insn| loaded_static(insn).is_some_and(is_constant))
             {
                 return;
             }
@@ -42,28 +51,16 @@ pub(super) fn fold_readonly_static_scalars(
             for id in blocks.block_ids() {
                 let block = blocks.block_mut(id);
                 for insn in &mut block.instructions {
-                    // A field written at runtime isn't a constant.
-                    if loaded_static(insn).is_none_or(|f| written.contains(f)) {
+                    if !loaded_static(insn).is_some_and(is_constant) {
                         continue;
                     }
-                    let synthetic = MethodBody {
-                        instructions: vec![insn.clone(), Instruction::ret()],
-                        ..Default::default()
+                    let Some(field) = loaded_static(insn).cloned() else {
+                        continue;
                     };
-                    let opts = VmOptions {
-                        host: Host {
-                            intrinsics: &ModuleIntrinsics::new(resources),
-                            ..Host::default()
-                        },
-                        purity: Purity::Strict,
-                        init_types: true,
-                        ..VmOptions::default()
-                    };
-                    if let Some(Value::I32(v)) = interp::Run::body(&synthetic)
-                        .statics(statics)
-                        .options(opts)
-                        .value()
-                    {
+                    let value = *values
+                        .entry(field)
+                        .or_insert_with(|| evaluate_to_i32(vec![insn.clone()], statics, resources));
+                    if let Some(v) = value {
                         *insn = Instruction::ldc_i4(v);
                         changed = true;
                         folded += 1;
@@ -95,9 +92,17 @@ pub(super) fn fold_static_array_reads(
     resources: &dyn ResourceProvider,
     written: &HashSet<Entry<Field>>,
     array_mutated: &HashSet<Entry<Field>>,
+    initialization: &Initialization,
 ) -> usize {
     let mut folded = 0usize;
+    // Each element is read from the store once.
+    let mut elements: HashMap<ElementRead, Option<i32>> = HashMap::new();
     for method in methods {
+        let is_constant = |field: &Entry<Field>| {
+            !written.contains(field)
+                && !array_mutated.contains(field)
+                && !initialization.may_read_early(method, field)
+        };
         method.edit_body(|body| {
             // A read lies within one block, so in consecutive instructions.
             if !body.instructions.windows(3).any(is_constant_index_read) {
@@ -113,32 +118,16 @@ pub(super) fn fold_static_array_reads(
                 let mut i = 0;
                 while i + 2 < code.len() {
                     if is_constant_index_read(&code[i..i + 3])
-                        && static_field(module, &code[i])
-                            .is_none_or(|f| !written.contains(&f) && !array_mutated.contains(&f))
+                        && static_field(module, &code[i]).is_some_and(|f| is_constant(&f))
                     {
-                        let synthetic = MethodBody {
-                            instructions: vec![
-                                code[i].clone(),
-                                code[i + 1].clone(),
-                                code[i + 2].clone(),
-                                Instruction::ret(),
-                            ],
-                            ..Default::default()
+                        let read = ElementRead::of(module, &code[i..i + 3]);
+                        let value = match read {
+                            Some(read) => *elements.entry(read).or_insert_with(|| {
+                                evaluate_to_i32(code[i..i + 3].to_vec(), statics, resources)
+                            }),
+                            None => None,
                         };
-                        let opts = VmOptions {
-                            host: Host {
-                                intrinsics: &ModuleIntrinsics::new(resources),
-                                ..Host::default()
-                            },
-                            purity: Purity::Strict,
-                            init_types: true,
-                            ..VmOptions::default()
-                        };
-                        if let Some(Value::I32(v)) = interp::Run::body(&synthetic)
-                            .statics(statics)
-                            .options(opts)
-                            .value()
-                        {
+                        if let Some(v) = value {
                             code.splice(i..=i + 2, [Instruction::ldc_i4(v)]);
                             changed = true;
                             folded += 1;
@@ -154,6 +143,63 @@ pub(super) fn fold_static_array_reads(
         });
     }
     folded
+}
+
+/// One `ldsfld <array>; ldc.i4 <index>; ldelem.<int>` read: what its value
+/// depends on.
+#[derive(PartialEq, Eq, Hash)]
+struct ElementRead {
+    array: Entry<Field>,
+    index: i32,
+    /// The `ldelem` variant, which decides how the element is widened.
+    read: OpCode,
+}
+
+impl ElementRead {
+    fn of(module: &Module, code: &[Instruction]) -> Option<Self> {
+        let [array, index, read] = code else {
+            return None;
+        };
+        let Some(Const::I4(index)) = index.const_value() else {
+            return None;
+        };
+        Some(Self {
+            array: static_field(module, array)?,
+            index,
+            read: read.opcode,
+        })
+    }
+}
+
+/// Runs `instructions` followed by `ret` against `statics`, for the `i32` it
+/// leaves.
+fn evaluate_to_i32(
+    mut instructions: Vec<Instruction>,
+    statics: &mut StaticStore,
+    resources: &dyn ResourceProvider,
+) -> Option<i32> {
+    instructions.push(Instruction::ret());
+    let body = MethodBody {
+        instructions,
+        ..Default::default()
+    };
+    let opts = VmOptions {
+        host: Host {
+            intrinsics: &ModuleIntrinsics::new(resources),
+            ..Host::default()
+        },
+        purity: Purity::Strict,
+        init_types: true,
+        ..VmOptions::default()
+    };
+    match interp::Run::body(&body)
+        .statics(statics)
+        .options(opts)
+        .value()
+    {
+        Some(Value::I32(value)) => Some(value),
+        _ => None,
+    }
 }
 
 /// The in-module static field `insn` loads, if it is an `ldsfld` of one.

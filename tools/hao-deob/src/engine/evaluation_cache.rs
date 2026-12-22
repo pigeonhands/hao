@@ -96,7 +96,7 @@ impl EvaluationCache {
         }
         let result = evaluate();
         match Reachable::from(method) {
-            Some(reachable) if !(reachable.may_dispatch && reachable.names_module_types) => {
+            Some(reachable) if !reachable.may_enter_unnamed_methods() => {
                 let bodies = reachable
                     .methods
                     .into_iter()

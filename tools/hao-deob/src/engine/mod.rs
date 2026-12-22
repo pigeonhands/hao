@@ -29,6 +29,7 @@ pub mod inline;
 pub mod locals;
 pub mod module_host;
 pub mod proxies;
+pub(crate) mod purity;
 pub mod rename;
 pub mod simplify_expr;
 pub mod vm;

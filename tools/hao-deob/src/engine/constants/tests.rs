@@ -61,7 +61,12 @@ fn memberref_stsfld_counts_as_runtime_write() {
     ));
 
     let methods = module.all_methods();
-    let written = runtime_written_statics(&module, &methods);
+    let written = runtime_written_statics(
+        &module,
+        &methods,
+        &initialization(&module, &methods),
+        &mut HashSet::new(),
+    );
     assert!(
         written.contains(&field),
         "a MemberRef stsfld must mark the resolved FieldDef as runtime-written"
@@ -147,11 +152,11 @@ fn bailed_cctor_taints_its_partial_stores_but_completed_does_not() {
     let incomplete = run_initializers(&module, &methods, &mut statics, &resources);
 
     assert!(
-        incomplete.contains(&f),
+        incomplete.fields.contains(&f),
         "a bailed cctor must taint the static it partially wrote"
     );
     assert!(
-        !incomplete.contains(&f2),
+        !incomplete.fields.contains(&f2),
         "a cctor that ran to ret must not taint its static"
     );
 }
@@ -184,7 +189,12 @@ fn ldsflda_counts_as_runtime_write() {
     ));
 
     let methods = module.all_methods();
-    let written = runtime_written_statics(&module, &methods);
+    let written = runtime_written_statics(
+        &module,
+        &methods,
+        &initialization(&module, &methods),
+        &mut HashSet::new(),
+    );
     assert!(
         written.contains(&field),
         "ldsflda must mark the static as runtime-written"
@@ -219,7 +229,12 @@ fn stelem_marks_static_array_as_mutated() {
     ));
 
     let methods = module.all_methods();
-    let mutated = runtime_mutated_array_statics(&module, &methods);
+    let mutated = runtime_mutated_reference_statics(
+        &module,
+        &methods,
+        &initialization(&module, &methods),
+        &mut HashSet::new(),
+    );
     assert!(
         mutated.contains(&field),
         "stelem into a static array must mark it mutated"
@@ -254,7 +269,12 @@ fn readonly_array_read_is_not_marked_mutated() {
     ));
 
     let methods = module.all_methods();
-    let mutated = runtime_mutated_array_statics(&module, &methods);
+    let mutated = runtime_mutated_reference_statics(
+        &module,
+        &methods,
+        &initialization(&module, &methods),
+        &mut HashSet::new(),
+    );
     assert!(
         !mutated.contains(&field),
         "a read-only pool access must not be flagged mutated"
@@ -288,4 +308,9 @@ fn a_call_left_in_place_is_not_counted() {
 
     assert_eq!(decrypt(&module), 0);
     assert_eq!(caller.get().body, before);
+}
+
+/// The initialization order of `module`.
+fn initialization(module: &Module, methods: &[Entry<Method>]) -> Initialization {
+    Initialization::of(module, methods, method_externally_visible)
 }

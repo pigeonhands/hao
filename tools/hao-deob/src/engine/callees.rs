@@ -29,6 +29,10 @@ pub(crate) struct Reachable {
     /// Whether some reached body may create or name an in-module object or
     /// struct, the only receivers a call can dispatch to in-module code on.
     pub(crate) names_module_types: bool,
+    /// Whether some reached body invokes a delegate: the method it enters is
+    /// whichever one the delegate was made from, which may be none of
+    /// [`methods`](Self::methods) when the delegate comes from a static.
+    pub(crate) invokes_delegate: bool,
 }
 
 impl Reachable {
@@ -40,6 +44,7 @@ impl Reachable {
             methods: HashSet::from([root.clone()]),
             may_dispatch: false,
             names_module_types: false,
+            invokes_delegate: false,
         };
         let mut pending = vec![root.clone()];
         while let Some(method) = pending.pop() {
@@ -61,6 +66,13 @@ impl Reachable {
         Some(reachable)
     }
 
+    /// Whether the evaluation may enter a method [`methods`](Self::methods)
+    /// doesn't hold: an in-module virtual method, chosen by the run-time type
+    /// of a receiver the reached bodies can create or name.
+    pub(crate) fn may_enter_unnamed_methods(&self) -> bool {
+        self.may_dispatch && self.names_module_types
+    }
+
     /// Records what `instruction` may enter, returning the method it names.
     fn note(&mut self, instruction: &Instruction) -> Option<Entry<Method>> {
         self.may_dispatch |= matches!(
@@ -71,6 +83,14 @@ impl Reachable {
             return None;
         };
         let callee = interp::callee_method(token);
+        if matches!(instruction.opcode, OpCode::Call | OpCode::Callvirt) {
+            self.invokes_delegate |= match &callee {
+                Some(callee) => is_delegate_method(callee),
+                // A delegate type of another assembly: its `Invoke` is the
+                // runtime's name for the call.
+                None => instruction.opcode == OpCode::Callvirt && token.name() == "Invoke",
+            };
+        }
         match token {
             MemberToken::TypeDef(_) | MemberToken::TypeSpec(_) => self.names_module_types = true,
             MemberToken::Method(_) | MemberToken::MemberRef(_) | MemberToken::MethodSpec(_) => {
@@ -85,6 +105,17 @@ impl Reachable {
         }
         callee
     }
+}
+
+/// Whether `method` is one the runtime implements on an in-module delegate
+/// type (`Invoke`, `BeginInvoke`, …).
+fn is_delegate_method(method: &Entry<Method>) -> bool {
+    let method = method.get();
+    method.body.is_none()
+        && method
+            .declaring_type
+            .upgrade()
+            .is_some_and(|owner| owner.get().is_delegate())
 }
 
 /// The static in-module method with a body that `instruction` calls directly:

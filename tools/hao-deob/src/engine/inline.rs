@@ -9,13 +9,14 @@
 
 use std::cell::RefCell;
 
-use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
+use hao::dotnet::il::{FlowControl, Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
 use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
 use crate::engine::evaluation_cache::EvaluationCache;
 use crate::engine::interp;
+use crate::engine::purity::{self, StaticReads};
 use crate::engine::value::Value;
 
 /// Resolves the constant a recognized pure call returns, given its (all known)
@@ -56,8 +57,16 @@ pub(crate) fn inline_calls_counting(blocks: &mut Blocks, resolver: &dyn CallReso
         let mut e = Emulator::new(0, num_locals);
         let mut out = Vec::with_capacity(block.instructions.len());
         let mut inlined_in_block = 0;
+        let mut prefixed = false;
         for insn in &block.instructions[..=last_candidate] {
-            if let Some((argc, result)) = try_resolve(&e, insn, resolver) {
+            // A prefix (`tail.`, `constrained.`) and its call stay together.
+            let resolved = if prefixed {
+                None
+            } else {
+                try_resolve(&e, insn, resolver)
+            };
+            prefixed = insn.opcode.flow_control() == FlowControl::Meta;
+            if let Some((argc, result)) = resolved {
                 if let Some(load) = result.load_instruction() {
                     // Discard the computed arguments, then push the constant.
                     for _ in 0..argc {
@@ -118,11 +127,13 @@ fn try_resolve(
 /// arguments — including methods with branches and (bounded) loops, as numeric
 /// constant decoders use.
 ///
-/// The body runs in strict purity mode ([`interp::eval_pure`]): a run that
-/// reaches a call with an effect (console output, …), an environment reader
+/// A call is only replaced by a value that is a function of its arguments
+/// alone. The arguments must be scalars (a callee may write an array or object
+/// it is handed), no body the call may enter may touch a static, and the body
+/// runs in strict purity mode ([`interp::eval_pure`]): a run that reaches a
+/// call with an effect (console output, …), an environment reader
 /// (`Environment.ProcessorCount`, the clock, …), an unmodeled BCL call or a
-/// P/Invoke yields nothing, so a call is only replaced by a value that is a
-/// function of its arguments alone.
+/// P/Invoke yields nothing.
 #[derive(Default)]
 pub struct PureMethodResolver;
 
@@ -131,11 +142,13 @@ impl CallResolver for PureMethodResolver {
         let MemberToken::Method(method) = callee else {
             return None;
         };
-        let method = method.get();
-        if !method.is_static() {
+        if !method.get().is_static()
+            || !purity::are_scalar_arguments(args)
+            || !purity::is_function_of_arguments(method, &StaticReads::None)
+        {
             return None;
         }
-        interp::eval_pure(method.body.as_ref()?, args)
+        interp::eval_pure(method.get().body.as_ref()?, args)
     }
 
     fn may_resolve(&self, callee: &MemberToken) -> bool {
