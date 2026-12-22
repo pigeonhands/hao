@@ -17,10 +17,11 @@ tracing.workspace = true
 hao = { version = "0.0.25", path = "../../core/hao", optional = true }
 native.workspace = true
 
-# `attach` captures a running host by inline-hooking the loader; the hooking
-# crate's trampoline is x86_64-only (Linux and Windows).
+# `attach` and `hook` (the `coreclr` feature) and `rewrite::intercept_assembly`
+# (the `hao` feature) patch native code inline; the hooking crate's trampoline
+# is x86_64-only (Linux and Windows).
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-hooking.workspace = true
+hooking = { workspace = true, optional = true }
 iced-x86 = "1.21"
 
 # `alloc_console` gives a windowed game (no console) somewhere for logs to go.
@@ -65,7 +66,7 @@ required-features = ["coreclr"]
 default = ["coreclr"]
 coreclr = ["hao"]
 # `Runtime::load_module` for modules built or edited with hao.
-hao = ["dep:hao"]
+hao = ["dep:hao", "dep:hooking"]
 mono = ["dep:hao"]
 reflect = ["dep:facet", "hao?/reflect"]
 

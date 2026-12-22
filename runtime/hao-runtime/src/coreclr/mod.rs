@@ -12,7 +12,7 @@ mod method_cache;
 mod objects;
 
 use std::{
-    ffi::{c_char, c_void},
+    ffi::c_void,
     path::Path,
     ptr,
     sync::{
@@ -35,7 +35,7 @@ use crate::math::{Vector2, Vector3};
 #[cfg(windows)]
 pub(crate) type CharT = u16;
 #[cfg(not(windows))]
-pub(crate) type CharT = c_char;
+pub(crate) type CharT = std::ffi::c_char;
 
 /// Encodes a string as a nul-terminated `char_t` array.
 pub(crate) fn wide(value: &str) -> Vec<CharT> {

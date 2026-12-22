@@ -201,6 +201,7 @@ pub fn hook_scene_tree(lib_name: &str) {
 
 /// Records that the GodotSharp IL rewrite succeeded: the rewritten method
 /// calls [`hao_godot_tick`] itself, so no native hook is needed.
+#[cfg(any(test, all(unix, target_arch = "x86_64")))]
 fn mark_scene_tree_patched() {
     SCENE_TREE_PATCHED.store(true, Ordering::SeqCst);
     mark_pump_active();

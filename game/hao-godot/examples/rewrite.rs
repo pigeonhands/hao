@@ -15,6 +15,11 @@
 //! #   HAO_REWRITE_TYPE=Namespace.MainNode HAO_REWRITE_METHOD=_Process \
 //! #   LD_PRELOAD=.../target/release/examples/librewrite.so %command%
 //! ```
+//!
+//! Linux x86-64 only, like [`hao_runtime::rewrite::intercept_assembly`]:
+//! elsewhere this builds to an empty library.
+
+#![cfg(all(unix, target_arch = "x86_64"))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
