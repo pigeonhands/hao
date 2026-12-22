@@ -160,9 +160,26 @@ impl<'c> IntrinsicCall<'c> {
     }
 
     /// Calls `method` on `receiver` (for an instance method; a struct's by
-    /// a pointer to it) with `args`, as a `call` would: how an async
-    /// builder runs its state machine's `MoveNext`.
-    pub(crate) fn call_method(
+    /// a pointer to it) with `args`, as a `call` would: exactly the method
+    /// named, with no virtual dispatch. An in-module method's IL is
+    /// interpreted; a BCL method reaches its intrinsic. The callback shares
+    /// the run's statics, step budget and call depth.
+    ///
+    /// ```
+    /// use hao::dotnet::il::MemberToken;
+    /// use hao_vm::{Intrinsic, IntrinsicCall, Invoked, Value};
+    ///
+    /// /// Answers a call with what the module's own `helper(int)` returns.
+    /// fn through_helper(call: &mut IntrinsicCall<'_>, helper: MemberToken) -> Intrinsic {
+    ///     let args = call.pop_args();
+    ///     match call.call_method(helper, None, &args) {
+    ///         Invoked::Value(value) => Intrinsic::Value(value),
+    ///         Invoked::Threw(thrown) => Intrinsic::Threw(thrown),
+    ///         _ => Intrinsic::Unevaluable,
+    ///     }
+    /// }
+    /// ```
+    pub fn call_method(
         &mut self,
         method: MemberToken,
         receiver: Option<Value>,
@@ -173,6 +190,23 @@ impl<'c> IntrinsicCall<'c> {
         };
         self.called_back = true;
         reentry.call(method, receiver, args)
+    }
+
+    /// Calls the virtual `method` on `receiver` with `args`, as a `callvirt`
+    /// would: the override the receiver's type has for it runs, or `method`
+    /// itself when there is none. A null `receiver` throws
+    /// `NullReferenceException`.
+    pub fn call_virtual(
+        &mut self,
+        method: MemberToken,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        self.called_back = true;
+        reentry.call_virtual(method, receiver, args)
     }
 
     /// Runs `newobj constructor` on `args` (an in-module type's constructor,

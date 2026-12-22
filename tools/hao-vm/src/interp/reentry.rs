@@ -26,6 +26,36 @@ impl Reentry<'_> {
         receiver: Option<Value>,
         args: &[Value],
     ) -> Invoked {
+        self.call_as(OpCode::Call, method, receiver, args)
+    }
+
+    /// Calls the virtual `method` on `receiver` with `args`, dispatched on
+    /// the receiver's type.
+    pub(crate) fn call_virtual(
+        &mut self,
+        method: MemberToken,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Invoked {
+        if matches!(receiver, Value::Null) {
+            return Invoked::Threw(Thrown {
+                exception: crate::intrinsics::exceptions::runtime(
+                    hao::prelude::well_known::SystemType::NullReferenceException,
+                ),
+                pending: Vec::new(),
+            });
+        }
+        self.call_as(OpCode::Callvirt, method, Some(receiver.clone()), args)
+    }
+
+    /// Makes the call `opcode` (`call` or `callvirt`) of `method` makes.
+    fn call_as(
+        &mut self,
+        opcode: OpCode,
+        method: MemberToken,
+        receiver: Option<Value>,
+        args: &[Value],
+    ) -> Invoked {
         let returns = method.with_method_sig(|sig| !sig.ret.is_void()) == Some(true);
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
         emu.concrete = true;
@@ -38,7 +68,7 @@ impl Reentry<'_> {
         for value in receiver.into_iter().chain(args.iter().cloned()) {
             emu.push(value.value_copy());
         }
-        let insn = Instruction::new(OpCode::Call, Operand::Token(method));
+        let insn = Instruction::new(opcode, Operand::Token(method));
         let mut pending = Vec::new();
         let mut ctx = Ctx {
             opts: self.run.opts,
