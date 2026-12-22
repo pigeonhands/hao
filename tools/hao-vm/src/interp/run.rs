@@ -181,8 +181,12 @@ fn failure(report: VmReport, on_missing: OnMissing) -> VmError {
     if report.stopped {
         return VmError::Stopped;
     }
-    if let Some(exception) = report.thrown {
-        return VmError::Threw(exception);
+    if let (Some(description), Some(exception)) = (report.thrown.clone(), report.exception.clone())
+    {
+        return VmError::Threw {
+            description,
+            exception,
+        };
     }
     if let Some(limit) = report.limit_hit {
         return VmError::LimitExceeded(limit);
@@ -197,7 +201,7 @@ fn failure(report: VmReport, on_missing: OnMissing) -> VmError {
         // A disabled opcode under the `Error` policy surfaces loudly; under
         // `Bail` it is an ordinary "couldn't fold".
         Some(opcode) if on_missing == OnMissing::Error => VmError::MissingCapability(opcode),
-        _ => VmError::Unresolved(report),
+        _ => VmError::Unresolved(Box::new(report)),
     }
 }
 

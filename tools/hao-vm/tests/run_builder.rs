@@ -65,9 +65,23 @@ fn a_bare_body_explains_what_stopped_it() {
         e.ldstr("boom").newobj(new_exception).op(OpCode::Throw);
     });
     match Run::body(&throws).explained() {
-        Err(VmError::Threw(what)) => assert_eq!(what, "System.Exception: boom"),
+        Err(VmError::Threw {
+            description,
+            exception,
+        }) => {
+            assert_eq!(description, "System.Exception: boom");
+            // The exception itself, as a handler in the run would have caught it.
+            assert!(matches!(exception, Value::Native(_)), "{exception:?}");
+        }
         other => panic!("{other:?}"),
     }
+    let (value, report) = Run::body(&throws).reported().unwrap();
+    assert_eq!(value, None);
+    assert_eq!(report.thrown.as_deref(), Some("System.Exception: boom"));
+    assert!(matches!(report.exception, Some(Value::Native(_))));
+    // A failed run is an error like any other.
+    let error: Box<dyn std::error::Error> = Box::new(Run::body(&throws).explained().unwrap_err());
+    assert_eq!(error.to_string(), "threw System.Exception: boom");
 
     let spins = MethodBody {
         instructions: vec![Instruction::br(hao::dotnet::il::Label(0))],

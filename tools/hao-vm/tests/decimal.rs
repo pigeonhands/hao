@@ -93,7 +93,10 @@ fn operation(name: &str) -> (WellKnownMethod, usize, &'static [i32], Result_) {
 fn text_of(value: Result<Value, VmError>, kind: Result_) -> String {
     let value = match value {
         Ok(value) => value,
-        Err(VmError::Threw(exception)) => {
+        Err(VmError::Threw {
+            description: exception,
+            ..
+        }) => {
             let name = exception.split(':').next().unwrap_or_default();
             return format!("!{}", name.trim_start_matches("System."));
         }

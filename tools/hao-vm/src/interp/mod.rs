@@ -97,6 +97,11 @@ pub struct VmReport {
     /// Set when an exception left the method no handler caught, described as
     /// `System.FormatException: bad input`.
     pub thrown: Option<String>,
+    /// The exception [`thrown`](Self::thrown) describes, as a `catch` in the
+    /// run would have received it: a modeled BCL exception, or an instance of
+    /// an in-module exception class.
+    #[cfg_attr(feature = "reflect", facet(opaque))]
+    pub exception: Option<Value>,
     /// Things the run did that are allowed but likely mistakes, in the order
     /// encountered. They don't stop the run.
     pub warnings: Vec<VmWarning>,
@@ -248,7 +253,7 @@ pub enum VmError {
     NotInterpretable,
     /// Interpretation bailed or left only an `Unknown` value; `report` lists the
     /// unmodeled calls encountered along the way.
-    Unresolved(VmReport),
+    Unresolved(Box<VmReport>),
     /// A debugger ([`Host::debug`]) stopped the run.
     Stopped,
     /// The run exceeded a resource limit (non-terminating loop, runaway
@@ -260,9 +265,13 @@ pub enum VmError {
     /// The run reached an opcode the VM doesn't model (see
     /// [`VmReport::not_modeled`]).
     NotModeled(OpCode),
-    /// The method threw an exception it doesn't catch, described as
-    /// `System.FormatException: bad input`.
-    Threw(String),
+    /// The method threw an exception it doesn't catch.
+    Threw {
+        /// The exception as `System.FormatException: bad input`.
+        description: String,
+        /// The exception itself (see [`VmReport::exception`]).
+        exception: Value,
+    },
     /// The run was refused something its [`Purity`] rules out, or wrote a
     /// static with no store to keep it (see [`VmReport::impurity`]).
     Impure(Impurity),
@@ -279,7 +288,7 @@ impl std::fmt::Display for VmError {
                 Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
                 Limit::HeapBytes => f.write_str("exceeded the heap budget"),
             },
-            VmError::Threw(exception) => write!(f, "threw {exception}"),
+            VmError::Threw { description, .. } => write!(f, "threw {description}"),
             VmError::Impure(impurity) => write!(f, "not pure: {impurity}"),
             VmError::MissingCapability(op) => {
                 write!(f, "opcode `{op}` is not enabled in this VM")
@@ -302,6 +311,8 @@ impl std::fmt::Display for VmError {
         }
     }
 }
+
+impl std::error::Error for VmError {}
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
@@ -547,6 +558,7 @@ fn run_top(
         Exit::Throw(exception, pending) => {
             if finish_all(pending, run) {
                 run.report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
+                run.report.exception = Some(exception);
             }
             None
         }

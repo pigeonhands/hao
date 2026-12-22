@@ -125,9 +125,10 @@ pub fn span_ticks(value: Result<Value, VmError>) -> i64 {
 /// The type of the exception a run left uncaught.
 pub fn thrown(value: Result<Value, VmError>) -> String {
     match value {
-        Err(VmError::Threw(exception)) => {
-            exception.split(':').next().unwrap_or_default().to_owned()
-        }
+        Err(VmError::Threw {
+            description: exception,
+            ..
+        }) => exception.split(':').next().unwrap_or_default().to_owned(),
         other => panic!("no exception: {other:?}"),
     }
 }

@@ -290,7 +290,8 @@ fn unmodeled_calls_name_catalog_methods_by_their_catalog_entry() {
         ..VmOptions::default()
     };
     let report = match run_method_reported_with(&method, &[], &mut StaticStore::new(), opts) {
-        Ok((_, report)) | Err(VmError::Unresolved(report)) => report,
+        Ok((_, report)) => report,
+        Err(VmError::Unresolved(report)) => *report,
         Err(other) => panic!("{other}"),
     };
     assert_eq!(

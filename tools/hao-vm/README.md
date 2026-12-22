@@ -719,9 +719,11 @@ range (`IndexOutOfRangeException`).
 
 `catch (Exception)` and `catch (object)` take any exception, even one whose value the VM doesn't
 know, such as the result of an unmodeled call. A more specific `catch` stops the run on such an
-exception, since the VM can't tell whether it matches. An exception nothing catches makes the
-`*_explained` entry points return `VmError::Threw`, describing it as
-`System.InvalidOperationException: boom`.
+exception, since the VM can't tell whether it matches. An exception nothing catches makes
+`Run::explained` return `VmError::Threw { description, exception }`: its description
+(`System.InvalidOperationException: boom`) and the exception value itself, which
+`VmReport::thrown` and `VmReport::exception` hold as well. `VmError` implements
+`std::error::Error`.
 
 ## Math and conversions
 

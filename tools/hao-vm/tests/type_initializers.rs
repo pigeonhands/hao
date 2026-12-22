@@ -139,7 +139,7 @@ fn an_initializer_that_throws_makes_every_use_of_the_type_throw() {
     let read_written = f.reader(&f.written.clone());
     let mut statics = StaticStore::new();
     let threw = |result| match result {
-        Err(VmError::Threw(description)) => description,
+        Err(VmError::Threw { description, .. }) => description,
         other => panic!("expected a throw, got {other:?}"),
     };
     assert_eq!(
@@ -176,7 +176,9 @@ fn calling_a_method_of_a_type_whose_initializer_threw_throws() {
     );
     let mut statics = StaticStore::new();
     match f.run(&call, &mut statics) {
-        Err(VmError::Threw(description)) => assert_eq!(description, TYPE_INITIALIZATION_FAILED),
+        Err(VmError::Threw { description, .. }) => {
+            assert_eq!(description, TYPE_INITIALIZATION_FAILED)
+        }
         other => panic!("expected a throw, got {other:?}"),
     }
 }
@@ -205,7 +207,7 @@ fn a_type_initialization_exception_is_caught_as_an_exception_and_a_system_except
     let mut statics = StaticStore::new();
     assert!(matches!(
         f.run(&guarded, &mut statics),
-        Err(VmError::Threw(_))
+        Err(VmError::Threw { .. })
     ));
 }
 

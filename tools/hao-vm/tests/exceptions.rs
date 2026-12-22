@@ -335,7 +335,10 @@ fn an_uncaught_exception_is_reported() {
         e.op(OpCode::Throw);
     });
     match run_method_explained(&m, &[Value::I32(0)]) {
-        Err(VmError::Threw(exception)) => {
+        Err(VmError::Threw {
+            description: exception,
+            ..
+        }) => {
             assert_eq!(exception, "System.InvalidOperationException: boom")
         }
         other => panic!("expected an uncaught exception, got {other:?}"),
