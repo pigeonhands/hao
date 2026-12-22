@@ -30,6 +30,7 @@ mod error;
 pub mod game;
 pub mod generate;
 mod image_bytes;
+mod image_index;
 pub mod metadata;
 #[cfg(feature = "reflect")]
 pub mod reflect;

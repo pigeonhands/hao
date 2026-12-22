@@ -314,7 +314,14 @@ impl Binary {
     /// token (RID = token & 0xFFFFFF, 1-based).
     pub fn method_pointer(&self, image_name: &str, token: u32) -> Option<u64> {
         let code = self.code_registration.as_ref()?;
-        let module = code.modules.iter().find(|m| m.name == image_name)?;
+        let module = code.modules.iter().position(|m| m.name == image_name)?;
+        self.method_pointer_in_module(module, token)
+    }
+
+    /// Like [`method_pointer`](Self::method_pointer), for the code module at
+    /// `module_index` in [`CodeRegistration::modules`].
+    pub(crate) fn method_pointer_in_module(&self, module_index: usize, token: u32) -> Option<u64> {
+        let module = self.code_registration.as_ref()?.modules.get(module_index)?;
         let rid = (token & 0x00FF_FFFF) as usize;
         if rid == 0 {
             return None;

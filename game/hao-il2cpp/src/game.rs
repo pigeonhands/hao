@@ -35,6 +35,7 @@ use crate::{
     error::{Error, Result},
     generate::{generate, GeneratedAssembly},
     image_bytes::ImageBytes,
+    image_index::ImageIndex,
     metadata::{
         FieldDefinition, Metadata, MethodDefinition, ParameterDefinition, PropertyDefinition,
         TypeDefinition, TypeDefinitionIndex,
@@ -48,6 +49,7 @@ pub struct Game {
     binary: Binary,
     image_bytes: ImageBytes,
     by_name: HashMap<String, TypeDefinitionIndex>,
+    image_index: ImageIndex,
 }
 
 impl Game {
@@ -112,11 +114,13 @@ impl Game {
         let by_name = (0..metadata.type_definitions.len() as TypeDefinitionIndex)
             .map(|i| (metadata.type_full_name(i), i))
             .collect();
+        let image_index = ImageIndex::of_game(&metadata, &binary);
         Self {
             metadata,
             binary,
             image_bytes,
             by_name,
+            image_index,
         }
     }
 
@@ -188,13 +192,9 @@ impl Game {
     /// it has no code (abstract, generic or stripped) or `CodeRegistration`
     /// wasn't found.
     pub fn method_pointer(&self, method: &MethodDefinition) -> Option<u64> {
-        let image = self.metadata.images.iter().find(|img| {
-            let start = img.type_start;
-            let end = start + img.type_count as i32;
-            method.declaring_type >= start && method.declaring_type < end
-        })?;
-        let name = self.metadata.image_name(image);
-        self.binary.method_pointer(name, method.token)
+        let image = self.image_index.image_of_type(method.declaring_type)?;
+        let module = self.image_index.module_of_image(image)?;
+        self.binary.method_pointer_in_module(module, method.token)
     }
 }
 
@@ -236,11 +236,10 @@ impl<'g> TypeView<'g> {
     /// The assembly the type is in, e.g. `Assembly-CSharp.dll`.
     pub fn image_name(&self) -> &'g str {
         let metadata = &self.game.metadata;
-        metadata
-            .images
-            .iter()
-            .find(|i| metadata.image_types(i).contains(&self.index))
-            .map_or("", |i| metadata.image_name(i))
+        self.game
+            .image_index
+            .image_of_type(self.index)
+            .map_or("", |image| metadata.image_name(&metadata.images[image]))
     }
 
     /// `TypeAttributes` flags.

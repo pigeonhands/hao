@@ -165,3 +165,23 @@ fn properties_and_interfaces() {
         .interface_names()
         .is_empty());
 }
+
+#[test]
+fn a_method_and_a_type_find_their_image() {
+    let Some(game) = game() else { return };
+    let metadata = game.metadata();
+    let mut with_code = 0;
+    for image in &metadata.images {
+        let image_name = metadata.image_name(image);
+        for index in metadata.image_types(image) {
+            let ty = game.types().nth(index as usize).unwrap();
+            assert_eq!(ty.image_name(), image_name, "{}", ty.full_name());
+            for method in metadata.type_methods(ty.definition()) {
+                let expected = game.binary().method_pointer(image_name, method.token);
+                assert_eq!(game.method_pointer(method), expected);
+                with_code += usize::from(expected.is_some());
+            }
+        }
+    }
+    assert!(with_code > 0, "no method has code");
+}
