@@ -4,7 +4,9 @@
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Instruction, MethodBody};
 
-use super::{builtin_step, eh, Ctx, Exit, Instantiation, Limit, RunCtx, Step, StopSite, VmReport};
+use super::{
+    builtin_step, eh, Ctx, Exit, Instantiation, Limit, RunCtx, Step, StopSite, TypeUses, VmReport,
+};
 use crate::debug::{DebugAction, Frame};
 use crate::emul::Emulator;
 use crate::statics::TypeInit;
@@ -29,6 +31,9 @@ pub(crate) struct FrameState<'b> {
 pub(crate) struct FrameSetup {
     pub(crate) varargs: Vec<(hao::dotnet::signature::TypeSig, Value)>,
     pub(crate) generics: Instantiation,
+    /// Whether the frame is a constructor's that `newobj` runs over a new
+    /// instance.
+    pub(crate) creates_instance: bool,
 }
 
 /// A frame an exception left, thrown at `throw_pc`, before its `finally` and
@@ -122,6 +127,7 @@ pub(crate) fn run_initializer(
     let setup = FrameSetup {
         varargs: Vec::new(),
         generics,
+        creates_instance: false,
     };
     let exit = run_frame_with(Some(cctor), body, Vec::new(), setup, run, depth);
     match exit {
@@ -149,6 +155,7 @@ pub(super) fn run_top(
     let setup = FrameSetup {
         varargs: Vec::new(),
         generics,
+        creates_instance: false,
     };
     match run_frame_with(method, body, args.to_vec(), setup, run, 0) {
         Exit::Return(value) => Some(value),
@@ -182,7 +189,12 @@ pub(crate) fn run_frame_with(
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
                 let type_args = &setup.generics.type_args;
-                match crate::statics::ensure_init(&ty, type_args, run, depth) {
+                let uses = if setup.creates_instance {
+                    TypeUses::INSTANCE_CREATED
+                } else {
+                    TypeUses::METHOD_ENTERED
+                };
+                match crate::statics::ensure_init(&ty, type_args, uses, run, depth) {
                     TypeInit::Ready => {}
                     TypeInit::Threw(exception) => return Exit::Throw(exception, Vec::new()),
                     TypeInit::Stopped => return Exit::Bail,

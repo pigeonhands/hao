@@ -1,11 +1,11 @@
 //! `VmOptions::record_statics`: a run's report lists the statics it read and
 //! the types it used.
 
-use hao::dotnet::il::{Emitter, Instruction, OpCode};
+use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
 use hao::prelude::*;
 use hao_vm::{
-    Impurity, Initialization, Purity, Run, StaticField, StaticStore, TypeUsed, Value, VmError,
-    VmOptions, VmReport,
+    Impurity, Initialization, Purity, Run, StaticField, StaticStore, TypeUsed, TypeUses, Value,
+    VmError, VmOptions, VmReport,
 };
 
 struct Fixture {
@@ -88,11 +88,31 @@ fn run_reported(
         .unwrap()
 }
 
-fn used(ty: &Entry<TypeDef>, initialization: Initialization) -> TypeUsed {
+/// `App` as the fixture's `Entry` uses it: its methods run and its `Scale`
+/// is read.
+fn app_used(f: &Fixture, initialization: Initialization) -> TypeUsed {
     TypeUsed {
-        ty: ty.clone(),
+        ty: f.app.clone(),
         type_args: Vec::new(),
         initialization,
+        uses: TypeUses {
+            method_entered: true,
+            static_accessed: true,
+            instance_created: false,
+        },
+    }
+}
+
+/// `Config` as the fixture's `Entry` uses it: only its `Level` is read.
+fn config_used(f: &Fixture, initialization: Initialization) -> TypeUsed {
+    TypeUsed {
+        ty: f.config.clone(),
+        type_args: Vec::new(),
+        initialization,
+        uses: TypeUses {
+            static_accessed: true,
+            ..TypeUses::default()
+        },
     }
 }
 
@@ -127,8 +147,8 @@ fn a_run_lists_each_static_it_read_and_each_type_it_used_once() {
     assert_eq!(
         used_statics.types,
         [
-            used(&f.app, Initialization::ByThisRun),
-            used(&f.config, Initialization::ByThisRun)
+            app_used(&f, Initialization::ByThisRun),
+            config_used(&f, Initialization::ByThisRun)
         ]
     );
 
@@ -137,8 +157,8 @@ fn a_run_lists_each_static_it_read_and_each_type_it_used_once() {
     assert_eq!(
         report.statics.unwrap().types,
         [
-            used(&f.app, Initialization::Earlier),
-            used(&f.config, Initialization::Earlier)
+            app_used(&f, Initialization::Earlier),
+            config_used(&f, Initialization::Earlier)
         ]
     );
 }
@@ -154,8 +174,8 @@ fn a_run_that_initializes_no_types_lists_the_initializers_it_went_without() {
     assert_eq!(
         report.statics.unwrap().types,
         [
-            used(&f.app, Initialization::Earlier),
-            used(&f.config, Initialization::NotStarted)
+            app_used(&f, Initialization::Earlier),
+            config_used(&f, Initialization::NotStarted)
         ]
     );
 }
@@ -242,4 +262,117 @@ fn a_target_that_cant_be_interpreted_has_an_empty_report() {
     assert!(matches!(outcome, Err(VmError::NotInterpretable)));
     assert_eq!(report.steps, 0);
     assert!(report.statics.is_none());
+}
+
+/// The uses of each type a run of `entry` records, by the type's name.
+fn uses_by_name(entry: &Entry<Method>) -> Vec<(String, TypeUses)> {
+    let (_, report) = Run::method(entry).options(recording()).reported().unwrap();
+    let used = report.statics.unwrap();
+    used.types
+        .iter()
+        .map(|used| (used.ty.get().name.clone(), used.uses))
+        .collect()
+}
+
+#[test]
+fn a_type_says_how_it_was_used() {
+    let mut module = Module::new("Used", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let int = || MethodSig::new_static(TypeSig::INT32, vec![]);
+    // class Thing { public Thing() { } }
+    let object = module.corlib_type(well_known::SystemType::Object).unwrap();
+    let thing = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Used",
+        "Thing",
+        Some(object),
+    ));
+    let constructor = thing.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ret();
+    })));
+    // static class Counter { public static int Count; static int One() => 1; }
+    let counter = module.add_static_class("Used", "Counter").unwrap();
+    let count = counter.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "Count",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    let one = counter.add_method(
+        Method::public_static("One", int()).with_body(Emitter::build(|e| {
+            e.ldc_i4(1).ret();
+        })),
+    );
+    let app = module.add_static_class("Used", "App").unwrap();
+    let entry = |name: &str, build: &dyn Fn(&mut Emitter)| {
+        app.add_method(Method::public_static(name, int()).with_body(Emitter::build(build)))
+    };
+    let app_entered = (
+        "App".to_owned(),
+        TypeUses {
+            method_entered: true,
+            ..TypeUses::default()
+        },
+    );
+
+    // static int Make() { new Thing(); return 1; }
+    let make = entry("Make", &|e| {
+        e.newobj(constructor.clone()).pop().ldc_i4(1).ret();
+    });
+    let created = TypeUses {
+        method_entered: true,
+        instance_created: true,
+        ..TypeUses::default()
+    };
+    assert_eq!(
+        uses_by_name(&make),
+        [app_entered.clone(), ("Thing".to_owned(), created)]
+    );
+
+    // static int Call() => Counter.One();
+    let call = entry("Call", &|e| {
+        e.call(one.clone()).ret();
+    });
+    assert_eq!(
+        uses_by_name(&call),
+        [app_entered.clone(), ("Counter".to_owned(), app_entered.1)]
+    );
+
+    // A read, a write and an address taken are each an access.
+    let accessed = TypeUses {
+        static_accessed: true,
+        ..TypeUses::default()
+    };
+    let read = entry("Read", &|e| {
+        e.ldsfld(count.clone()).ret();
+    });
+    let write = entry("Write", &|e| {
+        e.ldc_i4(2).stsfld(count.clone()).ldc_i4(1).ret();
+    });
+    let address = entry("Address", &|e| {
+        let token = Operand::Token(count.clone().into());
+        e.emit(Instruction::new(OpCode::Ldsflda, token));
+        e.pop().ldc_i4(1).ret();
+    });
+    for accessing in [&read, &write, &address] {
+        assert_eq!(
+            uses_by_name(accessing),
+            [app_entered.clone(), ("Counter".to_owned(), accessed)]
+        );
+    }
+
+    // Each way a run used a type adds to the one entry for it.
+    let both = entry("Both", &|e| {
+        e.call(one.clone())
+            .ldsfld(count.clone())
+            .op(OpCode::Add)
+            .ret();
+    });
+    let entered_and_accessed = TypeUses {
+        method_entered: true,
+        static_accessed: true,
+        instance_created: false,
+    };
+    assert_eq!(
+        uses_by_name(&both),
+        [app_entered, ("Counter".to_owned(), entered_and_accessed)]
+    );
 }

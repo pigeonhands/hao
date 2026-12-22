@@ -275,7 +275,7 @@ pub use interp::{
     builtin_step, eval, eval_pure, is_interpretable, is_interpretable_with_statics, run_method,
     run_method_explained, run_method_instantiated, Ctx, DefaultEnv, EnvProvider, FileIo, Host,
     Initialization, Instantiation, Limit, ResourceProvider, Run, RunCache, RunCtx, StaticField,
-    StaticStore, StaticsUsed, Step, StopSite, TypeUsed, UnmodeledCall, VmError, VmLimits,
+    StaticStore, StaticsUsed, Step, StopSite, TypeUsed, TypeUses, UnmodeledCall, VmError, VmLimits,
     VmOptions, VmReport, VmWarning, MAX_UNMODELED_CALLS,
 };
 #[allow(deprecated)]

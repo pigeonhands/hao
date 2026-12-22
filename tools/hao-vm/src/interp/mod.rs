@@ -66,7 +66,7 @@ pub use generics::Instantiation;
 pub use options::*;
 pub use report::*;
 pub use run::*;
-pub use statics_used::{Initialization, StaticsUsed, TypeUsed};
+pub use statics_used::{Initialization, StaticsUsed, TypeUsed, TypeUses};
 pub use step::builtin_step;
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
@@ -77,7 +77,10 @@ pub(crate) const MAX_CALL_DEPTH: usize = 64;
 /// initializer threw, so the access throws `TypeInitializationException`.
 fn init_owner(field: &StaticField, run: &mut RunCtx<'_, '_>, depth: usize) -> TypeInit {
     match field.field.get().declaring_type.upgrade() {
-        Some(ty) => crate::statics::ensure_init(&ty, &field.type_args, run, depth),
+        Some(ty) => {
+            let uses = TypeUses::STATIC_ACCESSED;
+            crate::statics::ensure_init(&ty, &field.type_args, uses, run, depth)
+        }
         None => TypeInit::Ready,
     }
 }

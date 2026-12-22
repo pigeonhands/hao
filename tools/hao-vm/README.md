@@ -285,8 +285,11 @@ To learn which statics a call depends on, ask the run: with `VmOptions::record_s
 `VmReport::statics` lists every static field it read (a refused read included) and every type
 it used in a way that initializes it, each with where the type's initialization stood:
 `Initialization::Earlier` (started before the run), `ByThisRun`, or `NotStarted` (the run
-went without it). That is one run's answer; another path through the same method may touch
-more.
+went without it). Each type also says how the run used it (`TypeUsed::uses`): a method of it
+entered, a static field of it read, written or addressed, an instance of it created. A
+`beforefieldinit` type is initialized by a field access and not by a call, so that tells whether
+the run is what initializes it. That is one run's answer; another path through the same method
+may touch more.
 
 A run of a bare body with no static store (`eval`, `Run::body` without `statics`) has nowhere
 to keep a static write, so whatever its purity it gives no value, and reports

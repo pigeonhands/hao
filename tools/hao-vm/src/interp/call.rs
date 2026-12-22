@@ -382,6 +382,7 @@ pub(super) fn invoke(
     let setup = FrameSetup {
         varargs,
         generics: site.generics,
+        creates_instance: false,
     };
     let result = run_frame_with(Some(method), body, call_args, setup, run, depth + 1);
     let has_write_back = !write_back.is_empty();
@@ -459,6 +460,7 @@ fn construct_object(
     let setup = FrameSetup {
         varargs: Vec::new(),
         generics,
+        creates_instance: true,
     };
     match run_frame_with(Some(&ctor), body, call_args, setup, run, depth + 1) {
         Exit::Return(_) => {

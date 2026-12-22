@@ -6,7 +6,7 @@ use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
 use crate::interp::{
-    interpretable, run_initializer, InitOutcome, Initialization, Instantiation, RunCtx,
+    interpretable, run_initializer, InitOutcome, Initialization, Instantiation, RunCtx, TypeUses,
 };
 use hao::prelude::well_known::SystemType;
 
@@ -271,6 +271,7 @@ impl StaticStore {
 pub(crate) fn ensure_init(
     ty: &Entry<TypeDef>,
     type_args: &[TypeSig],
+    uses: TypeUses,
     run: &mut RunCtx<'_, '_>,
     depth: usize,
 ) -> TypeInit {
@@ -279,14 +280,11 @@ pub(crate) fn ensure_init(
     let started = statics.is_initialized_in(ty, type_args);
     let starts = !started && opts.init_types && depth < opts.limits.call_depth;
     if let Some(used) = run.report.statics.as_mut() {
-        if !used.lists_type(ty, type_args) {
-            let initialization = match (started, starts) {
-                (true, _) => Initialization::Earlier,
-                (false, true) => Initialization::ByThisRun,
-                (false, false) => Initialization::NotStarted,
-            };
-            used.record_type(ty, type_args, initialization);
-        }
+        used.record_type_use(ty, type_args, uses, || match (started, starts) {
+            (true, _) => Initialization::Earlier,
+            (false, true) => Initialization::ByThisRun,
+            (false, false) => Initialization::NotStarted,
+        });
     }
     if !opts.init_types {
         return TypeInit::Ready;

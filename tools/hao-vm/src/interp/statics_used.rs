@@ -57,7 +57,7 @@ pub struct StaticsUsed {
     /// Every type the run used in a way that initializes it in .NET (a
     /// static field of it read or written, a method of it run), each
     /// instantiation once, in the order first used, with where its
-    /// initialization stood then.
+    /// initialization stood then and [how](TypeUsed::uses) it was used.
     pub types: Vec<TypeUsed>,
 }
 
@@ -70,6 +70,87 @@ pub struct TypeUsed {
     pub type_args: Vec<TypeSig>,
     /// Where its initialization stood when the run first used it.
     pub initialization: Initialization,
+    /// Every way the run used it.
+    pub uses: TypeUses,
+}
+
+/// The ways a run used a type (see [`TypeUsed::uses`]): each is one that
+/// initializes the type in .NET. A type marked `beforefieldinit` is
+/// initialized by an access to one of its static fields and not by a call,
+/// so which way it was used says whether the run is what initializes it.
+///
+/// ```
+/// use hao::dotnet::il::Emitter;
+/// use hao::prelude::*;
+/// use hao_vm::{Run, TypeUses, VmOptions};
+///
+/// // static class Holder { static int Level; static int Get() => Level; }
+/// // static class Caller { static int Ask() => Holder.Get(); }
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let holder = module.add_static_class("Demo", "Holder").unwrap();
+/// let level = holder.add_field(Field::new(
+///     FieldFlags::Public | FieldFlags::Static,
+///     "Level",
+///     FieldSig::new(TypeSig::INT32),
+/// ));
+/// let int = || MethodSig::new_static(TypeSig::INT32, vec![]);
+/// let get = holder.add_method(Method::public_static("Get", int()).with_body(
+///     Emitter::build(move |e| {
+///         e.ldsfld(level).ret();
+///     }),
+/// ));
+/// let caller = module.add_static_class("Demo", "Caller").unwrap();
+/// let ask = caller.add_method(Method::public_static("Ask", int()).with_body(
+///     Emitter::build(move |e| {
+///         e.call(get).ret();
+///     }),
+/// ));
+///
+/// let options = VmOptions { record_statics: true, ..VmOptions::default() };
+/// let (_, report) = Run::method(&ask).options(options).reported().unwrap();
+/// let used = report.statics.unwrap();
+/// let entered = TypeUses { method_entered: true, ..TypeUses::default() };
+/// assert_eq!((&used.types[0].ty, used.types[0].uses), (&caller, entered));
+/// let entered_and_read = TypeUses { static_accessed: true, ..entered };
+/// assert_eq!((&used.types[1].ty, used.types[1].uses), (&holder, entered_and_read));
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TypeUses {
+    /// A method of it was entered: a static or instance method, or a
+    /// constructor. Its static constructor run to initialize it isn't one.
+    pub method_entered: bool,
+    /// A static field of it was read or written, or had its address taken.
+    pub static_accessed: bool,
+    /// An instance of it was created: `newobj` ran one of its constructors,
+    /// which is also a [method entered](Self::method_entered).
+    pub instance_created: bool,
+}
+
+impl TypeUses {
+    /// A method entered by a call.
+    pub(crate) const METHOD_ENTERED: Self = Self {
+        method_entered: true,
+        static_accessed: false,
+        instance_created: false,
+    };
+    /// A static field read, written or addressed.
+    pub(crate) const STATIC_ACCESSED: Self = Self {
+        method_entered: false,
+        static_accessed: true,
+        instance_created: false,
+    };
+    /// A constructor entered by `newobj`.
+    pub(crate) const INSTANCE_CREATED: Self = Self {
+        method_entered: true,
+        static_accessed: false,
+        instance_created: true,
+    };
+
+    fn add(&mut self, more: Self) {
+        self.method_entered |= more.method_entered;
+        self.static_accessed |= more.static_accessed;
+        self.instance_created |= more.instance_created;
+    }
 }
 
 /// Where a type's initialization stood in the run's
@@ -97,23 +178,27 @@ impl StaticsUsed {
         }
     }
 
-    /// Whether `ty` under `type_args` is already listed.
-    pub(crate) fn lists_type(&self, ty: &Entry<TypeDef>, type_args: &[TypeSig]) -> bool {
-        self.types
-            .iter()
-            .any(|used| used.ty == *ty && used.type_args == type_args)
-    }
-
-    pub(crate) fn record_type(
+    /// Records a use of `ty` under `type_args`: added to the type's entry,
+    /// or to a new one with what `initialization` gives.
+    pub(crate) fn record_type_use(
         &mut self,
         ty: &Entry<TypeDef>,
         type_args: &[TypeSig],
-        initialization: Initialization,
+        uses: TypeUses,
+        initialization: impl FnOnce() -> Initialization,
     ) {
-        self.types.push(TypeUsed {
-            ty: ty.clone(),
-            type_args: type_args.to_vec(),
-            initialization,
-        });
+        let listed = self
+            .types
+            .iter_mut()
+            .find(|used| used.ty == *ty && used.type_args == type_args);
+        match listed {
+            Some(used) => used.uses.add(uses),
+            None => self.types.push(TypeUsed {
+                ty: ty.clone(),
+                type_args: type_args.to_vec(),
+                initialization: initialization(),
+                uses,
+            }),
+        }
     }
 }
