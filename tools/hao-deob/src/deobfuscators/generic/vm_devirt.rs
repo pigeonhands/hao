@@ -14,9 +14,9 @@ use crate::Result;
 ///
 /// Recognition is **structural** ([`vm::present`]): a static class with a
 /// `(int32, object[]) -> object` dispatch method and a `.cctor` whose tables
-/// recover by shape — no dependency on the `HaoVm`/`Code`/… names — so this fires
-/// on a renamed hao-obf build, or any other obfuscator's stack VM with the same
-/// bytecode format. A no-op when no such interpreter is present.
+/// recover by shape. No name is looked at, so a renamed build is recognized
+/// like any other, as is any obfuscator's stack VM with the same bytecode
+/// format. A no-op when no such interpreter is present.
 ///
 /// Because it detects and cleans up on its own, it runs as a stand-alone pipeline
 /// built-in rather than only inside a protector's engine, so a VM-shaped module is

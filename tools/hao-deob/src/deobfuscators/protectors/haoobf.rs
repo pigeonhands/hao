@@ -1,11 +1,18 @@
 //! The hao-obf deobfuscator.
 //!
 //! Reverses output from hao's own obfuscator (hao-obf): control-flow flattening
-//! and constant/string encryption via the shared generic engine ([`generic_engine_trusting`]), plus its
-//! guard/scaffolding strips. VM virtualization is undone before all of that, by
-//! the producer-agnostic [`VmDevirt`].
-//! hao-obf is a fully static protector, so everything it applies can be undone
-//! without running the target.
+//! and constant/string encryption via the shared generic engine
+//! ([`generic_engine_trusting`], which treats the statics of any
+//! [static holder](scaffolding::is_static_holder) as private to the module),
+//! and the checks guarding the module initializer
+//! ([`guards::strip_module_initializer_guards`]). VM virtualization is undone
+//! before all of that, by the producer-agnostic [`VmDevirt`].
+//!
+//! Detection goes by the names hao-obf gives its marker attribute and
+//! injected types, so a renamed build is not detected: force the
+//! deobfuscator on one. Every transformation it then applies recognizes its
+//! target by shape, never by name, except the last one: an injected type is
+//! dropped by name, and only once nothing references it.
 
 use std::collections::HashSet;
 

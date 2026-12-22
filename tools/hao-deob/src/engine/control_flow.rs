@@ -38,9 +38,9 @@ use crate::prelude::*;
 pub fn unflatten(blocks: &mut Blocks) -> bool {
     let dispatchers = find_dispatchers(blocks);
     let mut changed = false;
-    // One emulator, reused (reset between runs) across every dispatcher and edge
-    // of this method rather than freshly allocated per block: on a many-dispatcher
-    // method the per-block/per-edge `Emulator::new` was O(D·N) heap churn.
+    // One emulator, reset between runs, serves every dispatcher and edge of
+    // the method: allocating one per block or edge is O(D·N) heap churn on a
+    // method with many dispatchers.
     let mut emu = Emulator::new(0, blocks.locals.len());
     let address_taken = AddressTaken::of(blocks);
     for disp in dispatchers {

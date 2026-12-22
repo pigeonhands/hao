@@ -1,10 +1,12 @@
-//! Identification-only recognizers for obfuscators hao-deob can *detect* but does
-//! not yet *deobfuscate*.
+//! Recognizers for obfuscators hao-deob can *detect* by a metadata fingerprint
+//! and has no strategy of its own for.
 //!
 //! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`]
-//! fingerprint and a no-op `deobfuscate` (the protector-agnostic engine cleanup in
-//! the pipeline still runs). This gives `hao-deob` *identification* across many protectors cheaply; when one gains real undo work it
-//! graduates to its own module like [`confuserex`](super::confuserex).
+//! fingerprint. Most do nothing more (the protector-agnostic engine cleanup in
+//! the pipeline still runs), which gives `hao-deob` *identification* across
+//! many protectors cheaply; three run the shared generic engine, which
+//! reverses their static string decrypters. One that gains undo work of its
+//! own graduates to its own module like [`confuserex`](super::confuserex).
 //!
 //! Only obfuscators with a clean, low-false-positive metadata tell live here.
 //! Ones that need deep IL/heuristic detection (CodeFort, CodeWall, DeepSea,

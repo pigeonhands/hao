@@ -14,8 +14,7 @@ use hao_vm::debug::{DebugAction, DebugHook, Frame};
 use hao_vm::Purity;
 
 /// Runs every static constructor (`.cctor`) once against the shared static
-/// store — this is what fills ConfuserEx's constant buffer and hao-obf's
-/// `HaoPool`/`HaoGuard`.
+/// store: this is what fills a protector's constant buffers and pools.
 ///
 /// As the CLR does, a type is initialized at most once, on first use: the
 /// runs initialize types lazily ([`VmOptions::init_types`]), so a `.cctor`

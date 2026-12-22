@@ -3,8 +3,7 @@
 //! After the other passes strip an obfuscator's scaffolding down to dead code,
 //! whole helper types are often left behind unreferenced. This pass removes the
 //! top-level types that are **unreachable** from the module's real surface, so
-//! the result carries no orphan metadata — generalizing the old hardcoded
-//! injected-type name list to any protector's leftovers.
+//! the result carries no orphan metadata, whichever protector left them.
 //!
 //! It is deliberately conservative: a type is a *root* (always kept) if it is
 //! externally visible (a protected nested type of a public type included), the

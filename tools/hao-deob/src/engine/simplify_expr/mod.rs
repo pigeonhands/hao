@@ -1,8 +1,7 @@
 //! A generic arithmetic/MBA simplifier: a symbolic normalizer.
 //!
-//! Where the old fixed reverse-codebook matched hao-obf's exact MBA output shape
-//! by shape, this lifts a block's straight-line integer value computation into a
-//! canonical symbolic form and re-emits the minimal IL — so it folds *any*
+//! It lifts a block's straight-line integer value computation into a canonical
+//! symbolic form and re-emits the minimal IL, so it folds *any*
 //! algebraically-equivalent expression back, regardless of operand order,
 //! nesting, or which obfuscator (if any) produced it. Every rewrite is an
 //! identity over the mod-2³² ring, so it is sound on code that merely matches the

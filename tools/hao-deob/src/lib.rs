@@ -1,8 +1,41 @@
 //! `hao-deob` — a static .NET deobfuscator built on [`hao`].
 //!
 //! It reads a [`hao::Module`], applies deobfuscation passes, and leaves behind a
-//! cleaned module that can be written back out. Everything is static (abstract
-//! interpretation + algorithm reimplementation); it never executes the target.
+//! cleaned module that can be written back out. Everything is static: the
+//! target process is never started. Where a value has to be computed (a
+//! decrypted string, a folded constant), the module's own code is run in
+//! [`hao_vm`]'s interpreter under strict purity and step limits.
+//!
+//! ```no_run
+//! use hao::Module;
+//!
+//! let module = Module::from_path("Protected.dll")?;
+//! let clean = hao_deob::deobfuscate(module)?;
+//! clean.write_to_path("Clean.dll")?;
+//! # Ok::<(), hao_deob::Error>(())
+//! ```
+//!
+//! [`deobfuscate`] runs every [built-in](builtins) deobfuscator that detects
+//! the module, then a protector-agnostic cleanup of every method. A
+//! [`Pipeline`] chooses which ones run, forces one past detection, caps the
+//! work, and reports what happened:
+//!
+//! ```
+//! use hao::prelude::*;
+//! use hao_deob::{ConfuserEx, NoProgress, Pipeline};
+//!
+//! let module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! let mut pipeline = Pipeline::new().with(ConfuserEx).max_rounds(4);
+//! assert!(pipeline.detect(&module).is_empty(), "not a ConfuserEx module");
+//!
+//! let outcome = pipeline.run_reporting(module, &mut NoProgress);
+//! assert!(outcome.error.is_none());
+//! assert!(outcome.report.ran.is_empty());
+//! let _clean = outcome.module;
+//! ```
+//!
+//! To teach it a new protector, implement [`Deobfuscator`]; the [`prelude`]
+//! has what a strategy needs and a worked example.
 //!
 //! The crate is split into layers:
 //!

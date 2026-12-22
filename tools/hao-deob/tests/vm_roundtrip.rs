@@ -5,7 +5,7 @@
 //! back (opcode sequence), the `HaoVm` interpreter is gone, and — when `dotnet`
 //! is present — the recovered image runs with identical output to the original.
 //!
-//! **Independent adversaries** (see [[obf-deob-independence]]). hao-obf's VM
+//! **Independent adversaries.** hao-obf's VM
 //! randomizes its encoding per build on three axes: the opcode-tag alphabet, the
 //! LCG-encrypted bytecode blob, and an `OperandCipher` that XOR-keys every slot
 //! index, immediate, branch target and the `switch` count. hao-deob's static

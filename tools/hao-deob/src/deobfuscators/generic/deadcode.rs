@@ -8,7 +8,7 @@ use crate::pipeline::Progress;
 use crate::Result;
 
 /// Drops non-visible helper types the other passes stranded (decrypter types,
-/// forwarder holders, the dead `HaoVm` interpreter). Conservative: only
+/// forwarder holders, a dead VM interpreter). Conservative: only
 /// unreachable, non-visible types go ([`deadcode::remove_unreachable_types`]).
 pub struct DeadCode;
 

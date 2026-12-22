@@ -2,9 +2,9 @@
 //!
 //! ConfuserEx (and its derivatives — ConfuserEx2 and community forks) is a fully
 //! static protector, so everything it applies can be undone without running the
-//! target. This strategy detects a protected module and hosts its passes;
-//! control-flow unflattening and constant/string decryption land here on top of
-//! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
+//! target. This strategy detects a protected module by its marker attribute and
+//! runs the shared [`generic_engine`] on it: constant/string decryption, switch
+//! control-flow unflattening, proxy inlining and the block cleanup.
 
 use crate::deobfuscators::group::generic_engine;
 use crate::detect;

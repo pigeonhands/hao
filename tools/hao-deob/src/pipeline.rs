@@ -3,8 +3,9 @@
 //! [`deobfuscate`] convenience entry point.
 //!
 //! Each protector contributes a [`Deobfuscator`] that first *detects* whether a
-//! module is its output and then *deobfuscates* it. A [`Pipeline`] runs each deobfuscator that detects the
-//! module, then protector-agnostic cleanup over every method.
+//! module is its output and then *deobfuscates* it. A [`Pipeline`] runs each
+//! deobfuscator that detects the module, then a protector-agnostic cleanup of
+//! every method, round after round until nothing changes.
 //!
 //! ```no_run
 //! use hao::Module;
@@ -89,7 +90,7 @@ pub enum ProgressEvent {
     },
     /// VM devirtualization restored the original CIL of this many methods.
     MethodsDevirtualized {
-        /// Number of methods lifted out of the `HaoVm` interpreter.
+        /// Number of methods lifted out of the interpreter.
         count: usize,
     },
     /// An event outside this set, from a custom deobfuscator: what kind it is,

@@ -42,6 +42,6 @@ pub mod simplify_expr;
 pub(crate) mod type_init;
 pub mod vm;
 
-// The IL evaluator now lives in its own crate; re-export so engine passes and
-// protectors keep using `crate::engine::{value, emul, interp}`.
+// The IL evaluator is `hao_vm`'s; engine passes and protectors reach it as
+// `crate::engine::{value, emul, interp}`.
 pub use hao_vm::{emul, interp, value};
