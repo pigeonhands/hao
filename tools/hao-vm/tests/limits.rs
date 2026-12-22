@@ -217,3 +217,55 @@ fn a_branch_on_the_processor_count_runs_by_default() {
         Some(Value::I32(42))
     );
 }
+
+#[test]
+fn a_type_initializer_past_the_call_depth_stops_the_run() {
+    // Outer's initializer reads Inner.Value (and drops it), then sets
+    // Outer.Value = 5. With room for one nested call only, Inner's
+    // initializer can't run, so Outer's isn't known to have run as .NET
+    // would run it.
+    let mut module = Module::new("Lim", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let int_static = |ty: &Entry<TypeDef>| {
+        ty.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Value",
+            FieldSig { ty: TypeSig::INT32 },
+        ))
+    };
+    let inner = module.add_static_class("Lim", "Inner").unwrap();
+    let inner_value = int_static(&inner);
+    let set = inner_value.clone();
+    inner.add_method(Method::new_cctor().with_body(Emitter::build(|e| {
+        e.ldc_i4(1).stsfld(set).ret();
+    })));
+    let outer = module.add_static_class("Lim", "Outer").unwrap();
+    let outer_value = int_static(&outer);
+    let set = outer_value.clone();
+    outer.add_method(Method::new_cctor().with_body(Emitter::build(|e| {
+        e.ldsfld(inner_value).op(OpCode::Pop);
+        e.ldc_i4(5).stsfld(set).ret();
+    })));
+    let app = module.add_static_class("Lim", "App").unwrap();
+    let read = app.add_method(
+        Method::public_static("Read", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldsfld(outer_value).ret();
+            }),
+        ),
+    );
+    let options = |call_depth| VmOptions {
+        init_types: true,
+        limits: VmLimits {
+            call_depth,
+            ..VmLimits::default()
+        },
+        ..VmOptions::default()
+    };
+    let deep = run_method_explained_with(&read, &[], &mut StaticStore::new(), options(8));
+    assert_eq!(deep.unwrap(), Value::I32(5));
+    let shallow = run_method_explained_with(&read, &[], &mut StaticStore::new(), options(1));
+    assert!(
+        matches!(shallow, Err(VmError::LimitExceeded(Limit::CallDepth))),
+        "{shallow:?}"
+    );
+}

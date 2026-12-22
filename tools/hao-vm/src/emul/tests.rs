@@ -1,6 +1,25 @@
 //! Unit tests: constant folding, declined and reported faults, conversions and the array cap.
 
 use super::*;
+
+#[test]
+fn moving_a_byte_pointer_by_the_smallest_integer_doesnt_overflow() {
+    use hao::dotnet::il::{Instruction, OpCode};
+    let block = crate::raw::allocate(4);
+    for opcode in [OpCode::Sub, OpCode::Add] {
+        let mut emulator = Emulator::new(0, 0);
+        emulator.push(block.clone());
+        emulator.push(Value::I64(i64::MIN));
+        emulator.emulate(&Instruction::simple(opcode));
+        assert_eq!(emulator.pop(), Value::Unknown);
+    }
+    // A pointer past `usize`'s signed range still moves without a panic.
+    let Value::BytePtr(array, _) = block else {
+        unreachable!()
+    };
+    let far = Value::BytePtr(array, usize::MAX);
+    assert_eq!(crate::raw::offset(&far, i64::MAX), None);
+}
 use hao::dotnet::il::{Emitter, OpCode};
 
 #[test]

@@ -294,10 +294,11 @@ impl Value {
             | Value::BytePtr(..)
             | Value::StaticRef(_)
             | Value::ElemRef(..)
+            | Value::Type(_)
             | Value::Encoding(_) => Some(true),
-            // A struct, never null.
-            Value::TypedRef(_) => None,
-            _ => None,
+            // Not known, or not something a branch tests: a float, and
+            // structs held by value.
+            Value::Unknown | Value::F64(..) | Value::TypedRef(_) | Value::Bcl(_) => None,
         }
     }
 
@@ -353,6 +354,14 @@ mod tests {
         assert_eq!(TextEncoding::Ascii.decode(&[b'a', 0xC3, 0xA9]), "a??");
         assert_eq!(TextEncoding::Ascii.encode("é😀"), b"???");
         assert_eq!(TextEncoding::Utf16Le.decode(&[b'a', 0, b'b']), "a\u{FFFD}");
+    }
+
+    #[test]
+    fn a_type_object_is_a_non_null_reference() {
+        use hao::dotnet::signature::TypeSig;
+        let ty = crate::RuntimeType::of(TypeSig::INT32).map(Value::Type);
+        assert_eq!(ty.and_then(|ty| ty.as_bool()), Some(true));
+        assert_eq!(Value::Unknown.as_bool(), None);
     }
 
     #[test]

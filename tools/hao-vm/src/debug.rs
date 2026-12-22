@@ -128,6 +128,23 @@ mod tests {
         eval_with_statics_options(body, args, &mut StaticStore::new(), opts)
     }
 
+    #[test]
+    fn a_hook_that_shortens_the_body_ends_the_run() {
+        // The hook cuts the body off at the instruction about to run, and
+        // drops its exception handlers.
+        let hook = Recorder {
+            seen: RefCell::new(Vec::new()),
+            f: |frame: &mut Frame<'_>| {
+                if frame.pc == 2 {
+                    frame.body.instructions.truncate(2);
+                    frame.body.exception_handlers.clear();
+                }
+                DebugAction::Continue
+            },
+        };
+        assert_eq!(run(&mul(), &[Value::I32(7), Value::I32(3)], &hook), None);
+    }
+
     /// `return arg0 * arg1;`
     fn mul() -> MethodBody {
         Emitter::build(|e| {

@@ -166,12 +166,14 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            if let TypeInit::Threw(exception) = init_owner(
+            match init_owner(
                 &field,
                 &mut RunCtx::new(opts, statics, report, caches),
                 depth,
             ) {
-                return Some(Step::Throw(exception));
+                TypeInit::Ready => {}
+                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
+                TypeInit::Stopped => return None,
             }
             if !may_read_static(&field, opts, report) {
                 return None;
@@ -182,12 +184,14 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Ldsflda => {
             let field = static_field_operand(insn, generics, caches, opts.host.external)?;
-            if let TypeInit::Threw(exception) = init_owner(
+            match init_owner(
                 &field,
                 &mut RunCtx::new(opts, statics, report, caches),
                 depth,
             ) {
-                return Some(Step::Throw(exception));
+                TypeInit::Ready => {}
+                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
+                TypeInit::Stopped => return None,
             }
             if !may_read_static(&field, opts, report) {
                 return None;
@@ -198,12 +202,14 @@ pub(super) fn builtin_step_inner(
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
             let field = static_field_operand(insn, generics, caches, opts.host.external)?;
-            if let TypeInit::Threw(exception) = init_owner(
+            match init_owner(
                 &field,
                 &mut RunCtx::new(opts, statics, report, caches),
                 depth,
             ) {
-                return Some(Step::Throw(exception));
+                TypeInit::Ready => {}
+                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
+                TypeInit::Stopped => return None,
             }
             statics.set_field(&field, value);
             pc + 1

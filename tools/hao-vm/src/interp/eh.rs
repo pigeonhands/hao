@@ -100,7 +100,10 @@ impl Active {
             Active::Caught { handler, .. } | Active::Finally { handler, .. } => (*handler, false),
             Active::Filter { handler, .. } => (*handler, true),
         };
-        let h = &handlers[index];
+        // A debugger may have removed the handler the block belongs to.
+        let Some(h) = handlers.get(index) else {
+            return false;
+        };
         match (filter, &h.kind) {
             (true, HandlerKind::Filter(start)) => (start.0..h.handler_start.0).contains(&pc),
             _ => (h.handler_start.0..h.handler_end.0).contains(&pc),
@@ -298,7 +301,7 @@ impl FrameEh {
             After::Catch(index, _) => index,
             _ => handlers.len(),
         };
-        let finallys = handlers[..bound]
+        let finallys = handlers[..bound.min(handlers.len())]
             .iter()
             .enumerate()
             .filter(|(_, h)| {
@@ -319,7 +322,9 @@ impl FrameEh {
         emu.clear_stack();
         if !exit.finallys.is_empty() {
             let handler = exit.finallys.remove(0);
-            let start = handlers[handler].handler_start.0;
+            let Some(start) = handlers.get(handler).map(|h| h.handler_start.0) else {
+                return Resume::Bail;
+            };
             self.active.push(Active::Finally {
                 handler,
                 rest: exit,
@@ -332,7 +337,9 @@ impl FrameEh {
                 Resume::At(target)
             }
             After::Catch(handler, exception) => {
-                let start = handlers[handler].handler_start.0;
+                let Some(start) = handlers.get(handler).map(|h| h.handler_start.0) else {
+                    return Resume::Bail;
+                };
                 self.leave_blocks(handlers, start);
                 emu.push(exception.clone());
                 self.active.push(Active::Caught { handler, exception });

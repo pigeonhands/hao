@@ -584,10 +584,10 @@ pub(crate) fn run_frame_with(
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
                 let type_args = &setup.generics.type_args;
-                if let TypeInit::Threw(exception) =
-                    crate::statics::ensure_init(&ty, type_args, run, depth)
-                {
-                    return Exit::Throw(exception, Vec::new());
+                match crate::statics::ensure_init(&ty, type_args, run, depth) {
+                    TypeInit::Ready => {}
+                    TypeInit::Threw(exception) => return Exit::Throw(exception, Vec::new()),
+                    TypeInit::Stopped => return Exit::Bail,
                 }
             }
         }
@@ -695,7 +695,10 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
             }
         }
         let code: &[Instruction] = &frame.body.instructions;
-        let insn = &code[pc];
+        // A debugger may have cut the body short of this instruction.
+        let Some(insn) = code.get(pc) else {
+            return Exit::Bail;
+        };
         let mut ctx = Ctx {
             opts,
             statics,

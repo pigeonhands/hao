@@ -149,15 +149,24 @@ impl Emulator {
                 let moved = match (a, b) {
                     (Value::BytePtr(..), n) if integer(n).is_some() => {
                         let delta = integer(n).unwrap();
-                        let delta = if op == O::Sub { -delta } else { delta };
-                        crate::raw::offset(a, delta).unwrap_or(Value::Unknown)
+                        let delta = if op == O::Sub {
+                            delta.checked_neg()
+                        } else {
+                            Some(delta)
+                        };
+                        delta
+                            .and_then(|delta| crate::raw::offset(a, delta))
+                            .unwrap_or(Value::Unknown)
                     }
                     (n, Value::BytePtr(..)) if op == O::Add && integer(n).is_some() => {
                         crate::raw::offset(b, integer(n).unwrap()).unwrap_or(Value::Unknown)
                     }
                     (Value::BytePtr(x, i), Value::BytePtr(y, j)) if op == O::Sub => {
                         if std::rc::Rc::ptr_eq(x, y) {
-                            Value::I64(*i as i64 - *j as i64)
+                            match (i64::try_from(*i), i64::try_from(*j)) {
+                                (Ok(i), Ok(j)) => Value::I64(i - j),
+                                _ => Value::Unknown,
+                            }
                         } else {
                             Value::Unknown
                         }

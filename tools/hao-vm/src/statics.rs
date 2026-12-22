@@ -285,7 +285,7 @@ pub(crate) fn ensure_init(
     }
     if depth >= opts.limits.call_depth {
         run.report.limit_hit = Some(crate::interp::Limit::CallDepth);
-        return TypeInit::Ready;
+        return TypeInit::Stopped;
     }
     statics.mark_initialized_in(ty, type_args);
     let cctor = ty
@@ -338,6 +338,9 @@ pub(crate) enum TypeInit {
     /// Its initializer threw: the use throws this
     /// `TypeInitializationException`.
     Threw(Value),
+    /// Its initializer would run deeper than the call-depth limit allows:
+    /// the run stops, with the limit recorded in its report.
+    Stopped,
 }
 
 impl TypeInit {

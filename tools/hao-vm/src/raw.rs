@@ -126,11 +126,9 @@ pub(crate) fn allocate(len: usize) -> Value {
 /// past the last byte is a valid pointer, as in C).
 pub(crate) fn offset(pointer: &Value, delta: i64) -> Option<Value> {
     let (array, at) = byte_pointer(pointer)?;
-    let len = array.borrow().len() as i64;
-    let moved = at as i64 + delta;
-    (0..=len)
-        .contains(&moved)
-        .then(|| Value::BytePtr(array, moved as usize))
+    let len = array.borrow().len();
+    let moved = usize::try_from(i64::try_from(at).ok()?.checked_add(delta)?).ok()?;
+    (moved <= len).then(|| Value::BytePtr(array, moved))
 }
 
 /// The `size` bytes at `offset`, all of them known; `None` out of range or
