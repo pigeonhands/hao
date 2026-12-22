@@ -1,79 +1,22 @@
-//! The devirtualizer's **own** model of hao-obf's VM bytecode format — a
-//! reverse-engineered decoder, independent of `hao-obf`.
-//!
-//! hao-obf and hao-deob are independent adversaries: the deobfuscator does not
-//! import the obfuscator's ISA decoder, it reconstructs the format by analysis
-//! and decodes with its own code. This module is that code. If a future hao-obf
-//! build changes the encoding, this decoder is allowed to fall behind until it
-//! is re-analyzed — the devirtualizer is best-effort, never kept in lockstep.
-//!
-//! What was recovered by analysis of an emitted `HaoVm` interpreter:
+//! The bytecode format the devirtualizer decodes: framing and operand cipher.
 //!
 //! - **Framing.** Each instruction is a one-byte tag followed by fixed
 //!   little-endian operands: a slot index (`u16`), an immediate (`i32`/`i64`),
 //!   or a branch target as an absolute bytecode offset (`u32`); `switch` is a
 //!   `u32` count then that many `u32` targets.
 //! - **Tag permutation.** The leading tag byte is remapped per build. The
-//!   interpreter's `.cctor` embeds the inverse table (`OpMap[tag] = canonical`),
+//!   interpreter's `.cctor` embeds the inverse table (`map[tag] = canonical`),
 //!   which the pass reads statically ([`TagPermutation::from_inverse_table`]);
 //!   operands are not remapped.
-//! - **Keystream.** The bytecode blob (and the compressor's payload) is XORed
-//!   with an LCG keystream seeded by a key the `.cctor` embeds
-//!   ([`lcg_decrypt`]); the recurrence is `state = state*A + C` (32-bit
-//!   wrapping), keystream byte `state >> 24`.
+//! - **Operand cipher.** Operands are XORed with per-width keys read from the
+//!   interpreter's byte readers ([`OperandCipher`]).
 //!
-//! The *meaning* of each canonical index is not baked in here: it is recovered
-//! per build by [`model`](super::model), which analyses the interpreter's
-//! dispatch `switch` and hands back a [`Semantic`](super::model::Semantic) per
-//! index. This module owns only the framing (tag + operand widths), the
-//! keystream and the operand cipher; [`super::model::decode_all`] drives the
-//! actual decode with the recovered semantics.
-
-/// glibc LCG multiplier — the recurrence hao-obf emits, and the fallback when the
-/// `* a + c` constants can't be read out of a decrypt loop.
-pub(crate) const DEFAULT_A: u32 = 1_103_515_245;
-/// glibc LCG increment (see [`DEFAULT_A`]).
-pub(crate) const DEFAULT_C: u32 = 12_345;
-
-/// The keystream LCG that XOR-encrypts the bytecode blob: `state = state*a + c`
-/// (32-bit wrapping), keystream byte `state >> 24` (the high byte, which mixes
-/// faster than the low byte of a power-of-two-modulus LCG), seeded by `seed`. All three
-/// fields are recovered from the emitted decrypt loop (by
-/// [`super::tables::recover_lcg`]), so a build that uses a different recurrence — not
-/// just a different seed — is still handled.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Lcg {
-    pub(crate) seed: i32,
-    pub(crate) a: u32,
-    pub(crate) c: u32,
-}
-
-impl Lcg {
-    /// Decrypts `blob` byte-for-byte with the keystream. XOR is self-inverse, so
-    /// this is exactly the obfuscator's encrypt step run again.
-    pub(crate) fn decrypt(&self, blob: &[u8]) -> Vec<u8> {
-        let mut state = self.seed as u32;
-        blob.iter()
-            .map(|&b| {
-                let ks = (state >> 24) as u8;
-                state = state.wrapping_mul(self.a).wrapping_add(self.c);
-                b ^ ks
-            })
-            .collect()
-    }
-}
-
-/// Decrypts `blob` with the keystream seeded by `key` and the default
-/// recurrence. Retained for the compressor loader, whose payload shares the
-/// keystream; the VM path recovers the full [`Lcg`] instead.
-pub(crate) fn lcg_decrypt(blob: &[u8], key: i32) -> Vec<u8> {
-    Lcg {
-        seed: key,
-        a: DEFAULT_A,
-        c: DEFAULT_C,
-    }
-    .decrypt(blob)
-}
+//! The blob as a whole is XORed with an LCG
+//! [keystream](crate::engine::keystream). The *meaning* of each canonical
+//! index is not fixed here: [`model`](super::model) recovers it per build from
+//! the interpreter's dispatch `switch` as a
+//! [`Semantic`](super::model::Semantic) per index, and
+//! [`decode_all`](super::model::decode_all) drives the decode with it.
 
 /// A single decoded VM instruction. Branch operands are absolute offsets into
 /// the bytecode stream. Mirrors the operations the interpreter implements; the

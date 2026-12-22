@@ -307,7 +307,8 @@ fn simple_opcode(vm: &VmInstr) -> Option<OpCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::vm::isa::{Lcg, OperandCipher};
+    use crate::engine::keystream::Lcg;
+    use crate::engine::vm::isa::OperandCipher;
     use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
 

@@ -200,7 +200,11 @@ pub fn simplify_methods(module: &Module) -> bool {
 /// stand-alone pipeline built-in (even on a module no protector claims) rather
 /// than inside this per-protector engine.
 pub fn generic_engine() -> Group {
-    generic_engine_from(Group::new("generic").with(Unpack).with(StringDecrypt))
+    generic_engine_from(
+        Group::new("generic")
+            .with(Unpack::new())
+            .with(StringDecrypt),
+    )
 }
 
 /// [`generic_engine`] for a protector whose injected scaffolding types
@@ -209,7 +213,7 @@ pub fn generic_engine() -> Group {
 pub fn generic_engine_trusting(protector_type: fn(&TypeDef) -> bool) -> Group {
     generic_engine_from(
         Group::new("generic")
-            .with(Unpack)
+            .with(Unpack::new())
             .with(StringDecryptTrusting { protector_type }),
     )
 }

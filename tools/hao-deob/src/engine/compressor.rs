@@ -1,105 +1,143 @@
-//! Unpacker for hao-obf's whole-assembly compressor/packer.
+//! Unpacker for whole-assembly packers that ship a *loader stub*.
 //!
-//! hao-obf's `Compressor` replaces the real assembly with a tiny *loader stub*:
-//! a `Loader` type whose static `Main` reads an **encrypted**, raw-DEFLATE-
-//! compressed manifest resource (`"payload"`), XOR-decrypts it with an LCG
-//! keystream, decompresses it, `Assembly.Load`s the inner image and invokes its
-//! original entry point. The shipped file carries only the packed blob and the
-//! loader — the original types and metadata are gone.
+//! A packed assembly holds only a loader and an encrypted, raw-DEFLATE-
+//! compressed manifest resource. The loader's entry point reads the resource,
+//! XOR-decrypts it with an LCG keystream, decompresses it, `Assembly.Load`s
+//! the inner image and invokes its entry point. The original types and
+//! metadata exist only inside the resource.
 //!
-//! This pass reverses that transform statically, without running the stub:
+//! This pass reverses that statically, without running the stub:
 //!
-//! 1. `recognize` matches the loader by its *call sequence* (not exact IL
-//!    offsets): a static entry point whose body calls
-//!    `GetManifestResourceStream(<name>)`, constructs a `DeflateStream`, calls
-//!    `Assembly.Load`, and `Invoke`s the loaded entry point. The string fed to
-//!    `GetManifestResourceStream` is the packed resource name. It also tries to
-//!    recover the keystream `key` from the loader's in-place decrypt loop, when
-//!    the seed is a readable `ldc.i4` literal.
-//! 2. [`unpack`] pulls those embedded bytes, **XOR-decrypts** them with the
-//!    recovered `key` via the `lcg_decrypt` keystream (`vm::isa`'s own
-//!    model of the format, no hao-obf dependency), then raw-INFLATEs the result
-//!    (no zlib/gzip framing, matching .NET's `DeflateStream`), parses it as a
-//!    [`Module`] and *replaces the current module with it*.
+//! 1. `recognize` matches the loader by what its entry point calls, in any
+//!    layout: `Assembly.GetManifestResourceStream(<name>)`, a `DeflateStream`
+//!    constructor, `Assembly.Load` and an `Invoke` of the loaded entry point.
+//!    The string fed to `GetManifestResourceStream` names the packed
+//!    resource. The keystream is read from the loader's decrypt loop
+//!    (`recover_lcg`) when its seed is a literal.
+//! 2. [`unpack_with_limit`] decrypts those bytes, raw-INFLATEs the result (no
+//!    zlib/gzip framing, as `DeflateStream` reads it), parses it as a
+//!    [`Module`] and replaces the current module with it.
 //!
-//! **Best-effort.** hao-obf now emits the key as a value-preserving arithmetic
-//! chain rather than a plaintext `ldc.i4`, so this static recovery no longer
-//! reads it and the stub is left intact — the obfuscator and deobfuscator are
-//! independent adversaries, and the packer is not shaped to be unpackable. When
-//! the key *is* recovered, the inner module is the already-obfuscated assembly,
-//! so the rest of the passes then run over the real code.
+//! **Best-effort.** A loader that computes its key some other way isn't
+//! recognised and is left intact. A module that only looks like a loader, or
+//! whose payload doesn't decrypt, inflate and parse with the recovered key, is
+//! left intact as well ([`UnpackOutcome::Unreadable`]): nothing was unpacked,
+//! and the rest of the module can still be worked on.
 
 use std::io::Read;
 
-use super::vm::isa::lcg_decrypt;
-use super::vm::{loaded_local, stored_local};
 use flate2::read::DeflateDecoder;
-use hao::dotnet::il::Const;
-use hao::prelude::well_known::{SystemReflectionType, WellKnown};
+use hao::prelude::well_known::{SystemIoCompressionType, SystemReflectionType, WellKnown};
 
+use crate::engine::keystream::{recover_lcg, Lcg};
 use crate::prelude::*;
 
 /// The most bytes a packed payload may inflate to by default: far above any
 /// real assembly, far below what a decompression bomb would allocate.
 pub const DEFAULT_MAX_INFLATED_BYTES: usize = 512 << 20;
 
+/// The most layers [`unpack_all_with_limit`] peels: a real packer nests once,
+/// if at all, and a self-referential chain must end.
+const MAX_LAYERS: usize = 16;
+
+/// What one attempt to unpack a module did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnpackOutcome {
+    /// The module is not a loader stub; it was left as it is.
+    NotPacked,
+    /// The module was a loader stub and has been replaced by the module it
+    /// carried.
+    Unpacked,
+    /// The module has a loader stub's shape, but its payload could not be
+    /// recovered; it was left as it is.
+    Unreadable {
+        /// Why: the resource is missing, doesn't inflate, inflates past the
+        /// limit, or isn't a module.
+        reason: String,
+    },
+}
+
+/// What [`unpack_all_with_limit`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnpackReport {
+    /// How many layers were peeled; 0 if the module was never packed.
+    pub layers: usize,
+    /// Why unpacking stopped at a module that still has a loader stub's
+    /// shape, if it did ([`UnpackOutcome::Unreadable`]).
+    pub unreadable: Option<String>,
+}
+
 /// Repeatedly unpacks `module` in place while it is a loader stub, returning how
 /// many layers were peeled (0 if it was never packed). A loop handles the
 /// (unusual) case of an assembly packed more than once.
-pub fn unpack_all(module: &mut Module) -> Result<usize> {
-    unpack_all_with_limit(module, DEFAULT_MAX_INFLATED_BYTES)
+pub fn unpack_all(module: &mut Module) -> usize {
+    unpack_all_with_limit(module, DEFAULT_MAX_INFLATED_BYTES).layers
 }
 
-/// [`unpack_all`], refusing a payload that inflates past `max_inflated_bytes`.
-pub fn unpack_all_with_limit(module: &mut Module, max_inflated_bytes: usize) -> Result<usize> {
-    let mut layers = 0;
-    // A sane cap: a real packer nests once, if at all. The cap only guards
-    // against a pathological self-referential chain.
-    while layers < 16 && unpack_with_limit(module, max_inflated_bytes)? {
-        layers += 1;
+/// [`unpack_all`], refusing a payload that inflates past `max_inflated_bytes`
+/// and reporting a stub it could not unpack.
+pub fn unpack_all_with_limit(module: &mut Module, max_inflated_bytes: usize) -> UnpackReport {
+    let mut report = UnpackReport::default();
+    while report.layers < MAX_LAYERS {
+        match unpack_with_limit(module, max_inflated_bytes) {
+            UnpackOutcome::Unpacked => report.layers += 1,
+            UnpackOutcome::NotPacked => break,
+            UnpackOutcome::Unreadable { reason } => {
+                report.unreadable = Some(reason);
+                break;
+            }
+        }
     }
-    Ok(layers)
+    report
 }
 
-/// If `module` is a compressor loader stub, replaces it in place with the
-/// recovered inner module and returns `true`; otherwise leaves it untouched and
-/// returns `false`.
-pub fn unpack(module: &mut Module) -> Result<bool> {
-    unpack_with_limit(module, DEFAULT_MAX_INFLATED_BYTES)
+/// If `module` is a loader stub whose payload can be recovered, replaces it in
+/// place with the inner module and returns `true`; otherwise leaves it
+/// untouched and returns `false`.
+pub fn unpack(module: &mut Module) -> bool {
+    unpack_with_limit(module, DEFAULT_MAX_INFLATED_BYTES) == UnpackOutcome::Unpacked
 }
 
-/// [`unpack`], refusing a payload that inflates past `max_inflated_bytes`.
-pub fn unpack_with_limit(module: &mut Module, max_inflated_bytes: usize) -> Result<bool> {
-    let Some((resource_name, key)) = recognize(module) else {
-        return Ok(false);
+/// [`unpack`], refusing a payload that inflates past `max_inflated_bytes` and
+/// saying why a stub was left as it is.
+pub fn unpack_with_limit(module: &mut Module, max_inflated_bytes: usize) -> UnpackOutcome {
+    let Some((resource_name, keystream)) = recognize(module) else {
+        return UnpackOutcome::NotPacked;
     };
-    let Some(encrypted) = module.embedded_resource(&resource_name) else {
-        return Ok(false);
-    };
-    // The payload is `encrypt(deflate(module))`: undo the XOR keystream with the
-    // recovered key (shared with the encrypt side), then raw-inflate.
-    let compressed = lcg_decrypt(&encrypted, key);
-    let payload = raw_inflate(&compressed, max_inflated_bytes)?;
-    let inner = Module::from_bytes(&payload)?;
-    *module = inner;
-    Ok(true)
+    let recovered = module
+        .embedded_resource(&resource_name)
+        .ok_or_else(|| format!("no embedded resource named {resource_name:?}"))
+        // The payload is `encrypt(deflate(module))`.
+        .and_then(|encrypted| raw_inflate(&keystream.decrypt(&encrypted), max_inflated_bytes))
+        .and_then(|payload| {
+            Module::from_bytes(&payload)
+                .map_err(|error| format!("payload is not a module: {error}"))
+        });
+    match recovered {
+        Ok(inner) => {
+            *module = inner;
+            UnpackOutcome::Unpacked
+        }
+        Err(reason) => UnpackOutcome::Unreadable { reason },
+    }
 }
 
-/// Whether `module` is a compressor loader stub.
+/// Whether `module` has a loader stub's shape.
 pub fn is_loader_stub(module: &Module) -> bool {
     recognize(module).is_some()
 }
 
-/// Recognizes the loader stub by the call sequence of its entry point and
-/// returns the name of the manifest resource it unpacks together with the
-/// keystream `key` the loader decrypts it with, or `None` if `module` is not a
-/// packed stub.
+/// Recognizes the loader stub by the calls its entry point makes and returns
+/// the name of the manifest resource it unpacks with the keystream it decrypts
+/// it with, or `None` if `module` is not a packed stub.
 ///
-/// Robust to renaming and IL layout: it keys off *what the entry point calls*,
-/// in order, not on offsets or the `Loader`/`Main` identifiers. The resource
-/// name is the last string pushed before the `GetManifestResourceStream` call;
-/// the `key` comes from [`recover_key`] reading the decrypt loop's shape.
-fn recognize(module: &Module) -> Option<(String, i32)> {
+/// Only what the entry point calls counts, not offsets or the loader's own
+/// identifiers; the callees are runtime library members, which a packer can't
+/// rename. The resource name is the last string pushed before the
+/// `GetManifestResourceStream` call.
+fn recognize(module: &Module) -> Option<(String, Lcg)> {
     let entry = module.entry_point.as_ref()?;
     let entry = entry.get();
     let body = entry.body.as_ref()?;
@@ -118,69 +156,30 @@ fn recognize(module: &Module) -> Option<(String, i32)> {
         let Some(callee) = insn.callee() else {
             continue;
         };
-        let name = callee.name();
         let on_assembly = declared_on(callee, SystemReflectionType::Assembly);
-        match name.as_str() {
-            "GetManifestResourceStream" if on_assembly => {
-                got_resource = true;
-                // The resource name is the string argument pushed before the
-                // call: the most recent `ldstr` seen.
-                resource_name = last_string.clone();
-            }
-            "Load" if on_assembly => {
-                got_load = true;
-            }
-            "Invoke"
-                if declared_on(callee, SystemReflectionType::MethodBase)
-                    || declared_on(callee, SystemReflectionType::MethodInfo)
-                    || declared_on(callee, SystemReflectionType::ConstructorInfo) =>
-            {
-                got_invoke = true;
-            }
-            _ => {}
-        }
-        // By simple name: on .NET Framework the type lives in `System.dll`,
-        // which isn't a well-known module, so the catalog can't place it.
-        if callee.is_ctor()
-            && callee
-                .declaring_type()
-                .is_some_and(|d| d.name() == "DeflateStream")
+        if on_assembly && callee.name_is("GetManifestResourceStream") {
+            got_resource = true;
+            resource_name = last_string.clone();
+        } else if on_assembly && callee.name_is("Load") {
+            got_load = true;
+        } else if callee.name_is("Invoke")
+            && (declared_on(callee, SystemReflectionType::MethodBase)
+                || declared_on(callee, SystemReflectionType::MethodInfo)
+                || declared_on(callee, SystemReflectionType::ConstructorInfo))
         {
+            got_invoke = true;
+        } else if callee.is_ctor() && declared_on(callee, SystemIoCompressionType::DeflateStream) {
             got_deflate = true;
         }
     }
 
     if got_resource && got_deflate && got_load && got_invoke {
-        // The payload is encrypted; the loader must carry a recoverable decrypt
-        // key. (A stub without one is not a packed image this pass can reverse.)
-        let key = recover_key(&body.instructions)?;
-        Some((resource_name?, key))
+        // The payload is encrypted: without a readable keystream this is not
+        // a stub the pass can reverse.
+        Some((resource_name?, recover_lcg(&body.instructions)?))
     } else {
         None
     }
-}
-
-/// Recovers the LCG `key` the loader seeds its in-place decrypt loop with — the
-/// exact IL shape the VM devirtualizer reads ([`vm`](super::vm)). The
-/// loop masks the state local with `& 0xff`, so the `ldloc state` feeding that
-/// `and` pins the state local; the key is the constant stored into it before the
-/// loop (`ldc.i4 key; stloc state`).
-fn recover_key(instrs: &[Instruction]) -> Option<i32> {
-    let state = instrs.windows(3).find_map(|w| {
-        (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And).then(|| loaded_local(&w[0]))?
-    })?;
-    instrs.windows(2).find_map(|w| {
-        let k = match w[0].const_value() {
-            Some(Const::I4(v)) => v,
-            _ => return None,
-        };
-        (stored_local(&w[1]) == Some(state)).then_some(k)
-    })
-}
-
-/// Whether `insn` is `ldc.i4 value`.
-fn is_i4(insn: &Instruction, value: i32) -> bool {
-    insn.const_value() == Some(Const::I4(value))
 }
 
 /// Whether the callee is declared on the well-known type `ty`, by any of its
@@ -189,19 +188,16 @@ fn declared_on(callee: &MemberToken, ty: impl Into<WellKnown>) -> bool {
     callee.declaring_type().and_then(|t| t.well_known()) == Some(ty.into())
 }
 
-/// Raw INFLATE (no zlib/gzip framing, wbits -15), the inverse of hao-obf's
-/// `flate2::write::DeflateEncoder` and of .NET's `DeflateStream`. Fails rather
-/// than produce more than `max_bytes`.
-fn raw_inflate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+/// Raw INFLATE (no zlib/gzip framing, wbits -15), as `DeflateStream` reads
+/// it. Fails rather than produce more than `max_bytes`.
+fn raw_inflate(data: &[u8], max_bytes: usize) -> std::result::Result<Vec<u8>, String> {
     let mut decoder = DeflateDecoder::new(data).take(max_bytes as u64 + 1);
     let mut out = Vec::new();
     decoder
         .read_to_end(&mut out)
-        .map_err(|e| Error::Deob(format!("compressor: raw inflate failed: {e}")))?;
+        .map_err(|e| format!("raw inflate failed: {e}"))?;
     if out.len() > max_bytes {
-        return Err(Error::Deob(format!(
-            "compressor: payload inflates past {max_bytes} bytes"
-        )));
+        return Err(format!("payload inflates past {max_bytes} bytes"));
     }
     Ok(out)
 }
@@ -218,7 +214,7 @@ mod tests {
         let empty = Module::new("Clean", ModuleKind::Dll, TargetRuntime::NetCore(9));
         assert!(!is_loader_stub(&empty));
         let mut empty = empty;
-        assert!(!unpack(&mut empty).unwrap());
+        assert!(!unpack(&mut empty));
     }
 
     /// The loader's call sequence over references a stub really makes: the
@@ -315,11 +311,9 @@ mod tests {
                 SystemReflectionType::MethodInfo,
             ] {
                 let stub = loader_stub(runtime, invoke_on);
-                assert_eq!(
-                    recognize(&stub),
-                    Some(("payload".to_owned(), 0x1234)),
-                    "{runtime:?}, Invoke on {invoke_on:?}"
-                );
+                let (resource, keystream) = recognize(&stub)
+                    .unwrap_or_else(|| panic!("{runtime:?}, Invoke on {invoke_on:?}"));
+                assert_eq!((resource.as_str(), keystream.seed), ("payload", 0x1234));
             }
         }
     }
@@ -345,5 +339,26 @@ mod tests {
         let compressed = enc.finish().unwrap();
         assert!(raw_inflate(&compressed, 1 << 16).is_err());
         assert_eq!(raw_inflate(&compressed, 1 << 20).unwrap().len(), 1 << 20);
+    }
+
+    #[test]
+    fn a_stub_whose_payload_does_not_inflate_is_left_alone() {
+        let mut stub = loader_stub(TargetRuntime::NetCore(9), SystemReflectionType::MethodBase);
+        let missing = unpack_with_limit(&mut stub, DEFAULT_MAX_INFLATED_BYTES);
+        assert!(
+            matches!(missing, UnpackOutcome::Unreadable { .. }),
+            "{missing:?}"
+        );
+
+        stub.add_embedded_resource(
+            "payload",
+            ManifestResourceFlags::Private,
+            b"not a deflate stream at all".to_vec(),
+        );
+        let report = unpack_all_with_limit(&mut stub, DEFAULT_MAX_INFLATED_BYTES);
+        assert_eq!(report.layers, 0);
+        assert!(report.unreadable.is_some());
+        assert!(is_loader_stub(&stub), "the module is untouched");
+        assert!(!unpack(&mut stub));
     }
 }

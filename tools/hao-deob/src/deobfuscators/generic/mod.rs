@@ -28,5 +28,5 @@ pub use proxy_inline::ProxyInline;
 pub use prune_locals::PruneLocals;
 pub use string_decrypt::{StringDecrypt, StringDecryptTrusting};
 pub use unflatten::Unflatten;
-pub use unpack::Unpack;
+pub use unpack::{Unpack, UNREADABLE_PAYLOAD_EVENT};
 pub use vm_devirt::VmDevirt;

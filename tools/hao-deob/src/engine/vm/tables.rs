@@ -2,8 +2,9 @@
 //! encrypted blob, keystream, opcode map, entry offsets, operand tables and
 //! operand cipher.
 
-use super::isa::{self, Lcg, OperandCipher};
-use super::{is_i4, loaded_local, stored_local, VmTables};
+use super::isa::OperandCipher;
+use super::VmTables;
+use crate::engine::keystream::recover_lcg;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::il::Const;
@@ -317,49 +318,6 @@ fn group_i4(group: &[Instruction]) -> Option<i32> {
     group.iter().rev().find_map(|i| match i.const_value() {
         Some(Const::I4(v)) => Some(v),
         _ => None,
-    })
-}
-
-/// Recovers the LCG the `.cctor` decrypts the `Code` blob with — seed *and*
-/// recurrence. The loop derives the keystream byte from the state local, either
-/// as its low byte (`ldloc state; ldc.i4 0xff; and`) or its high byte (`ldloc
-/// state; ldc.i4 24; shr.un`), so the `ldloc state` feeding that extraction pins
-/// the state local; the seed is the constant stored into it before the loop
-/// (`ldc.i4 seed; stloc state`), and the multiplier/increment are read from the
-/// update `ldloc state; ldc a; mul; ldc c; add; stloc state` (falling back to the
-/// glibc defaults if the update isn't in that shape).
-pub(crate) fn recover_lcg(instrs: &[Instruction]) -> Option<Lcg> {
-    let state = instrs.windows(3).find_map(|w| {
-        let extracts_keystream_byte = (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And)
-            || (is_i4(&w[1], 24) && w[2].opcode == OpCode::Shr_Un);
-        extracts_keystream_byte
-            .then(|| loaded_local(&w[0]))
-            .flatten()
-    })?;
-    let seed = instrs.windows(2).find_map(|w| {
-        let k = match w[0].const_value() {
-            Some(Const::I4(v)) => v,
-            _ => return None,
-        };
-        (stored_local(&w[1]) == Some(state)).then_some(k)
-    })?;
-    let (a, c) = recover_lcg_recurrence(instrs, state).unwrap_or((isa::DEFAULT_A, isa::DEFAULT_C));
-    Some(Lcg { seed, a, c })
-}
-
-/// The `(multiplier, increment)` of the LCG update `ldloc state; ldc a; mul; ldc
-/// c; add; stloc state`, when the loop has that exact shape.
-fn recover_lcg_recurrence(instrs: &[Instruction], state: u16) -> Option<(u32, u32)> {
-    instrs.windows(6).find_map(|w| {
-        let (Some(Const::I4(a)), Some(Const::I4(c))) = (w[1].const_value(), w[3].const_value())
-        else {
-            return None;
-        };
-        (loaded_local(&w[0]) == Some(state)
-            && w[2].opcode == OpCode::Mul
-            && w[4].opcode == OpCode::Add
-            && stored_local(&w[5]) == Some(state))
-        .then_some((a as u32, c as u32))
     })
 }
 

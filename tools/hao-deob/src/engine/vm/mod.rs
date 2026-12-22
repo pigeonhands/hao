@@ -54,14 +54,15 @@ mod tables;
 /// `switch` and handler bodies.
 pub(crate) mod model;
 
-use self::isa::{Lcg, OperandCipher, TagPermutation};
+use self::isa::{OperandCipher, TagPermutation};
 use self::lift::lift;
 use self::recognize::{find_interpreter, find_stubs, is_run_shape, sig_is_object, Interpreter};
 use self::tables::{classify_elem, recover_tables, ElemKind};
 use crate::engine::blocks::method_arg_types;
+use crate::engine::il_shape::{is_i4, loaded_arg, loaded_local, stored_local};
+use crate::engine::keystream::Lcg;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
-use hao::dotnet::il::{Const, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 /// Recovered contents of the interpreter type's `.cctor`: everything the lifter
@@ -228,33 +229,4 @@ pub fn remove_interpreter_type(module: &mut Module, interpreter: &Entry<TypeDef>
         return false;
     }
     module.retain_types(|t| t != interpreter) > 0
-}
-
-/// Whether `insn` is `ldc.i4 value`.
-fn is_i4(insn: &Instruction, value: i32) -> bool {
-    insn.const_value() == Some(Const::I4(value))
-}
-
-/// The local an instruction loads (any `ldloc` form).
-pub(crate) fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.local_access() {
-        Some((SlotAccess::Load, local)) => Some(local),
-        _ => None,
-    }
-}
-
-/// The local an instruction stores into (any `stloc` form).
-pub(crate) fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.local_access() {
-        Some((SlotAccess::Store, local)) => Some(local),
-        _ => None,
-    }
-}
-
-/// The argument an instruction loads (any `ldarg` form).
-pub(crate) fn loaded_arg(insn: &Instruction) -> Option<u16> {
-    match insn.arg_access() {
-        Some((SlotAccess::Load, arg)) => Some(arg),
-        _ => None,
-    }
 }
