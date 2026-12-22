@@ -390,9 +390,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut generic_count_arms = Vec::new();
     let mut from_name_arms = Vec::new();
     let mut params_arms = Vec::new();
-    let mut overload_arms = Vec::new();
     let mut return_arms = Vec::new();
-    let mut signature_arms = Vec::new();
+    // Variants by metadata name, in declaration order: the name-keyed lookups
+    // match on the name first and try only that name's overloads.
+    let mut overloads: Vec<(syn::LitStr, Vec<&syn::Ident>)> = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -454,22 +455,16 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             Self::#vname => params.len() == #arity
                 #( && { let __sig: &::hao::dotnet::signature::TypeSig = &params[#indices]; #checks } )*,
         });
-        overload_arms.push(quote! {
-            if name == #name_lit && Self::#vname.matches_params(params) {
-                return ::core::option::Option::Some(Self::#vname);
-            }
-        });
+        match overloads
+            .iter_mut()
+            .find(|(name, _)| name.value() == name_lit.value())
+        {
+            Some((_, variants)) => variants.push(vname),
+            None => overloads.push((name_lit.clone(), vec![vname])),
+        }
         let return_check = sig.ret.to_type_check(&sig.generics, &type_generics)?;
         return_arms.push(quote! {
             Self::#vname => { let __sig: &::hao::dotnet::signature::TypeSig = ret; #return_check },
-        });
-        signature_arms.push(quote! {
-            if name == #name_lit
-                && Self::#vname.matches_params(params)
-                && Self::#vname.matches_return(ret)
-            {
-                return ::core::option::Option::Some(Self::#vname);
-            }
         });
         sig_arms.push(quote! {
             Self::#vname => {
@@ -482,6 +477,32 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         });
     }
+
+    let overload_arms = overloads.iter().map(|(name_lit, variants)| {
+        quote! {
+            #name_lit => {
+                #(
+                    if Self::#variants.matches_params(params) {
+                        return ::core::option::Option::Some(Self::#variants);
+                    }
+                )*
+                ::core::option::Option::None
+            }
+        }
+    });
+    let signature_arms = overloads.iter().map(|(name_lit, variants)| {
+        quote! {
+            #name_lit => {
+                #(
+                    if Self::#variants.matches_params(params)
+                        && Self::#variants.matches_return(ret)
+                    {
+                        return ::core::option::Option::Some(Self::#variants);
+                    }
+                )*
+            }
+        }
+    });
 
     // The declaring-type accessor, when `on` is a path we could split (all real
     // uses are, e.g. `GodotType::GD`). `.module()`/`.full_name()` on the returned
@@ -623,8 +644,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 name: &str,
                 params: &[::hao::dotnet::signature::TypeSig],
             ) -> ::core::option::Option<Self> {
-                #(#overload_arms)*
-                ::core::option::Option::None
+                match name {
+                    #(#overload_arms)*
+                    _ => ::core::option::Option::None,
+                }
             }
 
             /// Whether `ret` is this method's return type.
@@ -644,7 +667,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 params: &[::hao::dotnet::signature::TypeSig],
                 ret: &::hao::dotnet::signature::TypeSig,
             ) -> ::core::option::Option<Self> {
-                #(#signature_arms)*
+                match name {
+                    #(#signature_arms)*
+                    _ => return ::core::option::Option::None,
+                }
                 Self::from_name_and_params(name, params)
             }
 

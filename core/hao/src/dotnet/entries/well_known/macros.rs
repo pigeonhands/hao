@@ -124,8 +124,7 @@ macro_rules! well_known_modules {
 /// a `#[derive(MethodRegistry)]`). Each entry is `Group(SubEnum) on <declaring expr>`;
 /// the sub-enum provides `method_name`/`is_instance`/`param_count`/
 /// `generic_param_count`/`from_name` and `From<SubEnum> for WellKnownMethod` (via its
-/// `#[registry(member_of = WellKnownMethod::Group)]`). This replaces the hand-written
-/// `well_known_methods!` catalog macro — the sub-enums are now ordinary registries.
+/// `#[registry(member_of = WellKnownMethod::Group)]`).
 macro_rules! well_known_methods_aggregate {
     ( $( $group:ident($sub:ident) on $declaring:expr ),+ $(,)? ) => {
         /// A common BCL method, keyed by declaring type. Each variant wraps a
@@ -196,6 +195,38 @@ macro_rules! well_known_methods_aggregate {
                 }
             }
 
+            /// The lookups of the groups declared on `declaring`, in catalog
+            /// order. The table from declaring type to its groups is built on
+            /// first use, so a lookup tries only the groups of that type.
+            fn groups_declared_on(declaring: WellKnown) -> &'static [WellKnownMethodGroup] {
+                static GROUPS: ::std::sync::OnceLock<
+                    ::std::collections::HashMap<WellKnown, ::std::vec::Vec<WellKnownMethodGroup>>,
+                > = ::std::sync::OnceLock::new();
+                GROUPS
+                    .get_or_init(|| {
+                        let mut groups: ::std::collections::HashMap<
+                            WellKnown,
+                            ::std::vec::Vec<WellKnownMethodGroup>,
+                        > = ::std::collections::HashMap::new();
+                        $(
+                            groups.entry($declaring.into()).or_default().push(WellKnownMethodGroup {
+                                from_name: |name| $sub::from_name(name).map(WellKnownMethod::$group),
+                                from_name_and_params: |name, params| {
+                                    $sub::from_name_and_params(name, params)
+                                        .map(WellKnownMethod::$group)
+                                },
+                                from_name_and_signature: |name, params, ret| {
+                                    $sub::from_name_and_signature(name, params, ret)
+                                        .map(WellKnownMethod::$group)
+                                },
+                            });
+                        )+
+                        groups
+                    })
+                    .get(&declaring)
+                    .map_or(&[], ::std::vec::Vec::as_slice)
+            }
+
             /// The well-known method declared on `declaring` with the given `name`
             /// and parameter types — the method-level analogue of
             /// [`WellKnown::from_full_name`]. `None` unless an overload's parameters
@@ -205,14 +236,9 @@ macro_rules! well_known_methods_aggregate {
                 name: &str,
                 params: &[crate::dotnet::signature::TypeSig],
             ) -> Option<WellKnownMethod> {
-                $(
-                    if declaring == $declaring.into() {
-                        if let Some(m) = $sub::from_name_and_params(name, params) {
-                            return Some(WellKnownMethod::$group(m));
-                        }
-                    }
-                )+
-                None
+                Self::groups_declared_on(declaring)
+                    .iter()
+                    .find_map(|group| (group.from_name_and_params)(name, params))
             }
 
             /// As [`Self::from_declaring_name_and_params`], and among overloads
@@ -223,14 +249,9 @@ macro_rules! well_known_methods_aggregate {
                 params: &[crate::dotnet::signature::TypeSig],
                 ret: &crate::dotnet::signature::TypeSig,
             ) -> Option<WellKnownMethod> {
-                $(
-                    if declaring == $declaring.into() {
-                        if let Some(m) = $sub::from_name_and_signature(name, params, ret) {
-                            return Some(WellKnownMethod::$group(m));
-                        }
-                    }
-                )+
-                None
+                Self::groups_declared_on(declaring)
+                    .iter()
+                    .find_map(|group| (group.from_name_and_signature)(name, params, ret))
             }
 
             /// The first method of `declaring` named `name`, whatever its
@@ -240,15 +261,23 @@ macro_rules! well_known_methods_aggregate {
                 declaring: WellKnown,
                 name: &str,
             ) -> Option<WellKnownMethod> {
-                $(
-                    if declaring == $declaring.into() {
-                        if let Some(m) = $sub::from_name(name) {
-                            return Some(WellKnownMethod::$group(m));
-                        }
-                    }
-                )+
-                None
+                Self::groups_declared_on(declaring)
+                    .iter()
+                    .find_map(|group| (group.from_name)(name))
             }
+        }
+
+        /// One group's lookups, each giving the group's method as a
+        /// [`WellKnownMethod`].
+        struct WellKnownMethodGroup {
+            from_name: fn(&str) -> Option<WellKnownMethod>,
+            from_name_and_params:
+                fn(&str, &[crate::dotnet::signature::TypeSig]) -> Option<WellKnownMethod>,
+            from_name_and_signature: fn(
+                &str,
+                &[crate::dotnet::signature::TypeSig],
+                &crate::dotnet::signature::TypeSig,
+            ) -> Option<WellKnownMethod>,
         }
 
         impl ::core::convert::From<WellKnownMethod> for crate::dotnet::entries::well_known::WellKnownNamespace {
