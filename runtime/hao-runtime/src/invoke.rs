@@ -54,6 +54,7 @@ impl MethodHandle {
 
 /// One argument to [`Runtime::invoke_method`](crate::Runtime::invoke_method).
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum InvokeArg<'a> {
     /// An `int` (or an `int`-backed enum such as `RoR2.ItemIndex`).
     I32(i32),

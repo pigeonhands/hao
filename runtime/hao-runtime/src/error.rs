@@ -15,6 +15,7 @@ pub(crate) fn cstring(value: &str) -> Result<CString> {
 
 #[derive(Error, Debug)]
 /// What went wrong starting a runtime, loading assemblies or calling into them.
+#[non_exhaustive]
 pub enum Error {
     /// A .NET install, framework, assembly, type or method wasn't found.
     #[error("could not find {0}")]
@@ -34,9 +35,15 @@ pub enum Error {
     /// Reading a file, e.g. an assembly, failed.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// Managed code threw; holds the exception's `ToString()` where it could be read.
-    #[error("managed exception: {0}")]
-    Managed(String),
+    /// Managed code threw.
+    #[error("managed exception {type_name}: {message}")]
+    Managed {
+        /// The exception type's full name, e.g. `System.InvalidOperationException`.
+        /// Empty where it couldn't be read.
+        type_name: String,
+        /// The exception's `Message`. Empty where it couldn't be read.
+        message: String,
+    },
     /// An address-based memory access failed: a null pointer, or a stale/unmapped
     /// address caught by the readability probe (see [`crate::memory`]).
     #[error("{0}")]
@@ -74,6 +81,18 @@ impl From<crate::jit::JitError> for Error {
                 Error::TooManyArguments { given, max }
             }
             crate::jit::JitError::NotAPrecode => Error::Other(error.to_string()),
+        }
+    }
+}
+
+impl Error {
+    /// The error for a thrown exception described as `type_name`, a newline,
+    /// then the message, which is how the managed helpers hand one over.
+    pub(crate) fn managed_from_description(description: &str) -> Self {
+        let (type_name, message) = description.split_once('\n').unwrap_or((description, ""));
+        Error::Managed {
+            type_name: type_name.to_owned(),
+            message: message.to_owned(),
         }
     }
 }

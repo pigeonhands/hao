@@ -64,15 +64,19 @@ type FindMethodFromLoaded = unsafe extern "system" fn(
     *const CharT,
 ) -> *mut c_void;
 /// `Hao.Loader::Invoke{I64,F64,F32,F32x4}`: calls `target` with six integer
-/// slots and writes its return to the last pointer; returns 0 or the `HResult`
-/// of the managed exception it caught.
+/// slots and writes its return through the `R` pointer; returns 0, or the
+/// `HResult` of the managed exception it caught after writing a description of
+/// it through the last pointer (see [`Thrown`]).
 type InvokeIntegers<R> =
-    unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64, *mut R) -> i32;
+    unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64, *mut R, *mut Thrown) -> i32;
 /// `Hao.Loader::InvokeF32x{2,3}`: calls instance method `target` on `this`.
-type InvokeOnThis<R> = unsafe extern "system" fn(usize, u64, *mut R) -> i32;
+type InvokeOnThis<R> = unsafe extern "system" fn(usize, u64, *mut R, *mut Thrown) -> i32;
 /// `Hao.Loader::InvokeWith*`: calls `target(this, value)`; a struct value is
 /// passed by pointer and loaded by the helper.
-type InvokeWith<V> = unsafe extern "system" fn(usize, u64, V) -> i32;
+type InvokeWith<V> = unsafe extern "system" fn(usize, u64, V, *mut Thrown) -> i32;
+/// Where an `Invoke*` helper leaves the description of the exception it
+/// caught: a CoTaskMem UTF-16 string, or null when it couldn't describe it.
+type Thrown = *mut CharT;
 type GetTypeNames = unsafe extern "system" fn(*const CharT) -> *mut CharT;
 type GetMethodNames = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut CharT;
 type SuppressGC = unsafe extern "system" fn(i64) -> i64;

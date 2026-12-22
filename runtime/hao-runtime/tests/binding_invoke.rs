@@ -269,7 +269,10 @@ fn a_managed_exception_comes_back_as_an_error() {
         return;
     };
     match binding!("Throw", 0).call0(rt) {
-        Err(Error::Managed(message)) => assert!(message.contains("HResult"), "{message}"),
+        Err(Error::Managed { type_name, message }) => {
+            assert_eq!(type_name, "System.NullReferenceException");
+            assert!(!message.is_empty());
+        }
         other => panic!("expected a managed exception, got {other:?}"),
     }
 }

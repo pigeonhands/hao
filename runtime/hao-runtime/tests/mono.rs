@@ -2,7 +2,10 @@
 
 use hao::{
     dotnet::{
-        entries::{well_known::SystemType, Method, TypeDef},
+        entries::{
+            well_known::{ExceptionMethod, SystemType},
+            Method, TypeDef,
+        },
         il::{Instruction, MethodBody, OpCode},
         md::streams::tables_stream::{MethodFlags, TypeAttributes},
         module::{ModuleKind, TargetRuntime},
@@ -33,6 +36,22 @@ fn exports_assembly(name: &str) -> Vec<u8> {
             Instruction::ldarg(1),
             Instruction::simple(OpCode::Add),
             Instruction::ret(),
+        ],
+        ..Default::default()
+    });
+    let exception_ctor = module
+        .import_well_known_method(ExceptionMethod::NewMessage)
+        .unwrap();
+    let fail = exports.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Fail",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+    ));
+    fail.get_mut().body = Some(MethodBody {
+        instructions: vec![
+            Instruction::ldstr("boom"),
+            Instruction::newobj(exception_ctor),
+            Instruction::simple(OpCode::Throw),
         ],
         ..Default::default()
     });
@@ -134,6 +153,25 @@ fn warm_enumerate_resolves_corlib_methods() {
     runtime.warm_enumerate().unwrap();
     // Idempotent.
     runtime.warm_enumerate().unwrap();
+}
+
+#[test]
+fn a_thrown_exception_reports_its_type_and_message() {
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoThrows", &exports_assembly("MonoThrows"))
+        .unwrap();
+    let fail = runtime
+        .method_handle("MonoThrows", "Native.Exports", "Fail", 0, &[])
+        .unwrap();
+    // SAFETY: `Fail` is static and takes nothing.
+    match unsafe { runtime.invoke_method(fail, 0, &[]) } {
+        Err(hao_runtime::Error::Managed { type_name, message }) => {
+            assert_eq!(type_name, "System.Exception");
+            assert_eq!(message, "boom");
+        }
+        other => panic!("expected a managed exception, got {other:?}"),
+    }
 }
 
 /// Whether the calling thread is attached to Mono: `mono_domain_get` is null

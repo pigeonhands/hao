@@ -36,19 +36,18 @@ pub fn exercise(runtime: &Runtime) {
     assert_eq!(Calculator::half(runtime, 5.0).unwrap(), 2.5);
 
     match calculator.fail("boom") {
-        Err(Error::Managed(message)) => assert!(
-            message.contains("InvalidOperationException") && message.contains("boom"),
-            "{}",
-            message
-        ),
+        Err(Error::Managed { type_name, message }) => {
+            assert_eq!(type_name, "System.InvalidOperationException");
+            assert_eq!(message, "boom");
+        }
         other => panic!("expected a managed exception, got {:?}", other),
     }
 
     // A helper that throws (here `string_length` on a non-string) reports the
     // exception, not a generic error.
     match test_lib::__HAO_ASSEMBLY.take_string(runtime, calculator.object().handle()) {
-        Err(Error::Managed(message)) => {
-            assert!(message.contains("InvalidCastException"), "{}", message)
+        Err(Error::Managed { type_name, .. }) => {
+            assert_eq!(type_name, "System.InvalidCastException")
         }
         other => panic!("expected a managed exception, got {:?}", other),
     }

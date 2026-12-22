@@ -47,8 +47,11 @@ pub mod helper {
     pub const STRING_COPY: usize = 2;
     /// `to_string(handle) -> handle`
     pub const TO_STRING: usize = 3;
+    /// `describe_exception(handle) -> handle`: a string holding the exception
+    /// type's full name, a newline, and the exception's `Message`.
+    pub const DESCRIBE_EXCEPTION: usize = 4;
     /// How many helpers there are; bound methods' thunks start at this index.
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 5;
 }
 
 /// Calls a thunk pointer with the calling convention of the runtime's backend.
@@ -194,7 +197,7 @@ impl BoundAssembly {
         }
     }
 
-    /// The exception's `ToString()` (type name, message and stack trace).
+    /// The exception's type name, a newline, and its message.
     /// Uses the raw helpers so an exception thrown while reading it can't
     /// recurse; it frees any such exception but not `handle`.
     fn describe_exception(&self, runtime: &Runtime, handle: isize) -> Result<String> {
@@ -211,7 +214,7 @@ impl BoundAssembly {
         let mut string: isize = 0;
         let mut text = None;
         if raw(
-            helper::TO_STRING,
+            helper::DESCRIBE_EXCEPTION,
             handle,
             (&mut string as *mut isize).cast(),
         )? && string != 0
@@ -277,11 +280,15 @@ impl BoundAssembly {
 
     /// Turns a handle to a thrown exception into an [`Error::Managed`], freeing it.
     pub fn take_exception(&self, runtime: &Runtime, handle: isize) -> Error {
-        let message = self
-            .describe_exception(runtime, handle)
-            .unwrap_or_else(|e| format!("<could not read exception: {}>", e));
+        let description = self.describe_exception(runtime, handle);
         let _ = self.call_helper_raw(runtime, helper::FREE, handle, std::ptr::null_mut());
-        Error::Managed(message)
+        match description {
+            Ok(description) => Error::managed_from_description(&description),
+            Err(error) => Error::Managed {
+                type_name: String::new(),
+                message: format!("<could not read the exception: {error}>"),
+            },
+        }
     }
 }
 

@@ -347,7 +347,7 @@ impl Sprite {
         // fall back to the whole texture then.
         let rect = match self.texture_rect(rt) {
             Ok(r) => r,
-            Err(Error::Managed(_)) => return Ok(full),
+            Err(Error::Managed { .. }) => return Ok(full),
             Err(e) => return Err(e),
         };
         Ok(crop_top_down(&full, rect))

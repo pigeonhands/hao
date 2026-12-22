@@ -4,7 +4,10 @@
 use hao::{
     dotnet::{
         entries::{
-            well_known::{SystemRuntimeInteropServicesType, SystemType},
+            well_known::{
+                ExceptionMethod, ObjectMethod, StringMethod, SystemRuntimeInteropServicesType,
+                SystemType, TypeMethod,
+            },
             CustomAttributeCtor, Entry, Method, TypeDef, TypeDefOrRef,
         },
         il::{Emitter, MemberToken, OpCode},
@@ -21,7 +24,7 @@ use crate::{
 };
 
 /// The helper thunks before the bound methods, `hao_runtime::bindings::helper::COUNT`.
-pub const HELPER_COUNT: usize = 4;
+pub const HELPER_COUNT: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -44,6 +47,10 @@ struct Corlib {
     to_char_array: MemberToken,
     marshal_copy: MemberToken,
     to_string: MemberToken,
+    get_type: MemberToken,
+    type_full_name: MemberToken,
+    exception_message: MemberToken,
+    concat3: MemberToken,
 }
 
 impl Corlib {
@@ -105,6 +112,10 @@ impl Corlib {
                 "ToString",
                 instance(TypeSig::STRING, vec![]),
             )?,
+            get_type: module.import_well_known_method(ObjectMethod::GetType)?,
+            type_full_name: module.import_well_known_method(TypeMethod::GetFullName)?,
+            exception_message: module.import_well_known_method(ExceptionMethod::GetMessage)?,
+            concat3: module.import_well_known_method(StringMethod::Concat3)?,
             exception: module.corlib_type(SystemType::Exception)?,
             string: module.corlib_type(SystemType::String)?,
             gchandle,
@@ -285,10 +296,22 @@ impl Builder {
             t.e.ldc_i4(0).ldarg(1).ldloc(length).call(&c.marshal_copy);
         })?;
         // to_string(handle, *mut handle)
-        self.add(vec![nint.clone(), nint], |t| {
+        self.add(vec![nint.clone(), nint.clone()], |t| {
             t.e.ldarg(1);
             t.load_object(0, None);
             t.e.callvirt(&t.corlib.to_string);
+            t.store_result(&Ty::String);
+        })?;
+        // describe_exception(handle, *mut handle)
+        let exception = self.corlib.exception.clone();
+        self.add(vec![nint.clone(), nint], |t| {
+            let c = t.corlib;
+            t.e.ldarg(1);
+            t.load_object(0, None);
+            t.e.callvirt(&c.get_type).callvirt(&c.type_full_name);
+            t.e.ldstr("\n");
+            t.load_object(0, Some(&exception));
+            t.e.callvirt(&c.exception_message).call(&c.concat3);
             t.store_result(&Ty::String);
         })?;
         assert_eq!(self.count, HELPER_COUNT);

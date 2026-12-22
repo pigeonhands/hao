@@ -1,6 +1,6 @@
 //! Calls into JIT-compiled methods through the loader's invoke helpers.
 
-use super::{CoreClr, InvokeIntegers, Loader, LOADER_ASSEMBLY};
+use super::{read_cotask_utf16, CoreClr, InvokeIntegers, Loader, Thrown, LOADER_ASSEMBLY};
 use crate::error::{Error, Result};
 use crate::math::{Vector2, Vector3};
 
@@ -53,7 +53,11 @@ impl CoreClr {
                 let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<u64>>(entry) };
                 let [a, b, c, d, e, f] = invoke_slots(args)?;
                 let mut result = 0u64;
-                check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+                let mut thrown = std::ptr::null_mut();
+                check_invoke(
+                    unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
+                    thrown,
+                )?;
                 Ok(result)
             }
             None => Ok(unsafe { crate::jit::call_native(ptr, args) }?),
@@ -71,7 +75,11 @@ impl CoreClr {
                 let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<f64>>(entry) };
                 let [a, b, c, d, e, f] = invoke_slots(args)?;
                 let mut result = 0f64;
-                check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+                let mut thrown = std::ptr::null_mut();
+                check_invoke(
+                    unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
+                    thrown,
+                )?;
                 Ok(result)
             }
             None => Ok(unsafe { crate::jit::call_native_float(ptr, args) }?),
@@ -111,7 +119,11 @@ impl CoreClr {
     pub fn invoke_vector2(&self, ptr: usize, this: u64) -> Result<Vector2> {
         let helper = self.loader()?.invoke_f32x2;
         let mut result = Vector2::default();
-        check_invoke(unsafe { helper(ptr, this, &mut result) })?;
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(
+            unsafe { helper(ptr, this, &mut result, &mut thrown) },
+            thrown,
+        )?;
         Ok(result)
     }
 
@@ -120,32 +132,40 @@ impl CoreClr {
     pub fn invoke_vector3(&self, ptr: usize, this: u64) -> Result<Vector3> {
         let helper = self.loader()?.invoke_f32x3;
         let mut result = Vector3::default();
-        check_invoke(unsafe { helper(ptr, this, &mut result) })?;
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(
+            unsafe { helper(ptr, this, &mut result, &mut thrown) },
+            thrown,
+        )?;
         Ok(result)
     }
 
     /// Calls the instance method at `ptr` on `this` with one `float`.
     pub fn invoke_with_f32(&self, ptr: usize, this: u64, value: f32) -> Result<()> {
         let helper = self.loader()?.invoke_with_f32;
-        check_invoke(unsafe { helper(ptr, this, value) })
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(unsafe { helper(ptr, this, value, &mut thrown) }, thrown)
     }
 
     /// Calls the instance method at `ptr` on `this` with one `double`.
     pub fn invoke_with_f64(&self, ptr: usize, this: u64, value: f64) -> Result<()> {
         let helper = self.loader()?.invoke_with_f64;
-        check_invoke(unsafe { helper(ptr, this, value) })
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(unsafe { helper(ptr, this, value, &mut thrown) }, thrown)
     }
 
     /// Calls the instance method at `ptr` on `this` with one `Vector2`.
     pub fn invoke_with_vector2(&self, ptr: usize, this: u64, value: Vector2) -> Result<()> {
         let helper = self.loader()?.invoke_with_f32x2;
-        check_invoke(unsafe { helper(ptr, this, &value) })
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(unsafe { helper(ptr, this, &value, &mut thrown) }, thrown)
     }
 
     /// Calls the instance method at `ptr` on `this` with one `Vector3`.
     pub fn invoke_with_vector3(&self, ptr: usize, this: u64, value: Vector3) -> Result<()> {
         let helper = self.loader()?.invoke_with_f32x3;
-        check_invoke(unsafe { helper(ptr, this, &value) })
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(unsafe { helper(ptr, this, &value, &mut thrown) }, thrown)
     }
 
     /// Calls `ptr` with up to six integer slots through the integer-argument
@@ -159,21 +179,29 @@ impl CoreClr {
         let [a, b, c, d, e, f] = invoke_slots(args)?;
         let helper = select(self.loader()?);
         let mut result = R::default();
-        check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+        let mut thrown = std::ptr::null_mut();
+        check_invoke(
+            unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
+            thrown,
+        )?;
         Ok(result)
     }
 }
 
-/// The status an `Invoke*` helper returned: 0, or the `HResult` of the managed
-/// exception the call threw.
-fn check_invoke(status: i32) -> Result<()> {
-    match status {
-        0 => Ok(()),
-        code => Err(Error::Managed(format!(
-            "the invoked method threw (HResult {:#010x})",
-            code as u32
-        ))),
+/// The outcome of an `Invoke*` helper: its status is 0, or the `HResult` of the
+/// managed exception the call threw, which `thrown` then describes (and which
+/// is freed here).
+fn check_invoke(status: i32, thrown: Thrown) -> Result<()> {
+    if status == 0 {
+        return Ok(());
     }
+    if thrown.is_null() {
+        return Err(Error::Managed {
+            type_name: String::new(),
+            message: format!("HResult {:#010x}", status as u32),
+        });
+    }
+    Err(Error::managed_from_description(&read_cotask_utf16(thrown)))
 }
 
 /// The six argument slots of the `Hao.Loader` invoke helpers: `args`, padded

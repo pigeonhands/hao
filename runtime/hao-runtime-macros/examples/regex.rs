@@ -53,8 +53,8 @@ fn main() -> hao_runtime::Result<()> {
 
     // Exceptions thrown by .NET come back as errors.
     match Regex::new(&runtime, "(unclosed") {
-        Err(Error::Managed(message)) => {
-            println!("invalid pattern: {}", message.lines().next().unwrap_or(""))
+        Err(Error::Managed { type_name, message }) => {
+            println!("invalid pattern ({type_name}): {message}")
         }
         other => println!("unexpected: {:?}", other.map(|_| ())),
     }

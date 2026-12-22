@@ -13,9 +13,9 @@
 use hao::prelude::well_known::{
     AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
     IEnumerableMethod, IEnumeratorMethod, ListTMethod, MarshalMethod, MemberInfoMethod,
-    MethodBaseMethod, ParameterInfoMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    StringMethod, SystemCollectionsGenericType, SystemCollectionsType, SystemReflectionType,
-    SystemRuntimeInteropServicesType, SystemType, TypeMethod,
+    MethodBaseMethod, ObjectMethod, ParameterInfoMethod, RuntimeHelpersMethod,
+    RuntimeMethodHandleMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
+    SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
 use hao::prelude::*;
 
@@ -53,13 +53,16 @@ enum CallResult {
     Struct(TypeDefOrRef),
 }
 
-/// One `Invoke*` helper: `int Name(nint target, <args>, <result>* result)`.
+/// One `Invoke*` helper:
+/// `int Name(nint target, <args>, <result>* result, char** thrown)`.
 ///
 /// The helper enters managed code the supported way (it is
 /// `[UnmanagedCallersOnly]`, so a thread in preemptive mode switches to
 /// cooperative mode and an unknown thread is attached), then calls `target` with
 /// a plain managed `calli` inside `try`/`catch`. It returns 0, or the caught
-/// exception's `HResult`.
+/// exception's `HResult` after writing a CoTaskMem UTF-16 description of the
+/// exception (its type's full name, a newline, its message) to `*thrown`.
+/// `*thrown` is left alone when describing the exception itself throws.
 struct InvokeHelper {
     name: &'static str,
     /// The `calli` is an instance call: the first argument is `this`. This puts
@@ -95,6 +98,7 @@ impl InvokeHelper {
                 params.push(TypeSig::Ptr(Box::new(TypeSig::ValueType(ty.clone()))))
             }
         }
+        params.push(TypeSig::NATIVE_INT);
         MethodSig::new_static(TypeSig::INT32, params)
     }
 
@@ -126,10 +130,14 @@ impl InvokeHelper {
         }
     }
 
-    fn body(&self, exception: &TypeDefOrRef, hresult: &MemberToken) -> hao::dotnet::il::MethodBody {
+    fn body(&self, thrown: &ThrownImports) -> hao::dotnet::il::MethodBody {
         let result_arg = self.args.len() as u16 + 1;
+        let has_result = !matches!(self.result, CallResult::Nothing);
+        let thrown_arg = result_arg + has_result as u16;
+        let exception = &thrown.exception;
         Emitter::build(|e| {
             let code = e.declare_local(TypeSig::INT32);
+            let caught = e.declare_local(TypeSig::Class(exception.clone()));
             e.try_catch(
                 exception.clone(),
                 |e| {
@@ -159,10 +167,53 @@ impl InvokeHelper {
                     }
                 },
                 |e| {
-                    e.callvirt(hresult.clone()).stloc(code);
+                    e.stloc(caught);
+                    e.ldloc(caught).callvirt(thrown.hresult.clone()).stloc(code);
+                    e.try_catch(
+                        exception.clone(),
+                        |e| {
+                            e.ldarg(thrown_arg);
+                            e.ldloc(caught)
+                                .callvirt(thrown.get_type.clone())
+                                .callvirt(thrown.full_name.clone());
+                            e.ldstr("\n");
+                            e.ldloc(caught).callvirt(thrown.message.clone());
+                            e.call(thrown.concat.clone())
+                                .call(thrown.to_cotask.clone())
+                                .op(OpCode::Stind_I);
+                        },
+                        |e| {
+                            e.pop();
+                        },
+                    );
                 },
             );
             e.ldloc(code).ret();
+        })
+    }
+}
+
+/// What an `Invoke*` helper's `catch` calls to describe the exception.
+struct ThrownImports {
+    exception: TypeDefOrRef,
+    hresult: MemberToken,
+    get_type: MemberToken,
+    full_name: MemberToken,
+    message: MemberToken,
+    concat: MemberToken,
+    to_cotask: MemberToken,
+}
+
+impl ThrownImports {
+    fn import(module: &mut Module) -> hao::error::Result<Self> {
+        Ok(Self {
+            exception: module.corlib_type(SystemType::Exception)?,
+            hresult: module.import_well_known_method(ExceptionMethod::GetHResult)?,
+            get_type: module.import_well_known_method(ObjectMethod::GetType)?,
+            full_name: module.import_well_known_method(TypeMethod::GetFullName)?,
+            message: module.import_well_known_method(ExceptionMethod::GetMessage)?,
+            concat: module.import_well_known_method(StringMethod::Concat3)?,
+            to_cotask: module.import_well_known_method(MarshalMethod::StringToCoTaskMemUni)?,
         })
     }
 }
@@ -282,8 +333,9 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
 ///   via `GetMethods()`, skipping generic method definitions.
 /// - `IntPtr GetTypeNames(IntPtr asmName)` / `GetMethodNames(..)` — CoTaskMem
 ///   UTF-16 `\n`-separated names from a loaded assembly.
-/// - `int Invoke*(IntPtr target, .., T* result)` — call a JIT-compiled method
-///   from a thread outside managed code (see [`InvokeHelper`]).
+/// - `int Invoke*(IntPtr target, .., T* result, char** thrown)` — call a
+///   JIT-compiled method from a thread outside managed code (see
+///   [`InvokeHelper`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -295,9 +347,8 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         // Resolved outside the macro: the catch type (every try/catch body)
         // and what the hand-built invoke helpers need.
         let exception = module.corlib_type(SystemType::Exception)?;
-        let hresult_getter = module.import_well_known_method(ExceptionMethod::GetHResult)?;
+        let thrown = ThrownImports::import(&mut module)?;
         let helpers = invoke_helpers(&mut module)?;
-        let invoke_catch = exception.clone();
         let unmanaged_callers_only = module
             .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
 
@@ -614,7 +665,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             loader.add_method(
                 Method::public_static(helper.name, helper.signature())
                     .with_attribute(unmanaged_callers_only.clone())
-                    .with_body(helper.body(&invoke_catch, &hresult_getter)),
+                    .with_body(helper.body(&thrown)),
             );
             // Cooperative-mode twin: the same `try`/`catch` invoke body, but
             // without the `[UnmanagedCallersOnly]` prolog, so a thread already in
@@ -626,8 +677,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             // instead. Only the shapes the cooperative path uses get a twin.
             if let Some(coop) = helper.coop_name() {
                 loader.add_method(
-                    Method::public_static(coop, helper.signature())
-                        .with_body(helper.body(&invoke_catch, &hresult_getter)),
+                    Method::public_static(coop, helper.signature()).with_body(helper.body(&thrown)),
                 );
             }
         }

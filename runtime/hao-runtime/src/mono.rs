@@ -70,7 +70,6 @@ struct Api {
     // Allocation, base-class walk and exception text, for reflective invokes.
     object_new: unsafe extern "C" fn(Ptr, Ptr) -> Ptr,
     class_get_parent: unsafe extern "C" fn(Ptr) -> Ptr,
-    object_to_string: unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr,
 }
 
 /// The `MONO_TABLE_TYPEDEF` index for `mono_image_get_table_rows`.
@@ -236,7 +235,6 @@ impl Mono {
             free: symbol!("mono_free"),
             object_new: symbol!("mono_object_new"),
             class_get_parent: symbol!("mono_class_get_parent"),
-            object_to_string: symbol!("mono_object_to_string"),
         };
         Ok((library, api))
     }
@@ -585,7 +583,7 @@ impl Mono {
     /// through `mono_runtime_invoke`. Returns the returned object's address:
     /// a reference as is, a value type boxed (read it through
     /// [`unbox`](Self::unbox)), 0 for `void` or `null`. A managed exception
-    /// becomes [`Error::Managed`] with the exception's `ToString()`.
+    /// becomes [`Error::Managed`].
     pub fn invoke(&self, method: usize, this: usize, args: &[InvokeArg<'_>]) -> Result<usize> {
         self.attach_thread();
         if method == 0 {
@@ -602,22 +600,48 @@ impl Mono {
         let result =
             unsafe { (self.api.runtime_invoke)(method as Ptr, this as Ptr, argv_ptr, &mut exc) };
         if !exc.is_null() {
-            return Err(Error::Managed(self.exception_text(exc)));
+            return Err(self.thrown(exc));
         }
         Ok(result as usize)
     }
 
-    /// The `ToString()` of a thrown exception, or a placeholder when even that
-    /// throws.
-    fn exception_text(&self, exc: Ptr) -> String {
-        let mut inner: Ptr = std::ptr::null_mut();
-        let text = unsafe { (self.api.object_to_string)(exc, &mut inner) };
-        if text.is_null() || !inner.is_null() {
-            return "<exception without a readable message>".into();
-        }
-        // `mono_object_to_string` returned a live `System.String`.
-        unsafe { crate::memory::read_managed_string(text as usize, crate::Backend::Mono) }
-            .unwrap_or_else(|_| "<exception without a readable message>".into())
+    /// A thrown exception as an [`Error::Managed`]: its class's full name and
+    /// its `Message`, each left empty where it can't be read.
+    fn thrown(&self, exception: Ptr) -> Error {
+        let class = unsafe { (self.api.object_get_class)(exception) };
+        let type_name = if class.is_null() {
+            String::new()
+        } else {
+            let namespace = cstr(unsafe { (self.api.class_get_namespace)(class) });
+            let name = cstr(unsafe { (self.api.class_get_name)(class) });
+            if namespace.is_empty() {
+                name
+            } else {
+                format!("{namespace}.{name}")
+            }
+        };
+        let message = self
+            .object_method(exception as usize, "get_Message", 0)
+            .ok()
+            .and_then(|getter| {
+                let mut inner: Ptr = std::ptr::null_mut();
+                let text = unsafe {
+                    (self.api.runtime_invoke)(
+                        getter as Ptr,
+                        exception,
+                        std::ptr::null_mut(),
+                        &mut inner,
+                    )
+                };
+                if text.is_null() || !inner.is_null() {
+                    return None;
+                }
+                // `get_Message` returned a live `System.String`.
+                unsafe { crate::memory::read_managed_string(text as usize, crate::Backend::Mono) }
+                    .ok()
+            })
+            .unwrap_or_default();
+        Error::Managed { type_name, message }
     }
 
     /// The address of a boxed value's data (`mono_object_unbox`).
