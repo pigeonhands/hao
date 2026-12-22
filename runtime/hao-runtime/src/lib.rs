@@ -31,21 +31,21 @@
 //! ```no_run
 //! use hao_runtime::{Error, Runtime};
 //!
-//! # fn main() -> hao_runtime::Result<()> {
-//! let runtime = Runtime::coreclr()?;
-//! runtime.load_assembly("MyLib.dll")?;
-//! // `static int Parse(string)` in `MyLib.Numbers`, by its parameter types.
-//! let parse =
-//!     runtime.find_method_from_loaded_sig("MyLib", "MyLib.Numbers", "Parse", &["string"])?;
-//! let text = runtime.new_managed_string("forty-two")?;
-//! // SAFETY: `parse` takes one object and `text` is a live string.
-//! match unsafe { runtime.invoke(parse as usize, &[text.addr() as u64]) } {
-//!     Ok(number) => println!("{number}"),
-//!     Err(Error::Managed { type_name, message }) => println!("{type_name}: {message}"),
-//!     Err(other) => return Err(other),
+//! fn main() -> hao_runtime::Result<()> {
+//!     let runtime = Runtime::coreclr()?;
+//!     runtime.load_assembly("MyLib.dll")?;
+//!     // `static int Parse(string)` in `MyLib.Numbers`, by its parameter types.
+//!     let parse =
+//!         runtime.find_method_from_loaded_sig("MyLib", "MyLib.Numbers", "Parse", &["string"])?;
+//!     let text = runtime.new_managed_string("forty-two")?;
+//!     // SAFETY: `parse` takes one object and `text` is a live string.
+//!     match unsafe { runtime.invoke(parse as usize, &[text.addr() as u64]) } {
+//!         Ok(number) => println!("{number}"),
+//!         Err(Error::Managed { type_name, message }) => println!("{type_name}: {message}"),
+//!         Err(other) => return Err(other),
+//!     }
+//!     Ok(())
 //! }
-//! # Ok(())
-//! # }
 //! ```
 //!
 //! # Threads and the garbage collector
@@ -70,21 +70,21 @@
 //! ```no_run
 //! use hao_runtime::Runtime;
 //!
-//! # fn main() -> hao_runtime::Result<()> {
-//! let runtime = Runtime::coreclr()?;
-//! runtime.load_assembly("MyLib.dll")?;
+//! fn main() -> hao_runtime::Result<()> {
+//!     let runtime = Runtime::coreclr()?;
+//!     runtime.load_assembly("MyLib.dll")?;
 //!
-//! // A static `[UnmanagedCallersOnly] int Add(int, int)` in `MyLib.Exports`.
-//! let add = runtime.function_pointer("MyLib", "MyLib.Exports", "Add")?;
-//! let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add) };
-//! assert_eq!(add(40, 2), 42);
+//!     // A static `[UnmanagedCallersOnly] int Add(int, int)` in `MyLib.Exports`.
+//!     let add = runtime.function_pointer("MyLib", "MyLib.Exports", "Add")?;
+//!     let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add) };
+//!     assert_eq!(add(40, 2), 42);
 //!
-//! // Any other static method, JIT-compiled first.
-//! let twice = runtime.method_pointer("MyLib", "MyLib.Exports", "Twice")?;
-//! let twice: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(twice) };
-//! assert_eq!(twice(21), 42);
-//! # Ok(())
-//! # }
+//!     // Any other static method, JIT-compiled first.
+//!     let twice = runtime.method_pointer("MyLib", "MyLib.Exports", "Twice")?;
+//!     let twice: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(twice) };
+//!     assert_eq!(twice(21), 42);
+//!     Ok(())
+//! }
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -534,12 +534,13 @@ impl Runtime {
     /// module for the marshalled types and their limits.
     ///
     /// ```no_run
-    /// # use hao_runtime::{Runtime, ClrObject};
-    /// # fn f(runtime: &Runtime, method: usize) -> hao_runtime::Result<()> {
-    /// // `method` is `static double Sum(int, double, float)`.
-    /// let sum: f64 = unsafe { runtime.call(method, (2i32, 3.5f64, 1.25f32)) }?;
-    /// # let _ = sum;
-    /// # Ok(()) }
+    /// use hao_runtime::{Runtime, ClrObject};
+    /// fn f(runtime: &Runtime, method: usize) -> hao_runtime::Result<()> {
+    ///     // `method` is `static double Sum(int, double, float)`.
+    ///     let sum: f64 = unsafe { runtime.call(method, (2i32, 3.5f64, 1.25f32)) }?;
+    ///     let _ = sum;
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// # Safety
@@ -656,3 +657,8 @@ impl Runtime {
         self.0.field_offset(assembly, type_name, field)
     }
 }
+
+/// The README, so its examples are compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

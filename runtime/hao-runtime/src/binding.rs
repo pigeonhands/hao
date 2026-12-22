@@ -58,13 +58,14 @@
 //! beforehand with [`Runtime::resolve_all`]:
 //!
 //! ```no_run
-//! # use hao_runtime::{Binding, Runtime};
+//! use hao_runtime::{Binding, Runtime};
 //! static GET_NAME: Binding = unsafe { Binding::new("GodotSharp", "Godot.Node", "get_Name", 0) };
 //! static GET_PARENT: Binding = unsafe { Binding::new("GodotSharp", "Godot.Node", "GetParent", 0) };
 //!
-//! # fn init(rt: &Runtime) -> hao_runtime::Result<()> {
-//! rt.resolve_all(&[&GET_NAME, &GET_PARENT])?;
-//! # Ok(()) }
+//! fn init(rt: &Runtime) -> hao_runtime::Result<()> {
+//!     rt.resolve_all(&[&GET_NAME, &GET_PARENT])?;
+//!     Ok(())
+//! }
 //! ```
 
 use std::ffi::c_void;

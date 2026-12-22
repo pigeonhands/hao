@@ -21,7 +21,7 @@
 //!     // methods here.
 //!     let runtime = host.attach_detected().expect("attach to the game's CoreCLR");
 //!     let main = runtime.method_pointer("MyMod", "MyMod.Entry", "Run");
-//!     # let _ = main;
+//!     let _ = main;
 //! });
 //! ```
 
@@ -128,7 +128,7 @@ impl ClrHost {
     /// ```no_run
     /// hao_runtime::attach::on_clr_init(|host| {
     ///     let runtime = host.attach_detected().expect("attach to the game's CoreCLR");
-    ///     # let _ = runtime;
+    ///     let _ = runtime;
     /// });
     /// ```
     pub fn attach_detected(&self) -> Result<Runtime> {

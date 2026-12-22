@@ -18,19 +18,20 @@
 //!   read out of a handle and the result is rooted or copied.
 //!
 //! ```no_run
-//! # use hao_runtime::Runtime;
-//! # fn f(runtime: &Runtime) -> hao_runtime::Result<()> {
-//! // `static Node Game.Scene::Root()` and `string Game.Node::get_Name()`.
-//! let root = runtime.method_pointer("Game", "Game.Scene", "Root")? as usize;
-//! let get_name = runtime.method_pointer("Game", "Game.Node", "get_Name")? as usize;
+//! use hao_runtime::Runtime;
+//! fn f(runtime: &Runtime) -> hao_runtime::Result<()> {
+//!     // `static Node Game.Scene::Root()` and `string Game.Node::get_Name()`.
+//!     let root = runtime.method_pointer("Game", "Game.Scene", "Root")? as usize;
+//!     let get_name = runtime.method_pointer("Game", "Game.Node", "get_Name")? as usize;
 //!
-//! // SAFETY: the pointers are those methods, called with their arguments.
-//! let node = unsafe { runtime.call_returning_handle(root, &[]) }?;
-//! if !node.is_null() {
-//!     let name_length = unsafe { runtime.call_on_handle(get_name, &node, &[]) }?;
-//!     # let _ = name_length;
+//!     // SAFETY: the pointers are those methods, called with their arguments.
+//!     let node = unsafe { runtime.call_returning_handle(root, &[]) }?;
+//!     if !node.is_null() {
+//!         let name_length = unsafe { runtime.call_on_handle(get_name, &node, &[]) }?;
+//!         println!("{name_length}");
+//!     }
+//!     Ok(())
 //! }
-//! # Ok(()) }
 //! ```
 //!
 //! On CoreCLR a thread in cooperative mode (see [`gc_mode`](crate::gc_mode))
@@ -128,13 +129,14 @@ impl Runtime {
     /// `None` for `null`.
     ///
     /// ```no_run
-    /// # use hao_runtime::Runtime;
-    /// # fn f(runtime: &Runtime, node: u64) -> hao_runtime::Result<()> {
-    /// let to_string = runtime.method_pointer("Game", "Game.Node", "Describe")? as usize;
-    /// // SAFETY: `Describe` is an instance method of the object at `node`.
-    /// let text: Option<String> = unsafe { runtime.call_returning_string(to_string, &[node]) }?;
-    /// # let _ = text;
-    /// # Ok(()) }
+    /// use hao_runtime::Runtime;
+    /// fn f(runtime: &Runtime, node: u64) -> hao_runtime::Result<()> {
+    ///     let to_string = runtime.method_pointer("Game", "Game.Node", "Describe")? as usize;
+    ///     // SAFETY: `Describe` is an instance method of the object at `node`.
+    ///     let text: Option<String> = unsafe { runtime.call_returning_string(to_string, &[node]) }?;
+    ///     let _ = text;
+    ///     Ok(())
+    /// }
     /// ```
     ///
     /// # Safety

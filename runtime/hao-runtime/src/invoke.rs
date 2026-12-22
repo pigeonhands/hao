@@ -33,7 +33,7 @@ impl MethodHandle {
     /// ```
     /// use hao_runtime::MethodHandle;
     ///
-    /// # let address_from_the_runtime = 0x1000;
+    /// let address_from_the_runtime = 0x1000;
     /// // SAFETY: (here) an address `Runtime::method_handle` handed out earlier.
     /// let handle = unsafe { MethodHandle::from_raw(address_from_the_runtime) };
     /// assert_eq!(handle.as_raw(), address_from_the_runtime);

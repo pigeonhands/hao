@@ -236,15 +236,16 @@ impl Runtime {
     /// can't be passed on, or its compiled code can't be found or patched.
     ///
     /// ```no_run
-    /// # use hao_runtime::{Runtime, hook::Original};
-    /// # fn f(runtime: &Runtime) -> hao_runtime::Result<()> {
-    /// let _hook = runtime.hook_method(
-    ///     "Game", "Game.Player", "TakeDamage",
-    ///     |health: i32, amount: i32, original: Original<_, i32>| {
-    ///         original.call((health, amount / 4))
-    ///     },
-    /// )?;
-    /// # Ok(()) }
+    /// use hao_runtime::{Runtime, hook::Original};
+    /// fn f(runtime: &Runtime) -> hao_runtime::Result<()> {
+    ///     let _hook = runtime.hook_method(
+    ///         "Game", "Game.Player", "TakeDamage",
+    ///         |health: i32, amount: i32, original: Original<_, i32>| {
+    ///             original.call((health, amount / 4))
+    ///         },
+    ///     )?;
+    ///     Ok(())
+    /// }
     /// ```
     pub fn hook_method<Args, R, F>(
         &self,

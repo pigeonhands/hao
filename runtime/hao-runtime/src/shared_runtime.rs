@@ -19,14 +19,16 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 /// Gives `runtime` back if one is already stored.
 ///
 /// ```no_run
-/// # fn attached() -> hao_runtime::Runtime { unimplemented!() }
-/// let runtime: hao_runtime::Runtime = attached();
-/// if hao_runtime::set_runtime(runtime).is_err() {
-///     // Another part of the mod stored one first.
+/// fn main() -> Result<(), hao_runtime::Error> {
+///     fn attached() -> hao_runtime::Runtime { unimplemented!() }
+///     let runtime: hao_runtime::Runtime = attached();
+///     if hao_runtime::set_runtime(runtime).is_err() {
+///         // Another part of the mod stored one first.
+///     }
+///     let runtime = hao_runtime::runtime()?;
+///     let _ = runtime;
+///     Ok(())
 /// }
-/// let runtime = hao_runtime::runtime()?;
-/// # let _ = runtime;
-/// # Ok::<(), hao_runtime::Error>(())
 /// ```
 pub fn set_runtime(runtime: Runtime) -> std::result::Result<(), Runtime> {
     RUNTIME.set(runtime)

@@ -9,22 +9,25 @@ Host the .NET runtime in a Rust process and call into managed code.
 | `coreclr` (default) | .NET 8+, loading `libcoreclr` directly | a .NET install (`DOTNET_ROOT` or the standard locations) |
 | `mono` | the Mono embedding API, as used by Unity | `libmonosgen-2.0` (system Mono, or a game's own Mono) |
 
-```rust
+```rust,no_run
 use hao_runtime::Runtime;
 
-let runtime = Runtime::coreclr()?;
-runtime.load_assembly("MyLib.dll")?;
+fn main() -> hao_runtime::Result<()> {
+    let runtime = Runtime::coreclr()?;
+    runtime.load_assembly("MyLib.dll")?;
 
-// A static [UnmanagedCallersOnly] method.
-let add = runtime.function_pointer("MyLib", "MyLib.Exports", "Add")?;
-let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add) };
-assert_eq!(add(40, 2), 42);
+    // A static [UnmanagedCallersOnly] method.
+    let add = runtime.function_pointer("MyLib", "MyLib.Exports", "Add")?;
+    let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add) };
+    assert_eq!(add(40, 2), 42);
+    Ok(())
+}
 ```
 
 With Mono, any static method can be called, and the pointer it returns takes an extra trailing
 `*mut *mut c_void` argument that receives an exception:
 
-```rust
+```rust,ignore
 let runtime = Runtime::mono(&MonoOptions {
     library: Some("MyGame/MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll".into()),
     ..Default::default()
@@ -46,19 +49,32 @@ let runtime = Runtime::mono(&MonoOptions {
   checks that the pointer is a method with the signature the call assumes.
 
   ```rust
-  let add = runtime.method_pointer("MyLib", "MyLib.Exports", "Mix")? as usize;
-  // SAFETY: `Mix` is `static double Mix(int, double, float)`.
-  let sum: f64 = unsafe { runtime.call(add, (2i32, 3.5f64, 1.25f32)) }?;
+  use hao_runtime::{Result, Runtime};
+
+  fn mix(runtime: &Runtime) -> Result<f64> {
+      let mix = runtime.method_pointer("MyLib", "MyLib.Exports", "Mix")? as usize;
+      // SAFETY: `Mix` is `static double Mix(int, double, float)`.
+      unsafe { runtime.call(mix, (2i32, 3.5f64, 1.25f32)) }
+  }
   ```
 - A managed exception comes back as `Error::Managed { type_name, message }`, the exception type's
   full name and its `Message`, from every call route on both backends:
 
   ```rust
-  match unsafe { runtime.invoke(parse, &[text]) } {
-      Err(Error::Managed { type_name, message }) if type_name == "System.FormatException" => {
-          eprintln!("not a number: {message}");
+  use hao_runtime::{Error, Result, Runtime};
+
+  /// Calls `static int Parse(string)` at `parse` with the managed string at `text`.
+  fn parse_or_report(runtime: &Runtime, parse: usize, text: u64) -> Result<()> {
+      // SAFETY: `parse` takes one string and `text` is a live one.
+      match unsafe { runtime.invoke(parse, &[text]) } {
+          Err(Error::Managed { type_name, message }) if type_name == "System.FormatException" => {
+              eprintln!("not a number: {message}");
+          }
+          other => {
+              other?;
+          }
       }
-      other => { other?; }
+      Ok(())
   }
   ```
 - An object or string a method returns is only safe to hold once the collector knows about it.
@@ -70,14 +86,28 @@ let runtime = Runtime::mono(&MonoOptions {
   next runs.
 
   ```rust
-  // SAFETY: `static Player Create(int)`, `int Player.get_Level()`, `Weapon Player.get_Weapon()`
-  // and `string Weapon.get_Name()`.
-  let player: ObjectHandle = unsafe { runtime.call_returning_handle(create, &[7]) }?;
-  let level = unsafe { runtime.call_on_handle(get_level, &player, &[]) }? as i32;
-  let weapon: ObjectHandle =
-      unsafe { runtime.call_on_handle_returning_handle(get_weapon, &player, &[]) }?;
-  let name: Option<String> =
-      unsafe { runtime.call_on_handle_returning_string(get_name, &weapon, &[]) }?;
+  use hao_runtime::{ObjectHandle, Result, Runtime};
+
+  /// The entry points of `static Player Create(int)`, `int Player.get_Level()`,
+  /// `Weapon Player.get_Weapon()` and `string Weapon.get_Name()`.
+  struct Entries {
+      create: usize,
+      get_level: usize,
+      get_weapon: usize,
+      get_name: usize,
+  }
+
+  fn weapon_of_a_new_player(runtime: &Runtime, entries: &Entries) -> Result<(i32, Option<String>)> {
+      // SAFETY: each entry point is called with its method's arguments.
+      unsafe {
+          let player: ObjectHandle = runtime.call_returning_handle(entries.create, &[7])?;
+          let level = runtime.call_on_handle(entries.get_level, &player, &[])? as i32;
+          let weapon: ObjectHandle =
+              runtime.call_on_handle_returning_handle(entries.get_weapon, &player, &[])?;
+          let name = runtime.call_on_handle_returning_string(entries.get_name, &weapon, &[])?;
+          Ok((level, name))
+      }
+  }
   ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
@@ -90,21 +120,31 @@ let runtime = Runtime::mono(&MonoOptions {
   rewrite (`rewrite`, the `hook_managed` example), which edits a method before it is ever compiled.
 
   ```rust
-  let hook = runtime.hook_method(
-      "Game", "Game.Player", "TakeDamage",
-      |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
-  )?;
+  use hao_runtime::{MethodHook, Original, Result, Runtime};
+
+  /// The hook lasts as long as the value returned.
+  fn quarter_damage(runtime: &Runtime) -> Result<MethodHook> {
+      runtime.hook_method(
+          "Game", "Game.Player", "TakeDamage",
+          |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
+      )
+  }
   ```
   The runtime recompiles a method that is called often, which would replace the code a hook is in.
   While a method is hooked its recompilation is refused, so the hook keeps running (.NET 8 to 10,
   by hooking the JIT). Callers the method was inlined into still don't run it. A runtime you start
   yourself can also be told not to recompile anything, with `CoreClrOptions::tiered_compilation`:
 
-  ```rust
-  let runtime = Runtime::coreclr_with(&CoreClrOptions {
-      tiered_compilation: Some(false),
-      ..Default::default()
-  })?;
+  ```rust,no_run
+  use hao_runtime::{CoreClrOptions, Runtime};
+
+  fn main() -> hao_runtime::Result<()> {
+      let runtime = Runtime::coreclr_with(&CoreClrOptions {
+          tiered_compilation: Some(false),
+          ..Default::default()
+      })?;
+      runtime.load_assembly("MyLib.dll")
+  }
   ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
   thread's GC mode (the `gc_mode` module). A Rust thread, a `hook_method` callback and a native
@@ -116,8 +156,12 @@ let runtime = Runtime::mono(&MonoOptions {
   it uses beforehand, and warm the call helpers:
 
   ```rust
-  runtime.resolve_all(&[&GET_NAME, &GET_PARENT])?;
-  runtime.warm_try_call()?;
+  use hao_runtime::{Binding, Result, Runtime};
+
+  fn prepare_for_a_raw_detour(runtime: &Runtime, bindings: &[&Binding]) -> Result<()> {
+      runtime.resolve_all(bindings)?;
+      runtime.warm_try_call()
+  }
   ```
   Code inside a `CooperativeScope` that calls back out to something that expects the usual mode
   wraps that part in `gc_mode::PreemptiveScope`.
@@ -125,6 +169,16 @@ let runtime = Runtime::mono(&MonoOptions {
   `set_runtime` / `runtime()` keep the one runtime those bindings call into:
 
   ```rust
+  use hao_runtime::{Result, Runtime};
+
+  #[derive(hao::TypeRegistry, Clone, Copy)]
+  #[registry(namespace = "Game", assembly = "Game")]
+  pub enum GameType {
+      Node,
+      Log,
+      Graphics,
+  }
+
   hao_runtime::bindings! {
       NODE_GET_NAME:  GameType::Node, "get_Name" 0;
       // Print(string), not Print(params object[]).
@@ -133,20 +187,35 @@ let runtime = Runtime::mono(&MonoOptions {
       BLIT:           GameType::Graphics, "Blit" ("Game.Texture", "Game.RenderTexture");
   }
 
-  let name = NODE_GET_NAME.call1(hao_runtime::runtime()?, node as u64)?;
+  /// The address of the `StringName` that is `node`'s name.
+  fn node_name(node: usize) -> Result<u64> {
+      let runtime: &Runtime = hao_runtime::runtime()?;
+      NODE_GET_NAME.call1(runtime, node as u64)
+  }
   ```
 - `dispatch::MainThreadQueue` carries closures from any thread to an engine's main thread, which
   runs them once per frame. It depends on neither backend (it builds with
   `default-features = false`):
 
   ```rust
+  use hao_runtime::{DispatchError, MainThreadQueue};
+
   static QUEUE: MainThreadQueue = MainThreadQueue::new();
 
-  // On the main thread at start-up, then from the engine's per-frame callback:
-  QUEUE.set_main_thread();
-  QUEUE.pump();
-  // From any other thread:
-  let size = QUEUE.call(|| screen_size())?;
+  /// On the main thread at start-up.
+  fn on_start_up() {
+      QUEUE.set_main_thread();
+  }
+
+  /// From the engine's per-frame callback.
+  fn on_frame() {
+      QUEUE.pump();
+  }
+
+  /// From any other thread.
+  fn frame_count_from_a_worker(frame_count: fn() -> u64) -> Result<u64, DispatchError> {
+      QUEUE.call(frame_count)
+  }
   ```
   A `call` on the main thread runs inline; one made before the main thread is known, before
   anything pumps the queue, or after `shut_down` returns a `DispatchError` instead of waiting
