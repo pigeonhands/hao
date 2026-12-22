@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 
 use super::forwarders::{first_real_block, forwards_arguments_somewhere, loads_arguments};
-use crate::engine::access::method_externally_visible;
 use crate::engine::blocks::Blocks;
 use crate::engine::interp;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
@@ -99,7 +98,7 @@ pub(super) fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Met
         }
         // Another assembly may call it: it is part of the module's API, not
         // provably the protector's.
-        if method_externally_visible(cand) {
+        if cand.get().is_externally_visible() {
             continue;
         }
         if entry.as_ref().is_some_and(|e| e.ptr_eq(cand)) {

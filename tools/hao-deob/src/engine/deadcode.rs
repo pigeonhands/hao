@@ -10,14 +10,8 @@
 //! externally visible (a protected nested type of a public type included), the
 //! global `<Module>` type, the entry point's type, or referenced by a
 //! module/assembly attribute; and reachability then follows every reference a
-//! kept type makes — base types, interfaces, explicit overrides, nested types,
-//! generic parameter constraints, properties and events, every type named by a
-//! method/field signature, a method's local-variable signatures and catch
-//! types, every type named by an IL token (including the generic arguments of
-//! a `TypeSpec`/`MethodSpec`) or by the signature of an indirect call, and
-//! every attribute (on the type, its members,
-//! parameters, return values and generic parameters) with the types its
-//! arguments name (`typeof(T)`, enum types). Only a non-visible type that
+//! kept type makes ([`Module::referenced_types`]): its metadata, its members'
+//! signatures, their IL and their attributes. Only a non-visible type that
 //! nothing reachable mentions is removed, so no public contract and nothing
 //! still referenced is ever dropped. An assembly with friends
 //! (`[InternalsVisibleTo]`) exposes its internal types too, so the pass removes
@@ -31,13 +25,7 @@
 
 use std::collections::HashSet;
 
-use hao::dotnet::entries::TypeDefOrRef;
-use hao::dotnet::entries::{
-    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MemberRef, MethodDefOrRef,
-    MethodSpec, TypeDef,
-};
-use hao::dotnet::il::{HandlerKind, MemberToken, Operand};
-use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
+use hao::dotnet::entries::{Entry, TypeDef};
 use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
 
@@ -77,11 +65,11 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
     }
     let mut roots = Vec::new();
     for ca in &module.module.get().custom_attributes {
-        push_attribute(module, ca, &mut roots);
+        roots.extend(module.types_named_by_attribute(ca));
     }
     if let Some(asm) = module.assembly.as_ref() {
         for ca in &asm.get().custom_attributes {
-            push_attribute(module, ca, &mut roots);
+            roots.extend(module.types_named_by_attribute(ca));
         }
     }
     for t in roots {
@@ -90,68 +78,12 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
 
     // Propagate: follow every reference a reachable type makes.
     while let Some(t) = work.pop() {
-        let mut refs = Vec::new();
-        collect_type_refs(module, &t, &mut refs);
-        for r in refs {
+        for r in module.referenced_types(&t) {
             mark(r, &mut reachable, &mut work);
         }
     }
 
-    retain_types(module, |t| reachable.contains(t))
-}
-
-/// Drops the top-level types `keep` refuses, with the reference rows (type-specs,
-/// member references, method-specs) that name one of them: a loaded module keeps
-/// its rows even once nothing uses them, and one naming a dropped type couldn't
-/// be written. Returns how many types were dropped.
-#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
-pub(crate) fn retain_types(
-    module: &mut Module,
-    mut keep: impl FnMut(&Entry<TypeDef>) -> bool,
-) -> usize {
-    let mut dropped: HashSet<Entry<TypeDef>> = HashSet::new();
-    let before = module.types.len();
-    module.types.retain(|t| {
-        let kept = keep(t);
-        if !kept {
-            insert_with_nested(t, &mut dropped);
-        }
-        kept
-    });
-    if !dropped.is_empty() {
-        let names_dropped = |push: &dyn Fn(&mut Vec<Entry<TypeDef>>)| {
-            let mut named = Vec::new();
-            push(&mut named);
-            named.iter().any(|t| dropped.contains(t))
-        };
-        module
-            .type_specs
-            .retain(|spec| !names_dropped(&|out| push_sig(&spec.get().signature, out)));
-        module
-            .member_refs
-            .retain(|member| !names_dropped(&|out| push_member_ref(member, out)));
-        module
-            .method_specs
-            .retain(|spec| !names_dropped(&|out| push_method_spec(spec, out)));
-    }
-    before - module.types.len()
-}
-
-/// Adds `ty` and the types nested in it, at any depth, to `types`.
-#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
-fn insert_with_nested(ty: &Entry<TypeDef>, types: &mut HashSet<Entry<TypeDef>>) {
-    types.insert(ty.clone());
-    for nested in &ty.get().nested_types {
-        insert_with_nested(nested, types);
-    }
-}
-
-/// The in-module type an attribute is constructed from, if any.
-fn attribute_type(ca: &CustomAttribute) -> Option<Entry<TypeDef>> {
-    match &ca.constructor {
-        CustomAttributeCtor::Method(m) => m.get().declaring_type.upgrade(),
-        CustomAttributeCtor::MemberRef(_) => None, // external attribute type
-    }
+    module.retain_types(|t| reachable.contains(t))
 }
 
 /// Whether the assembly names a friend (`[InternalsVisibleTo]`).
@@ -162,316 +94,6 @@ fn has_friend_assemblies(module: &Module) -> bool {
             .iter()
             .any(|ca| ca.is_type(SystemRuntimeCompilerServicesType::InternalsVisibleToAttribute))
     })
-}
-
-/// Appends every in-module [`TypeDef`] that `ty` references through its metadata
-/// (base, interfaces, overrides, nested, generic parameters and their
-/// constraints, properties, events, attributes and the types their arguments
-/// name) and its members' signatures and IL (tokens and catch types). Shared
-/// with protector-specific scaffolding removal, which needs the same notion of
-/// "what a kept type references".
-pub(crate) fn collect_type_refs(
-    module: &Module,
-    ty: &Entry<TypeDef>,
-    out: &mut Vec<Entry<TypeDef>>,
-) {
-    let td = ty.get();
-
-    if let Some(base) = &td.extends {
-        push_tdr(base, out);
-    }
-    for iface in &td.interfaces {
-        push_tdr(&iface.interface, out);
-        push_attributes(module, &iface.custom_attributes, out);
-    }
-    for mi in &td.method_impls {
-        push_mdor(&mi.body, out);
-        push_mdor(&mi.declaration, out);
-    }
-    for nested in &td.nested_types {
-        out.push(nested.clone());
-    }
-    if let Some(outer) = td.declaring_type.upgrade() {
-        out.push(outer);
-    }
-    push_attributes(module, &td.custom_attributes, out);
-    push_generic_params(module, &td.generic_params, out);
-
-    for method in &td.methods {
-        let md = method.get();
-        push_attributes(module, &md.custom_attributes, out);
-        push_generic_params(module, &md.generic_params, out);
-        for param in &md.params {
-            push_attributes(module, &param.get().custom_attributes, out);
-        }
-        push_method_sig(&md.signature, out);
-        if let Some(body) = md.body.as_ref() {
-            for local in &body.locals {
-                push_sig(local, out);
-            }
-            for insn in &body.instructions {
-                match &insn.operand {
-                    Operand::Token(tok) => push_token(tok, out),
-                    // The signature of an indirect call.
-                    Operand::Sig(sig) => push_method_sig(sig, out),
-                    Operand::None
-                    | Operand::Int32(_)
-                    | Operand::Int64(_)
-                    | Operand::Float32(_)
-                    | Operand::Float64(_)
-                    | Operand::Target(_)
-                    | Operand::Switch(_)
-                    | Operand::Local(_)
-                    | Operand::Arg(_)
-                    | Operand::String(_)
-                    | Operand::RawString(_) => {}
-                }
-            }
-            for handler in &body.exception_handlers {
-                match &handler.kind {
-                    HandlerKind::Catch(catch_type) => push_tdr(catch_type, out),
-                    HandlerKind::Filter(_) | HandlerKind::Finally | HandlerKind::Fault => {}
-                }
-            }
-        }
-    }
-
-    for field in &td.fields {
-        let fd = field.get();
-        push_sig(&fd.signature.ty, out);
-        push_attributes(module, &fd.custom_attributes, out);
-    }
-
-    for property in &td.properties {
-        let pd = property.get();
-        push_sig(&pd.signature.ty, out);
-        for param in &pd.signature.params {
-            push_sig(param, out);
-        }
-        push_attributes(module, &pd.custom_attributes, out);
-    }
-
-    for event in &td.events {
-        let ed = event.get();
-        if let Some(event_type) = &ed.event_type {
-            push_tdr(event_type, out);
-        }
-        push_attributes(module, &ed.custom_attributes, out);
-    }
-}
-
-/// Pushes the types generic parameters reference: their constraints and
-/// attributes.
-fn push_generic_params(
-    module: &Module,
-    params: &[Entry<GenericParam>],
-    out: &mut Vec<Entry<TypeDef>>,
-) {
-    for param in params {
-        let gp = param.get();
-        for constraint in &gp.constraints {
-            push_tdr(&constraint.constraint, out);
-            push_attributes(module, &constraint.custom_attributes, out);
-        }
-        push_attributes(module, &gp.custom_attributes, out);
-    }
-}
-
-fn push_attributes(module: &Module, attributes: &[CustomAttribute], out: &mut Vec<Entry<TypeDef>>) {
-    for ca in attributes {
-        push_attribute(module, ca, out);
-    }
-}
-
-/// Pushes an attribute's type and every in-module type its arguments name
-/// (`typeof(T)` arguments and enum types). An argument blob that doesn't
-/// decode names nothing that can be followed.
-fn push_attribute(module: &Module, ca: &CustomAttribute, out: &mut Vec<Entry<TypeDef>>) {
-    out.extend(attribute_type(ca));
-    let Ok(value) = ca.decode(module) else {
-        return;
-    };
-    for argument in value
-        .fixed
-        .iter()
-        .chain(value.named.iter().map(|n| &n.value))
-    {
-        push_attribute_value(module, argument, out);
-    }
-}
-
-fn push_attribute_value(module: &Module, value: &CAValue, out: &mut Vec<Entry<TypeDef>>) {
-    match value {
-        CAValue::Type(Some(name)) => push_serialized_type(module, name, out),
-        CAValue::Enum { type_name, value } => {
-            push_serialized_type(module, type_name, out);
-            push_attribute_value(module, value, out);
-        }
-        CAValue::Boxed(inner) => push_attribute_value(module, inner, out),
-        CAValue::Array {
-            values: Some(values),
-            ..
-        } => {
-            for value in values {
-                push_attribute_value(module, value, out);
-            }
-        }
-        CAValue::Array { values: None, .. }
-        | CAValue::Type(None)
-        | CAValue::Bool(_)
-        | CAValue::Char(_)
-        | CAValue::I1(_)
-        | CAValue::U1(_)
-        | CAValue::I2(_)
-        | CAValue::U2(_)
-        | CAValue::I4(_)
-        | CAValue::U4(_)
-        | CAValue::I8(_)
-        | CAValue::U8(_)
-        | CAValue::R4(_)
-        | CAValue::R8(_)
-        | CAValue::String(_) => {}
-    }
-}
-
-/// Pushes every in-module type a reflection type name mentions, generic
-/// arguments included (``Box`1[[Ns.Dead, App]]`` names ``Box`1`` and
-/// `Ns.Dead`). Each bracket- or comma-separated piece is tried as a type
-/// name; one that is an assembly name or qualifier resolves to nothing.
-fn push_serialized_type(module: &Module, name: &str, out: &mut Vec<Entry<TypeDef>>) {
-    let flush = |piece: &mut String, out: &mut Vec<Entry<TypeDef>>| {
-        let candidate = piece.trim().trim_end_matches(['*', '&']);
-        if !candidate.is_empty() && !candidate.contains('=') {
-            out.extend(
-                module
-                    .resolve_serialized_type(candidate)
-                    .filter(|t| defined_in(module, t)),
-            );
-        }
-        piece.clear();
-    };
-    let mut piece = String::new();
-    let mut chars = name.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                piece.push(c);
-                piece.extend(chars.next());
-            }
-            '[' | ']' | ',' => flush(&mut piece, out),
-            _ => piece.push(c),
-        }
-    }
-    flush(&mut piece, out);
-}
-
-/// Whether `ty` is defined in `module` (not in a loaded dependency).
-fn defined_in(module: &Module, ty: &Entry<TypeDef>) -> bool {
-    let mut top = ty.clone();
-    loop {
-        let outer = top.get().declaring_type.upgrade();
-        match outer {
-            Some(outer) => top = outer,
-            None => break,
-        }
-    }
-    module.types.contains(&top)
-}
-
-/// Pushes the in-module type(s) an IL token references (and its declaring type).
-///
-/// A `TypeSpec`/`MethodSpec` token names types through its generic *arguments*
-/// too — e.g. `newobj Foo<Dead>`, `ldtoken List<Dead>`, `call M<Dead>()` — so the
-/// whole signature (and a method spec's instantiation) is walked, not just the
-/// outer type. Missing these would let a type reachable only as a generic
-/// argument be removed, leaving a dangling token.
-fn push_token(tok: &MemberToken, out: &mut Vec<Entry<TypeDef>>) {
-    match tok {
-        MemberToken::TypeDef(t) => out.push(t.clone()),
-        MemberToken::TypeSpec(ts) => push_sig(&ts.get().signature, out),
-        MemberToken::MethodSpec(spec) => push_method_spec(spec, out),
-        MemberToken::MemberRef(member) => push_member_ref(member, out),
-        MemberToken::TypeRef(_) | MemberToken::Field(_) | MemberToken::Method(_) => {}
-    }
-    if let Some(tdr) = tok.declaring_type() {
-        push_tdr(&tdr, out);
-    }
-}
-
-/// Pushes the in-module types a [`TypeDefOrRef`] names, a type-spec's generic
-/// arguments included.
-fn push_tdr(tdr: &TypeDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
-    match tdr {
-        TypeDefOrRef::TypeDef(t) => out.push(t.clone()),
-        TypeDefOrRef::TypeSpec(ts) => push_sig(&ts.get().signature, out),
-        TypeDefOrRef::TypeRef(_) => {}
-    }
-}
-
-/// Pushes the in-module types a generic method instance names.
-fn push_method_spec(spec: &Entry<MethodSpec>, out: &mut Vec<Entry<TypeDef>>) {
-    let spec = spec.get();
-    push_mdor(&spec.method, out);
-    for arg in &spec.instantiation {
-        push_sig(arg, out);
-    }
-}
-
-/// Pushes the in-module types a member reference names: in its parent and its
-/// signature.
-fn push_member_ref(member: &Entry<MemberRef>, out: &mut Vec<Entry<TypeDef>>) {
-    let member = member.get();
-    if let Some(parent) = member.parent.as_type() {
-        push_tdr(&parent, out);
-    }
-    match &member.signature {
-        MemberRefSig::Method(sig) => push_method_sig(sig, out),
-        MemberRefSig::Field(sig) => push_sig(&sig.ty, out),
-    }
-}
-
-/// Pushes the in-module types a method def-or-ref names.
-fn push_mdor(mdor: &MethodDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
-    match mdor {
-        MethodDefOrRef::Method(m) => out.extend(m.get().declaring_type.upgrade()),
-        MethodDefOrRef::MemberRef(member) => push_member_ref(member, out),
-    }
-}
-
-/// Pushes every in-module type named in a method signature.
-fn push_method_sig(sig: &MethodSig, out: &mut Vec<Entry<TypeDef>>) {
-    push_sig(&sig.ret, out);
-    for p in &sig.params {
-        push_sig(p, out);
-    }
-    for p in &sig.varargs {
-        push_sig(p, out);
-    }
-}
-
-/// Pushes every in-module type named anywhere in a type signature (recursing
-/// through pointers, arrays, generic instances and modifiers).
-fn push_sig(sig: &TypeSig, out: &mut Vec<Entry<TypeDef>>) {
-    match sig {
-        TypeSig::ValueType(tdr) | TypeSig::Class(tdr) => push_tdr(tdr, out),
-        TypeSig::Ptr(inner)
-        | TypeSig::ByRef(inner)
-        | TypeSig::Pinned(inner)
-        | TypeSig::SzArray(inner) => push_sig(inner, out),
-        TypeSig::Array { element, .. } => push_sig(element, out),
-        TypeSig::GenericInst { generic, args } => {
-            push_sig(generic, out);
-            for a in args {
-                push_sig(a, out);
-            }
-        }
-        TypeSig::Modified { modifier, ty, .. } => {
-            push_tdr(modifier, out);
-            push_sig(ty, out);
-        }
-        TypeSig::FnPtr(sig) => push_method_sig(sig, out),
-        _ => {}
-    }
 }
 
 #[cfg(test)]

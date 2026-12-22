@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::engine::access::accessible_from;
 use crate::engine::blocks::Blocks;
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
@@ -214,7 +213,7 @@ fn rewrite_delegate_calls(
             if j < code.len()
                 && is_invoke_of(&code[j], &target)
                 && code[j].arg_count() == Some(pushes + 1)
-                && accessible_from(&target, caller_type)
+                && target.is_accessible_from(caller_type)
             {
                 // The field load is the receiver (bottom of the Invoke's args),
                 // so dropping it and calling the target statically is equivalent.

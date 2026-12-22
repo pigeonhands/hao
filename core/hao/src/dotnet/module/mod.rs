@@ -40,6 +40,7 @@ mod original_rows;
 mod pdb;
 mod pe;
 pub mod resolver;
+mod type_references;
 mod well_known;
 pub use loaded::{Module, ModuleLoadOptions, NestedTypes, DEFAULT_MAX_TABLE_ROWS};
 pub use new::{ModuleKind, TargetRuntime};

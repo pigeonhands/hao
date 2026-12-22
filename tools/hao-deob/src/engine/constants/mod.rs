@@ -35,7 +35,6 @@ use self::mutability::{
     externally_visible_statics, holds_mutable_storage, runtime_mutated_reference_statics,
     runtime_written_statics, spread_to_shared_storage,
 };
-use crate::engine::access::method_externally_visible;
 use crate::engine::interp::{self, Host, StaticStore, VmOptions};
 use crate::engine::module_host::{ModuleIntrinsics, ModuleResources};
 use crate::engine::purity::{self, DelegateTargets, StaticReads, StaticsChanged};
@@ -79,7 +78,7 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
     // A field left by an incomplete cctor is lumped in: it is folded only if its
     // declaring cctor ran to `ret` and no bailing cctor wrote it.
     let initialization = Initialization::of(module, &methods, move |method| {
-        method_externally_visible(method)
+        method.get().is_externally_visible()
             && !method
                 .get()
                 .declaring_type

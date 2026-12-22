@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use crate::deobfuscators::generic::VmDevirt;
 use crate::deobfuscators::group::generic_engine_trusting;
 use crate::detect;
-use crate::engine::{compressor, deadcode};
+use crate::engine::compressor;
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode};
@@ -200,7 +200,7 @@ fn strip_module_cctor_checks(module: &mut Module) {
 /// partially-reversed module never loses a type something still uses.
 ///
 /// Liveness is seeded with every type we are *not* removing and propagated with
-/// [`collect_type_refs`](deadcode::collect_type_refs), the same
+/// [`Module::referenced_types`], the same
 /// signature-and-IL-aware reference walk the generic dead-type pass uses: a
 /// removable type reached from a kept type is kept too. That matters for the
 /// reference-proxy delegates — a `HaoDelegate_N` type is named only by a
@@ -239,16 +239,14 @@ fn remove_dead_scaffolding(module: &mut Module) {
         .filter(|t| !removable.contains(t))
         .collect();
     while let Some(t) = work.pop() {
-        let mut refs = Vec::new();
-        deadcode::collect_type_refs(module, &t, &mut refs);
-        for r in refs {
+        for r in module.referenced_types(&t) {
             if removable.contains(&r) && live.insert(r.clone()) {
                 work.push(r);
             }
         }
     }
 
-    deadcode::retain_types(module, |t| !removable.contains(t) || live.contains(t));
+    module.retain_types(|t| !removable.contains(t) || live.contains(t));
 }
 
 /// Whether `insn` is a call whose callee is `<type_full>::<name>`.

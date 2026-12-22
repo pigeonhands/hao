@@ -29,6 +29,7 @@
 //!
 //! [`well_known`] names common .NET types and methods without strings.
 
+mod accessibility;
 mod assembly;
 mod attribute_value;
 mod attributes;
@@ -46,6 +47,7 @@ mod type_def;
 pub(crate) mod type_sig_name;
 pub mod well_known;
 
+pub use accessibility::MemberAccessibility;
 pub use assembly::*;
 pub use attribute_value::*;
 pub use attributes::*;

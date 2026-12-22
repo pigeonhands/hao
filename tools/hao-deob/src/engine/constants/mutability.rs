@@ -12,7 +12,6 @@ use hao::prelude::well_known::{
 };
 
 use super::initialization::Initialization;
-use crate::engine::access::field_externally_visible;
 use crate::engine::interp::StaticStore;
 use crate::prelude::*;
 
@@ -296,7 +295,7 @@ fn is_element_read(op: OpCode) -> bool {
 }
 
 /// The module's static fields another assembly can reach (see
-/// [`field_externally_visible`]).
+/// [`Field::is_externally_visible`]).
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 pub(super) fn externally_visible_statics(
     module: &Module,
@@ -307,7 +306,7 @@ pub(super) fn externally_visible_statics(
         .iter()
         .filter(|t| !protector_type(&t.get()))
         .flat_map(|t| t.get().fields.clone())
-        .filter(|f| f.get().flags.contains(FieldFlags::Static) && field_externally_visible(f))
+        .filter(|f| f.get().flags.contains(FieldFlags::Static) && f.get().is_externally_visible())
         .collect()
 }
 

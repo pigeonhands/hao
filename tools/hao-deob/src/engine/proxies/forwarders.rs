@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use super::field_accessors::field_accessor_target;
-use crate::engine::access::accessible_from;
 use crate::engine::blocks::{Block, Blocks};
 use crate::engine::type_init;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
@@ -52,7 +51,7 @@ pub(super) fn inline_thin_forwarders(methods: &[Entry<Method>]) -> usize {
                 // The caller must be allowed to reference the target itself: a
                 // public forwarder to a private method can't be bypassed from
                 // another type.
-                if !accessible_from(target, &caller_type) {
+                if !target.is_accessible_from(&caller_type) {
                     continue;
                 }
                 if skips_observable_initializer(callee, target, &caller_type) {

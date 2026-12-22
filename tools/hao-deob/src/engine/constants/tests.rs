@@ -312,5 +312,7 @@ fn a_call_left_in_place_is_not_counted() {
 
 /// The initialization order of `module`.
 fn initialization(module: &Module, methods: &[Entry<Method>]) -> Initialization {
-    Initialization::of(module, methods, method_externally_visible)
+    Initialization::of(module, methods, |method| {
+        method.get().is_externally_visible()
+    })
 }
