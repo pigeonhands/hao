@@ -247,22 +247,89 @@ mod compression {
                 .map(|v| v.as_i32().unwrap_or(0) as u8)
                 .collect::<Vec<u8>>()
         })?;
-        let inflated = inflate(codec, &compressed)?;
+        // Cap the inflated size at the run's remaining heap budget: a
+        // decompression bomb (a tiny blob that inflates to gigabytes) in hostile
+        // IL must not exhaust the host. Declining the fold leaves the `newobj`
+        // unmodeled rather than allocating unboundedly.
+        let inflated = inflate(codec, &compressed, emu.heap_left)?;
+        emu.allocate(inflated.len())?;
         let buf = Rc::new(RefCell::new(ArrayData::bytes(&inflated)));
         emu.push(Value::Native(Native::new(ByteStream::new(buf, false))));
         Some(())
     }
 
-    fn inflate(codec: Codec, bytes: &[u8]) -> Option<Vec<u8>> {
+    /// Inflate `bytes`, reading at most `cap` decompressed bytes. `None` if the
+    /// stream is malformed, or if it would inflate past `cap` (a decompression
+    /// bomb) — detected by reading one byte beyond the cap.
+    fn inflate(codec: Codec, bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
+        // One past the cap, so an output of exactly `cap + 1` is caught as a
+        // bomb; saturating so an unbounded run (`cap == usize::MAX`) stays so.
+        let read_limit = (cap as u64).saturating_add(1);
         let mut out = Vec::new();
         match codec {
             Codec::Deflate => flate2::read::DeflateDecoder::new(bytes)
+                .take(read_limit)
                 .read_to_end(&mut out)
                 .ok()?,
             Codec::Gzip => flate2::read::GzDecoder::new(bytes)
+                .take(read_limit)
                 .read_to_end(&mut out)
                 .ok()?,
         };
+        if out.len() as u64 > cap as u64 {
+            return None;
+        }
         Some(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{inflate, Codec};
+        use std::io::Write;
+
+        fn deflate(bytes: &[u8]) -> Vec<u8> {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+            enc.write_all(bytes).unwrap();
+            enc.finish().unwrap()
+        }
+
+        #[test]
+        fn inflate_refuses_a_bomb_past_the_cap() {
+            // 8 MiB of zeros deflates to a few KiB but inflates large.
+            let big = vec![0u8; 8 << 20];
+            let compressed = deflate(&big);
+            assert!(
+                compressed.len() < big.len(),
+                "the fixture must actually be a bomb"
+            );
+            // A cap below the inflated size refuses it...
+            assert!(
+                inflate(Codec::Deflate, &compressed, 1 << 20).is_none(),
+                "inflating past the cap is refused"
+            );
+            // ...while a cap above it inflates fully.
+            assert_eq!(
+                inflate(Codec::Deflate, &compressed, 16 << 20)
+                    .unwrap()
+                    .len(),
+                big.len()
+            );
+        }
+
+        #[test]
+        fn inflate_allows_output_exactly_at_the_cap() {
+            let data = b"hao".repeat(1000);
+            let compressed = deflate(&data);
+            assert_eq!(
+                inflate(Codec::Deflate, &compressed, data.len()).unwrap(),
+                data,
+                "output exactly at the cap is allowed"
+            );
+            assert!(
+                inflate(Codec::Deflate, &compressed, data.len() - 1).is_none(),
+                "one byte over the cap is refused"
+            );
+        }
     }
 }
