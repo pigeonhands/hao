@@ -205,6 +205,48 @@ impl CallSite {
     }
 }
 
+/// A pointer to a caller's local or argument among a call's arguments, and
+/// the one-slot cell passed in its place.
+type SharedSlot = (Value, crate::value::Array);
+
+/// Makes the `&local`/`&arg` pointers among `call_args` usable outside the
+/// caller's frame, which they are relative to. A struct in the slot is
+/// passed itself (the callee changes it in place); any other value goes
+/// through a one-slot cell the callee reads and writes, which
+/// [`store_back`] copies into the slot once the call returns (`ref`/`out`
+/// parameters). Two pointers to one slot share a cell.
+fn share_frame_slots(call_args: &mut [Value], emu: &Emulator) -> Vec<SharedSlot> {
+    let mut shared: Vec<SharedSlot> = Vec::new();
+    for arg in call_args {
+        if matches!(arg, Value::LocalRef(_) | Value::ArgRef(_)) {
+            let pointer = arg.clone();
+            *arg = match emu.load_through(&pointer).unwrap_or(Value::Unknown) {
+                obj @ Value::Object(_) => obj,
+                value => {
+                    let cell = match shared.iter().find(|(slot, _)| *slot == pointer) {
+                        Some((_, cell)) => cell.clone(),
+                        None => {
+                            let cell = Rc::new(RefCell::new(vec![value].into()));
+                            shared.push((pointer, cell.clone()));
+                            cell
+                        }
+                    };
+                    Value::ElemRef(cell, 0)
+                }
+            };
+        }
+    }
+    shared
+}
+
+/// Copies each cell [`share_frame_slots`] made back into its slot.
+fn store_back(shared: Vec<SharedSlot>, emu: &mut Emulator) {
+    for (pointer, cell) in shared {
+        let value = cell.borrow()[0].clone();
+        emu.store_through(&pointer, value);
+    }
+}
+
 /// Runs an in-module `method` called from `site`: pops its arguments (and
 /// receiver, for an instance method, as argument 0 per ECMA-335) off the
 /// stack, runs its body against the shared static store under the site's
@@ -259,6 +301,20 @@ pub(super) fn invoke(
             for slot in call_args.iter_mut().rev() {
                 *slot = emu.pop();
             }
+            // A pointer into the caller's frame or to a static means nothing
+            // to the handler: it gets a pointer to a cell holding the
+            // variable's value, stored back once the call returns.
+            let frame_cells = share_frame_slots(&mut call_args, emu);
+            let mut static_cells = Vec::new();
+            for arg in &mut call_args {
+                if let Value::StaticRef(field) = arg {
+                    let field = (**field).clone();
+                    let cell: crate::value::Array =
+                        Rc::new(RefCell::new(vec![run.statics.get_field(&field)].into()));
+                    *arg = Value::ElemRef(cell.clone(), 0);
+                    static_cells.push((field, cell));
+                }
+            }
             let library = impl_map.scope.get().name.clone();
             let call = ExternCall {
                 library: &library,
@@ -266,7 +322,13 @@ pub(super) fn invoke(
                 signature: &m.signature,
                 args: &call_args,
             };
-            return extern_outcome(handler.call(&call), returns_value);
+            let outcome = handler.call(&call);
+            store_back(frame_cells, emu);
+            for (field, cell) in static_cells {
+                let value = cell.borrow()[0].clone();
+                run.statics.set_field(&field, value);
+            }
+            return extern_outcome(outcome, returns_value);
         }
         return CallEval::Unevaluable;
     };
@@ -287,41 +349,14 @@ pub(super) fn invoke(
             }
         }
     }
-    // A `&local`/`&arg` pointer is relative to the caller's frame, so it can't
-    // cross into the callee as-is. A struct object in the slot is shared
-    // directly (the callee mutates it in place); any other value is passed
-    // through a one-slot cell the callee reads and writes via `ldind`/`stind`,
-    // then copied back into the slot once the call returns (`ref`/`out` params).
-    let mut write_back: Vec<(Value, crate::value::Array)> = Vec::new();
-    for arg in &mut call_args {
-        if matches!(arg, Value::LocalRef(_) | Value::ArgRef(_)) {
-            let pointer = arg.clone();
-            *arg = match emu.load_through(&pointer).unwrap_or(Value::Unknown) {
-                obj @ Value::Object(_) => obj,
-                value => {
-                    let cell = match write_back.iter().find(|(slot, _)| *slot == pointer) {
-                        Some((_, cell)) => cell.clone(),
-                        None => {
-                            let cell = Rc::new(RefCell::new(vec![value].into()));
-                            write_back.push((pointer, cell.clone()));
-                            cell
-                        }
-                    };
-                    Value::ElemRef(cell, 0)
-                }
-            };
-        }
-    }
+    let write_back = share_frame_slots(&mut call_args, emu);
     let setup = FrameSetup {
         varargs,
         generics: site.generics,
     };
     let result = run_frame_with(Some(method), body, call_args, setup, run, depth + 1);
     let has_write_back = !write_back.is_empty();
-    for (pointer, cell) in write_back {
-        let value = cell.borrow()[0].clone();
-        emu.store_through(&pointer, value);
-    }
+    store_back(write_back, emu);
     match result {
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole

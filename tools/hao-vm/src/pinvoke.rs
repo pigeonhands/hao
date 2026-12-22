@@ -44,6 +44,13 @@ pub struct ExternCall<'a> {
     /// The call arguments, already popped off the stack in call order (the
     /// receiver, for an instance import, first). An argument the VM couldn't fold
     /// is [`Value::Unknown`].
+    ///
+    /// A `ref` or `out` argument naming a local, an argument or a static
+    /// field is a [`Value::ElemRef`] to a one-element cell holding the
+    /// variable's value: read `cell.borrow()[index]`, write
+    /// `cell.borrow_mut()[index]`, and the variable has what the cell holds
+    /// once the handler returns. A struct local passed by reference is the
+    /// struct's [`Value::Object`] itself.
     pub args: &'a [Value],
 }
 
