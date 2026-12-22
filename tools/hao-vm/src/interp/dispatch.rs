@@ -62,7 +62,16 @@ impl Named {
                     type_args: r.get().parent_type_args(),
                 })
             }
-            _ => None,
+            // An instantiation of a generic method: the method it
+            // instantiates is the one overridden.
+            MemberToken::MethodSpec(spec) => Named::of(&match &spec.get().method {
+                MethodDefOrRef::Method(method) => MemberToken::Method(method.clone()),
+                MethodDefOrRef::MemberRef(reference) => MemberToken::MemberRef(reference.clone()),
+            }),
+            MemberToken::TypeDef(_)
+            | MemberToken::TypeRef(_)
+            | MemberToken::TypeSpec(_)
+            | MemberToken::Field(_) => None,
         }
     }
 

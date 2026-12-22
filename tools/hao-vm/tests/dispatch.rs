@@ -351,3 +351,53 @@ fn one_call_site_dispatches_on_each_receiver_s_own_type() {
     );
     assert_eq!(run_method(&call, &[]), Some(Value::I32(40_403)));
 }
+
+#[test]
+fn a_generic_virtual_method_dispatches_to_its_override() {
+    // class Base { virtual int Pick<T>() => 1; }
+    // class Derived : Base { override int Pick<T>() => 2; }
+    // return ((Base)new Derived()).Pick<int>();
+    let mut module = module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let base = class(&mut module, "Base", object);
+    let derived = class(&mut module, "Derived", TypeDefOrRef::TypeDef(base.clone()));
+    let generic = |ty: &Entry<TypeDef>, flags: MethodFlags, value: i32| {
+        let mut signature = MethodSig::new_instance(TypeSig::INT32, vec![]);
+        signature.generic_param_count = 1;
+        let method = ty.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::Virtual | MethodFlags::HideBySig | flags,
+                "Pick",
+                signature,
+            )
+            .with_body(Emitter::build(|e| {
+                e.ldc_i4(value).ret();
+            })),
+        );
+        method.add_generic_param(GenericParam::new(0, "T"));
+        method
+    };
+    let pick = generic(&base, MethodFlags::NewSlot, 1);
+    generic(&derived, MethodFlags::empty(), 2);
+    let pick_of_int = Entry::new(MethodSpec {
+        method: MethodDefOrRef::Method(pick),
+        instantiation: vec![TypeSig::INT32],
+        custom_attributes: Vec::new(),
+    });
+    let on_derived = call_on(
+        &mut module,
+        "OnDerived",
+        &derived,
+        MemberToken::MethodSpec(pick_of_int.clone()),
+        TypeSig::INT32,
+    );
+    assert_eq!(run_method(&on_derived, &[]), Some(Value::I32(2)));
+    let on_base = call_on(
+        &mut module,
+        "OnBase",
+        &base,
+        MemberToken::MethodSpec(pick_of_int),
+        TypeSig::INT32,
+    );
+    assert_eq!(run_method(&on_base, &[]), Some(Value::I32(1)));
+}
