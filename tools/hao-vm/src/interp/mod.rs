@@ -710,7 +710,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
             caches: &mut *caches,
         };
         let emu = &mut frame.emu;
-        emu.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
+        emu.budget.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
         // Dispatch through the VM's per-opcode handle when one is installed;
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
@@ -818,11 +818,12 @@ pub(crate) fn unmodeled_callee_of(
 /// limit.
 #[inline]
 pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
-    if emu.work != 0 {
-        report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
+    let budget = &mut emu.budget;
+    if budget.work != 0 {
+        report.steps = report.steps.saturating_add(std::mem::take(&mut budget.work));
     }
-    if emu.heap_spent != 0 {
-        report.heap_bytes += std::mem::take(&mut emu.heap_spent);
+    if budget.heap_spent != 0 {
+        report.heap_bytes += std::mem::take(&mut budget.heap_spent);
     }
     if crate::provenance::is_guarded() {
         if let Some(refused) = crate::provenance::refused() {
@@ -830,8 +831,8 @@ pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: S
             return Step::Bail;
         }
     }
-    if emu.heap_exhausted {
-        emu.heap_exhausted = false;
+    if emu.budget.heap_exhausted {
+        emu.budget.heap_exhausted = false;
         report.limit_hit = Some(Limit::HeapBytes);
         return Step::Bail;
     }

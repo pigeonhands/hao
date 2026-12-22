@@ -17,6 +17,7 @@ use crate::value::{FloatWidth, Value};
 
 mod arith;
 mod array;
+mod budget;
 mod escape;
 mod pointers;
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 
 pub use arith::Fault;
 use arith::{Cmp, Conv, Widen};
+pub(crate) use budget::Budget;
 
 /// The largest `newarr` length the emulator will actually allocate. The length
 /// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
@@ -59,18 +61,9 @@ pub struct Emulator {
     /// Set by the concrete interpreter, which follows calls and fields
     /// itself; the abstract emulator forgets an array that escapes to them.
     pub(crate) concrete: bool,
-    /// How many more bytes of heap storage this frame may allocate before
-    /// the run's heap budget is spent (unbounded for an abstract run). The
-    /// interpreter refills it from the run's total before each instruction.
-    pub(crate) heap_left: usize,
-    /// Heap bytes allocated since the interpreter last collected them.
-    pub(crate) heap_spent: usize,
-    /// Set when an allocation was refused for want of budget.
-    pub(crate) heap_exhausted: bool,
-    /// Work a single instruction did beyond one step (an intrinsic scanning
-    /// or building a large collection or string), in steps, charged to the
-    /// run's step budget once the instruction is done.
-    pub(crate) work: usize,
+    /// What the instruction being run may allocate and what it charged:
+    /// unbounded unless the concrete interpreter sets it.
+    pub(crate) budget: Budget,
     /// Bit `n` is set when argument `n` is known to be passed by value, so
     /// loading a struct from it copies the struct. The interpreter sets it
     /// from the method's signature; arguments past the 64th are never
@@ -104,10 +97,7 @@ impl Emulator {
             saved_args: Vec::new(),
             varargs: Vec::new(),
             concrete: false,
-            heap_left: usize::MAX,
-            heap_spent: 0,
-            heap_exhausted: false,
-            work: 0,
+            budget: Budget::default(),
             by_value_args: 0,
         }
     }
@@ -142,35 +132,25 @@ impl Emulator {
     /// the budget can't cover it: nothing is charged, and the run stops on
     /// the limit once the current instruction is done.
     pub(crate) fn allocate(&mut self, bytes: usize) -> Option<()> {
-        if bytes > self.heap_left {
-            self.heap_exhausted = true;
-            return None;
-        }
-        self.heap_left -= bytes;
-        self.heap_spent += bytes;
-        Some(())
+        self.budget.allocate(bytes)
     }
 
     /// Whether the heap budget could cover `bytes` more, without charging
     /// them: a check before building something charged once it is made.
     /// `None` (and the run stopped on the limit) when it couldn't.
     pub(crate) fn can_allocate(&mut self, bytes: usize) -> Option<()> {
-        if bytes > self.heap_left {
-            self.heap_exhausted = true;
-            return None;
-        }
-        Some(())
+        self.budget.can_allocate(bytes)
     }
 
     /// Charges `steps` of extra work to the run's step budget.
     pub(crate) fn charge_work(&mut self, steps: usize) {
-        self.work = self.work.saturating_add(steps);
+        self.budget.charge_work(steps);
     }
 
     /// Charges the work of visiting `elements` elements of a collection,
     /// array or string: one step for every [`ELEMENTS_PER_STEP`].
     pub(crate) fn charge_elements(&mut self, elements: usize) {
-        self.charge_work(elements / ELEMENTS_PER_STEP);
+        self.budget.charge_elements(elements);
     }
 
     /// Seeds a known argument value.

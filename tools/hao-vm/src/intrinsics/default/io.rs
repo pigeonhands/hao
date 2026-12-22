@@ -270,7 +270,7 @@ mod compression {
         // decompression bomb (a tiny blob that inflates to gigabytes) in hostile
         // IL must not exhaust the host. Declining the fold leaves the `newobj`
         // unmodeled rather than allocating unboundedly.
-        let inflated = inflate(codec, &compressed, emu.heap_left)?;
+        let inflated = inflate(codec, &compressed, emu.budget.heap_left)?;
         emu.allocate(inflated.len())?;
         let buf = Rc::new(RefCell::new(ArrayData::bytes(&inflated)));
         emu.push(Value::Native(Native::new(ByteStream::new(buf, false))));

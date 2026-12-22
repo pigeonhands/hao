@@ -29,7 +29,7 @@ impl Reentry<'_> {
         let returns = method.with_method_sig(|sig| !sig.ret.is_void()) == Some(true);
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
         emu.concrete = true;
-        emu.heap_left = self
+        emu.budget.heap_left = self
             .run
             .opts
             .limits

@@ -535,3 +535,20 @@ fn float32_results_are_rounded_to_float32() {
     });
     assert_eq!(narrowed, Ok(Value::F64(0.1f32 as f64, FloatWidth::R4)));
 }
+
+#[test]
+fn a_default_emulator_can_allocate() {
+    use hao::dotnet::il::{Instruction, OpCode, Operand};
+    use hao::prelude::*;
+    let mut module = Module::new("E", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let byte = module
+        .corlib_type(hao::prelude::well_known::SystemType::Byte)
+        .unwrap();
+    let mut emulator = Emulator::default();
+    emulator.push(Value::I32(4));
+    emulator.emulate(&Instruction::new(
+        OpCode::Newarr,
+        Operand::Token(byte.into()),
+    ));
+    assert!(matches!(emulator.pop(), Value::Array(_)));
+}
