@@ -75,22 +75,23 @@ impl Protection for ControlFlow {
                     match &md.body {
                         Some(body) => {
                             let returns_value = !md.signature.ret.is_void();
-                            match self.mode {
-                                // For a switch mode, try full flattening first;
-                                // for a method with exception handlers (which full
-                                // flattening rejects) fall back to flattening the
-                                // straight-line prefix before the first region;
-                                // and failing that, to Jump, so every method is
-                                // still obfuscated somehow.
-                                Mode::KeyedSwitch => flatten(body, returns_value, true, &mut rng)
-                                    .or_else(|| flatten_prefix(body, returns_value, true, &mut rng))
-                                    .or_else(|| jumble(body, &mut rng)),
-                                Mode::Switch => flatten(body, returns_value, false, &mut rng)
-                                    .or_else(|| {
-                                        flatten_prefix(body, returns_value, false, &mut rng)
-                                    })
-                                    .or_else(|| jumble(body, &mut rng)),
-                                Mode::Jump => jumble(body, &mut rng),
+                            // Build the CFG and the stack heights once; all three
+                            // transforms read them. A body with no usable CFG is
+                            // left unchanged; the heights are only needed by the
+                            // switch modes, so a body whose stack is inconsistent
+                            // can still be jumbled.
+                            match BlockGraph::from_body(body).ok() {
+                                Some(graph) => {
+                                    let heights = body.stack_heights(returns_value).ok();
+                                    flatten_in_mode(
+                                        body,
+                                        &graph,
+                                        heights.as_deref(),
+                                        self.mode,
+                                        &mut rng,
+                                    )
+                                }
+                                None => None,
                             }
                         }
                         None => None,
@@ -127,7 +128,32 @@ enum Exit {
     },
 }
 
-/// Flattens `body`, or returns `None` if it is not a safe/eligible candidate.
+/// Applies the control-flow transform `mode` picks, falling back so every
+/// eligible method is obfuscated somehow. The switch modes try full flattening
+/// first, then — for a method with exception handlers, which full flattening
+/// rejects — flattening the straight-line prefix before the first region, and
+/// failing that [`jumble`]. The CFG and stack heights, built once by the caller,
+/// are shared by all three.
+fn flatten_in_mode(
+    body: &MethodBody,
+    graph: &BlockGraph,
+    heights: Option<&[Option<u16>]>,
+    mode: Mode,
+    rng: &mut Random,
+) -> Option<MethodBody> {
+    match mode {
+        Mode::KeyedSwitch => flatten(body, graph, heights, true, rng)
+            .or_else(|| flatten_prefix(body, graph, heights, true, rng))
+            .or_else(|| jumble(body, graph, rng)),
+        Mode::Switch => flatten(body, graph, heights, false, rng)
+            .or_else(|| flatten_prefix(body, graph, heights, false, rng))
+            .or_else(|| jumble(body, graph, rng)),
+        Mode::Jump => jumble(body, graph, rng),
+    }
+}
+
+/// Flattens `body` through the shared `graph`/`heights`, or returns `None` if it
+/// is not a safe/eligible candidate.
 ///
 /// With `keyed`, each edge updates the state register in place (`state ^=
 /// delta`, where `delta = enc(from) ^ enc(to)`); since `state == enc(from)` when
@@ -137,7 +163,8 @@ enum Exit {
 /// absolute (masked) next state.
 fn flatten(
     body: &MethodBody,
-    returns_value: bool,
+    graph: &BlockGraph,
+    heights: Option<&[Option<u16>]>,
     keyed: bool,
     rng: &mut Random,
 ) -> Option<MethodBody> {
@@ -148,7 +175,6 @@ fn flatten(
         return None;
     }
 
-    let graph = BlockGraph::from_body(body).ok()?;
     let n = graph.len();
     if n < 3 {
         return None;
@@ -156,8 +182,9 @@ fn flatten(
 
     // Only reroute where the evaluation stack is empty at every block boundary.
     // A body whose stack is not statically consistent is left unchanged.
-    let heights = body.stack_heights(returns_value).ok()?;
-    for block in graph.blocks() {
+    let heights = heights?;
+    let blocks = graph.blocks();
+    for block in blocks {
         let start = block.original_range()?.start;
         if heights.get(start).copied().flatten() != Some(0) {
             return None;
@@ -165,7 +192,6 @@ fn flatten(
     }
 
     // Classify each block's exit, its successors resolved to block indices.
-    let blocks = graph.blocks();
     let mut terms = Vec::with_capacity(n);
     for block in blocks {
         let term = match block.terminator() {
@@ -190,16 +216,38 @@ fn flatten(
         terms.push(term);
     }
 
-    // Shuffle the physical layout.
-    let mut order: Vec<usize> = (0..n).collect();
-    rng.shuffle(&mut order);
+    let (e, _region) = emit_flattened_blocks(body, blocks, &terms, keyed, false, rng);
+    let mut new_body = e.finish();
+    new_body.init_locals = true;
+    Some(new_body)
+}
 
-    // Opaque-predicate key transform: give each block a random distinct switch
-    // slot (a permutation, so slot order reveals neither block ids nor physical
-    // order) and an xor mask, so the encoded state is `slot ^ mask` and the
-    // dispatcher recovers the slot with a single `xor`. When `keyed`, edges
-    // reach a block's encoded state by chaining through the register rather than
-    // storing it outright (see [`goto_block`]).
+/// Emits the switch dispatcher and the flattened blocks into a fresh [`Emitter`],
+/// shared by [`flatten`] and [`flatten_prefix`].
+///
+/// `blocks[k]` carries terminator `terms[k]`; the blocks are emitted in a
+/// shuffled physical order, each reached only through the dispatcher. Each block
+/// gets a random distinct switch slot (a permutation, so slot order reveals
+/// neither block ids nor physical order) and a shared xor mask, so the encoded
+/// state is `slot ^ mask` and the dispatcher recovers the slot with a single
+/// `xor`. When `keyed`, an edge reaches its target's encoded state by chaining
+/// through the register (see [`goto_block`]) rather than storing it outright.
+///
+/// With `has_region`, a `region` label is allocated (and returned, unmarked) and
+/// an edge whose target equals `blocks.len()` branches to it — the prefix
+/// flattener's fall-through into the first protected region, which it marks and
+/// appends the region after. Without it, every edge targets a block and `None`
+/// is returned.
+fn emit_flattened_blocks(
+    body: &MethodBody,
+    blocks: &[hao::dotnet::il::cfg::Block],
+    terms: &[Exit],
+    keyed: bool,
+    has_region: bool,
+    rng: &mut Random,
+) -> (Emitter, Option<EmitLabel>) {
+    let n = blocks.len();
+
     let mut slot_of: Vec<u32> = (0..n as u32).collect();
     rng.shuffle(&mut slot_of);
     let mask = rng.next_u32();
@@ -219,6 +267,7 @@ fn flatten(
     let state = e.declare_local(TypeSig::INT32);
 
     let dispatch = e.label();
+    let region = has_region.then(|| e.label());
     let block_label: Vec<_> = (0..n).map(|_| e.label()).collect();
     let switch_targets: Vec<_> = block_for_slot.iter().map(|&b| block_label[b]).collect();
 
@@ -235,12 +284,25 @@ fn flatten(
         .switch(switch_targets);
     e.branch(OpCode::Br, dispatch); // unreachable for valid state
 
+    let mut order: Vec<usize> = (0..n).collect();
+    rng.shuffle(&mut order);
+
     for &i in &order {
         e.mark(block_label[i]);
         let block = &blocks[i];
-        // `goto` from this block `i`: the keyed delta uses this block's encoding.
+        // `goto` from this block `i`: a target of `n` is the appended region
+        // (prefix flattening), reached by a plain branch; any other target
+        // chains through the dispatcher, the keyed delta using this block's
+        // encoding.
         let goto = |e: &mut Emitter, to: usize| {
-            goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
+            if to == n {
+                e.branch(
+                    OpCode::Br,
+                    region.expect("a region-bound edge needs a region label"),
+                );
+            } else {
+                goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
+            }
         };
         match &terms[i] {
             Exit::Leaves => {
@@ -277,9 +339,7 @@ fn flatten(
         }
     }
 
-    let mut new_body = e.finish();
-    new_body.init_locals = true;
-    Some(new_body)
+    (e, region)
 }
 
 /// Flattens the straight-line **prefix** of a method with exception handlers:
@@ -299,7 +359,8 @@ fn flatten(
 /// handler table is rebuilt directly rather than through the emitter.
 fn flatten_prefix(
     body: &MethodBody,
-    returns_value: bool,
+    graph: &BlockGraph,
+    heights: Option<&[Option<u16>]>,
     keyed: bool,
     rng: &mut Random,
 ) -> Option<MethodBody> {
@@ -331,7 +392,6 @@ fn flatten_prefix(
         return None;
     }
 
-    let graph = BlockGraph::from_body(body).ok()?;
     let blocks = graph.blocks();
     // The prefix is the blocks strictly before `split`; the block at `split` is a
     // leader (region boundaries are always leaders), so the split is clean.
@@ -345,7 +405,7 @@ fn flatten_prefix(
     }
 
     // Stack must be empty at every prefix block boundary (as for full flatten).
-    let heights = body.stack_heights(returns_value).ok()?;
+    let heights = heights?;
     for block in &blocks[..p] {
         let start = block.original_range()?.start;
         if heights.get(start).copied().flatten() != Some(0) {
@@ -404,86 +464,11 @@ fn flatten_prefix(
     }
 
     // Build the flattened prefix. Every block is reached through the dispatcher,
-    // so physical order is free; `region` is marked once, immediately before the
-    // appended region/suffix, and every edge into the region branches there.
-    let mut e = Emitter::new();
-    for local in &body.locals {
-        e.declare_local(local.clone());
-    }
-    let state = e.declare_local(TypeSig::INT32);
-
-    let mut slot_of: Vec<u32> = (0..p as u32).collect();
-    rng.shuffle(&mut slot_of);
-    let mask = rng.next_u32();
-    let encoded = |block: usize| -> i32 { (slot_of[block] ^ mask) as i32 };
-    let mut block_for_slot = vec![0usize; p];
-    for (block, &slot) in slot_of.iter().enumerate() {
-        block_for_slot[slot as usize] = block;
-    }
-
-    let dispatch = e.label();
-    let region = e.label();
-    let block_label: Vec<_> = (0..p).map(|_| e.label()).collect();
-    let switch_targets: Vec<_> = block_for_slot.iter().map(|&b| block_label[b]).collect();
-
-    e.ldc_i4(encoded(0))
-        .stloc(state)
-        .branch(OpCode::Br, dispatch);
-    e.mark(dispatch);
-    e.ldloc(state)
-        .ldc_i4(mask as i32)
-        .op(OpCode::Xor)
-        .switch(switch_targets);
-    e.branch(OpCode::Br, dispatch); // unreachable for a valid state
-
-    let mut order: Vec<usize> = (0..p).collect();
-    rng.shuffle(&mut order);
-
-    for &i in &order {
-        e.mark(block_label[i]);
-        let block = &blocks[i];
-        // `to == p` is the region: branch straight there; else chain via dispatch.
-        let goto = |e: &mut Emitter, to: usize| {
-            if to == p {
-                e.branch(OpCode::Br, region);
-            } else {
-                goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
-            }
-        };
-        match &terms[i] {
-            Exit::Leaves => {
-                for instr in &block.instructions {
-                    e.emit(instr.clone());
-                }
-            }
-            Exit::Fall(next) => {
-                for instr in &block.instructions {
-                    e.emit(instr.clone());
-                }
-                goto(&mut e, *next);
-            }
-            Exit::Branch(target) => {
-                for instr in &block.instructions[..block.instructions.len() - 1] {
-                    e.emit(instr.clone());
-                }
-                goto(&mut e, *target);
-            }
-            Exit::Cond {
-                opcode,
-                target,
-                fall,
-            } => {
-                for instr in &block.instructions[..block.instructions.len() - 1] {
-                    e.emit(instr.clone());
-                }
-                let on_true = e.label();
-                e.branch(*opcode, on_true);
-                goto(&mut e, *fall);
-                e.mark(on_true);
-                goto(&mut e, *target);
-            }
-        }
-    }
+    // so physical order is free; the `region` label is marked once, immediately
+    // before the appended region/suffix, and every edge into the region (target
+    // `p`, which the shared emitter treats as the region) branches there.
+    let (mut e, region) = emit_flattened_blocks(body, &blocks[..p], &terms, keyed, true, rng);
+    let region = region.expect("a region label is allocated for the prefix flattener");
 
     e.mark(region);
     let mut prefix_body = e.finish();
@@ -527,8 +512,7 @@ fn flatten_prefix(
 /// regions stay contiguous; the rest are shuffled among their slots. A layout
 /// that would split a region is refused by `reorder`, in which case the method
 /// is left unchanged.
-fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
-    let mut graph = BlockGraph::from_body(body).ok()?;
+fn jumble(body: &MethodBody, graph: &BlockGraph, rng: &mut Random) -> Option<MethodBody> {
     let n = graph.len();
     if n < 3 {
         return None;
@@ -570,6 +554,10 @@ fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
         order[*slot] = blk;
     }
     let layout: Vec<BlockId> = order.into_iter().map(BlockId).collect();
+    // `reorder` mutates in place; the shared CFG is only borrowed, so work on a
+    // clone (a layout that would split a region is refused, leaving the method
+    // unchanged).
+    let mut graph = graph.clone();
     graph.reorder(&layout).ok()?;
     Some(graph.to_body())
 }
