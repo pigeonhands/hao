@@ -104,7 +104,9 @@ pub(crate) fn status_of(value: &Value) -> Option<TaskStatus> {
 pub(crate) enum Outcome {
     Result(Value),
     Faulted(Value),
-    Canceled,
+    /// Canceled, with the `OperationCanceledException` that canceled it, or
+    /// `Null` when none did (`SetCanceled`, `FromCanceled`).
+    Canceled(Value),
     Pending,
 }
 
@@ -113,7 +115,7 @@ pub(crate) fn outcome_of(value: &Value) -> Option<Outcome> {
         TaskStatus::Pending => Outcome::Pending,
         TaskStatus::RanToCompletion => Outcome::Result(task.result.clone()),
         TaskStatus::Faulted => Outcome::Faulted(task.exception.clone()),
-        TaskStatus::Canceled => Outcome::Canceled,
+        TaskStatus::Canceled => Outcome::Canceled(task.exception.clone()),
     })
 }
 
@@ -200,7 +202,7 @@ fn block_on(task: &Value, returns: bool) -> Intrinsic {
     match outcome_of(task) {
         Some(Outcome::Result(result)) if returns => Intrinsic::Value(result),
         Some(Outcome::Result(_)) => Intrinsic::Applied,
-        Some(Outcome::Faulted(_) | Outcome::Canceled) => throw(SystemType::AggregateException),
+        Some(Outcome::Faulted(_) | Outcome::Canceled(_)) => throw(SystemType::AggregateException),
         Some(Outcome::Pending) | None => Intrinsic::Unevaluable,
     }
 }

@@ -201,6 +201,19 @@ pub(crate) fn base_ctor(
     Some(())
 }
 
+/// Whether `value` is an `OperationCanceledException` (a
+/// `TaskCanceledException` included): `None` when its type isn't known.
+pub(crate) fn is_cancellation(value: &Value) -> Option<bool> {
+    let mut level = Some(exception_of(value)?.ty);
+    while let Some(ty) = level {
+        if ty == WellKnown::System(SystemType::OperationCanceledException) {
+            return Some(true);
+        }
+        level = parent(ty);
+    }
+    Some(false)
+}
+
 /// The BCL exception part of a value: a BCL exception itself, or an in-module
 /// exception's base.
 pub(crate) fn exception_of(value: &Value) -> Option<ExceptionObject> {

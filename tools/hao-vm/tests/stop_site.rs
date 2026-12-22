@@ -83,24 +83,34 @@ fn a_call_the_model_cannot_answer_names_its_callee() {
     let new = module
         .import_well_known_method_generic(DictionaryTMethod::New, &args, &[])
         .unwrap();
+    let insert = module
+        .import_well_known_method_generic(DictionaryTMethod::Add, &args, &[])
+        .unwrap();
     let get = module
         .import_well_known_method_generic(DictionaryTMethod::GetItem, &args, &[])
         .unwrap();
+    // `var d = new Dictionary<int, int> { [1] = 1 }; return d[key];` with an
+    // unknown key: whether it is 1 can't be decided.
     let method = add(
         &holder,
         "Lookup",
-        vec![],
+        vec![TypeSig::INT32],
         Emitter::build(|e| {
-            e.newobj(new).ldc_i4(5).callvirt(get).ret();
+            e.newobj(new)
+                .op(OpCode::Dup)
+                .ldc_i4(1)
+                .ldc_i4(1)
+                .callvirt(insert);
+            e.ldarg(0).callvirt(get).ret();
         }),
     );
-    let site = stop(&method, &[]);
-    assert_eq!((site.index, site.opcode), (2, OpCode::Callvirt));
+    let site = stop(&method, &[Value::Unknown]);
+    assert_eq!((site.index, site.opcode), (6, OpCode::Callvirt));
     let callee = site.callee.clone().expect("a call names its callee");
     assert!(callee.contains("get_Item"), "{callee}");
     assert_eq!(
         site.to_string(),
-        format!("Stops.Holder::Lookup [2] Callvirt {callee}")
+        format!("Stops.Holder::Lookup [6] Callvirt {callee}")
     );
 }
 

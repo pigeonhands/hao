@@ -529,3 +529,120 @@ fn a_default_builder_makes_its_task_when_first_needed() {
     });
     assert_eq!(value.ok(), Some(Value::I32(1242)));
 }
+
+#[test]
+fn a_canceled_await_cancels_the_awaiting_method() {
+    // source.SetCanceled(); F awaits it. GetResult throws a new
+    // TaskCanceledException, F's catch hands it to SetException, and F's task
+    // ends Canceled (6), not Faulted: awaiting it throws TaskCanceledException.
+    let mut f = Fixture::new();
+    let method = f.async_method(Awaited::Int, 1, 2, |f, e| f.source_task(e));
+    let canceled = f
+        .module
+        .import_well_known_type(Tasks::TaskCanceledException)
+        .unwrap();
+    let value = f.run(TypeSig::INT32, |f, e| {
+        let set_canceled = f.of_int(Source::SetCanceled);
+        let get_status = f.method(TaskMethod::get_Status);
+        let get_awaiter = f.of_int(TaskTMethod::GetAwaiter);
+        let awaiter_result = f.of_int(TaskAwaiterTMethod::GetResult);
+        let awaiter_sig = f.generic(Rcs::TaskAwaiter_1, true);
+        let task_sig = f.task_of_int();
+        f.new_source(e);
+        e.ldsfld(f.source.clone()).callvirt(set_canceled);
+        let (task, awaiter, answer) = (
+            e.declare_local(task_sig),
+            e.declare_local(awaiter_sig),
+            e.declare_local(TypeSig::INT32),
+        );
+        e.call(MemberToken::Method(method.clone())).stloc(task);
+        e.ldloc(task)
+            .callvirt(get_status)
+            .ldc_i4(10)
+            .op(OpCode::Mul)
+            .stloc(answer);
+        e.try_catch(
+            canceled,
+            |e| {
+                e.ldloc(task)
+                    .callvirt(get_awaiter)
+                    .stloc(awaiter)
+                    .ldloca(awaiter)
+                    .call(awaiter_result)
+                    .op(OpCode::Pop);
+            },
+            |e| {
+                e.op(OpCode::Pop)
+                    .ldloc(answer)
+                    .ldc_i4(1)
+                    .op(OpCode::Add)
+                    .stloc(answer);
+            },
+        );
+        e.ldloc(answer).ret();
+    });
+    assert_eq!(value.ok(), Some(Value::I32(61)));
+}
+
+#[test]
+fn an_operation_canceled_exception_cancels_and_is_rethrown_itself() {
+    // F awaits a source faulted with `oce`, an OperationCanceledException,
+    // and rethrows it: F's task ends Canceled (6), and awaiting it rethrows
+    // that same object.
+    use hao::prelude::well_known::OperationCanceledExceptionMethod;
+    let mut f = Fixture::new();
+    let stored = f
+        .holder
+        .add_field(Field::public_static("oce", FieldSig::new(TypeSig::OBJECT)));
+    let method = f.async_method(Awaited::Int, 1, 2, |f, e| f.source_task(e));
+    let operation_canceled = f
+        .module
+        .corlib_type(SystemType::OperationCanceledException)
+        .unwrap();
+    let value = f.run(TypeSig::INT32, |f, e| {
+        let new_oce = f.method(OperationCanceledExceptionMethod::New);
+        let set_exception = f.of_int(Source::SetException);
+        let get_status = f.method(TaskMethod::get_Status);
+        let get_awaiter = f.of_int(TaskTMethod::GetAwaiter);
+        let awaiter_result = f.of_int(TaskAwaiterTMethod::GetResult);
+        let awaiter_sig = f.generic(Rcs::TaskAwaiter_1, true);
+        let task_sig = f.task_of_int();
+        e.newobj(new_oce).stsfld(stored.clone());
+        f.new_source(e);
+        e.ldsfld(f.source.clone())
+            .ldsfld(stored.clone())
+            .callvirt(set_exception);
+        let (task, awaiter, answer) = (
+            e.declare_local(task_sig),
+            e.declare_local(awaiter_sig),
+            e.declare_local(TypeSig::INT32),
+        );
+        e.call(MemberToken::Method(method.clone())).stloc(task);
+        e.ldloc(task)
+            .callvirt(get_status)
+            .ldc_i4(10)
+            .op(OpCode::Mul)
+            .stloc(answer);
+        e.try_catch(
+            operation_canceled,
+            |e| {
+                e.ldloc(task)
+                    .callvirt(get_awaiter)
+                    .stloc(awaiter)
+                    .ldloca(awaiter)
+                    .call(awaiter_result)
+                    .op(OpCode::Pop);
+            },
+            |e| {
+                // answer += (caught == oce)
+                e.ldsfld(stored)
+                    .op(OpCode::Ceq)
+                    .ldloc(answer)
+                    .op(OpCode::Add)
+                    .stloc(answer);
+            },
+        );
+        e.ldloc(answer).ret();
+    });
+    assert_eq!(value.ok(), Some(Value::I32(61)));
+}

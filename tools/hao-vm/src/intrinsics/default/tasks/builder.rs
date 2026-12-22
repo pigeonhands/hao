@@ -208,13 +208,14 @@ pub(super) fn call(
                 // An async void method's exception has no task to go to.
                 return Intrinsic::Threw(Thrown::new(exception));
             }
-            finish(
-                call,
-                &builder,
-                TaskStatus::Faulted,
-                Value::Unknown,
-                exception,
-            )
+            // An `OperationCanceledException` cancels the task rather than
+            // faulting it, and is kept for `await` to rethrow.
+            let status = match exceptions::is_cancellation(&exception) {
+                Some(true) => TaskStatus::Canceled,
+                Some(false) => TaskStatus::Faulted,
+                None => return Intrinsic::Unevaluable,
+            };
+            finish(call, &builder, status, Value::Unknown, exception)
         }
         BuilderMember::Task => match super::task::status_of(&builder) {
             Some(_) => Intrinsic::Value(builder),

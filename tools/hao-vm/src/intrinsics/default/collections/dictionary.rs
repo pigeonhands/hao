@@ -1,13 +1,13 @@
 //! `Dictionary<TKey, TValue>`.
 
 use hao::dotnet::il::MemberToken;
-use hao::prelude::well_known::DictionaryTMethod;
+use hao::prelude::well_known::{DictionaryTMethod, SystemCollectionsGenericType};
 
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{Intrinsic, Thrown};
 use crate::value::{zero_default, NativeObject, Value};
 
-use super::super::{member_param_count, type_arg, write_ref};
+use super::super::{exceptions, member_param_count, type_arg, write_ref};
 use super::key_index::KeyIndex;
 use super::{clr_equals, with_receiver, Located};
 
@@ -123,14 +123,24 @@ pub(super) fn call(
                 Some(())
             })?;
         }
-        // A missing key throws `KeyNotFoundException`.
+        // A missing key throws `KeyNotFoundException`; its message, which
+        // names the key on .NET but not on .NET Framework, is left unknown.
         D::GetItem => {
             let key = non_null(emu.pop())?;
-            let value = with_receiver::<Dictionary, _>(emu, |d| {
-                let i = d.locate(&key, located, &mut work)??;
-                d.slots[i].as_ref().map(|(_, v)| v.clone())
+            let found = with_receiver::<Dictionary, _>(emu, |d| {
+                match d.locate(&key, located, &mut work)? {
+                    Some(i) => d.slots[i].as_ref().map(|(_, v)| Some(v.clone())),
+                    None => Some(None),
+                }
             })?;
-            emu.push(value);
+            match found {
+                Some(value) => emu.push(value),
+                None => {
+                    return Some(Intrinsic::Threw(Thrown::new(exceptions::runtime(
+                        SystemCollectionsGenericType::KeyNotFoundException,
+                    ))))
+                }
+            }
         }
         D::ContainsKey => {
             let key = non_null(emu.pop())?;

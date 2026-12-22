@@ -634,3 +634,38 @@ fn exceptions_outside_system_are_caught_by_their_bases() {
         );
     }
 }
+
+#[test]
+fn a_missing_dictionary_key_throws_key_not_found() {
+    use hao::prelude::well_known::{DictionaryTMethod, SystemCollectionsGenericType};
+    // try { return new Dictionary<string, int>()["nope"]; }
+    // catch (KeyNotFoundException) { return -1; }
+    let mut module = module();
+    let args = [TypeSig::STRING, TypeSig::INT32];
+    let new_dictionary = module
+        .import_well_known_method_generic(DictionaryTMethod::New, &args, &[])
+        .unwrap();
+    let get_item = module
+        .import_well_known_method_generic(DictionaryTMethod::GetItem, &args, &[])
+        .unwrap();
+    let key_not_found = module
+        .import_well_known_type(SystemCollectionsGenericType::KeyNotFoundException)
+        .unwrap();
+    let m = method(&mut module, "Lookup", TypeSig::INT32, move |e| {
+        let result = e.declare_local(TypeSig::INT32);
+        e.try_catch(
+            key_not_found,
+            |e| {
+                e.newobj(new_dictionary)
+                    .ldstr("nope")
+                    .callvirt(get_item)
+                    .stloc(result);
+            },
+            |e| {
+                e.pop().ldc_i4(-1).stloc(result);
+            },
+        );
+        e.ldloc(result).ret();
+    });
+    assert_eq!(run_method(&m, &[Value::I32(0)]), Some(Value::I32(-1)));
+}

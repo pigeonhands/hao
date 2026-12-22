@@ -446,8 +446,9 @@ overrides, as .NET does. A dictionary or set asks the element's `GetHashCode` on
 stored element's `Equals` for each stored element with the same hash. A list asks each stored
 element's `Equals` in turn. When equality can't be decided (an unknown value, a struct, a class
 that overrides `Equals` but not `GetHashCode`, or one that implements `IEquatable<T>`), the run
-stops rather than guess. So does anything that would throw: a missing key, a duplicate `Add`, an
-empty `Pop`, or modifying a collection while enumerating it.
+stops rather than guess. A missing key throws `KeyNotFoundException`, as in .NET. Other misuse
+that would throw (a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating
+it) stops the run.
 
 `List<T>`'s delegate members (`Find`, `FindIndex`, `FindAll`, `Exists`, `TrueForAll`,
 `RemoveAll`, `ForEach`, `ConvertAll`) call their delegate on the elements in .NET's order.
@@ -800,10 +801,11 @@ task (`Result`, `Wait()`, an awaiter's `GetResult`) would wait forever, so the r
 `IsCompleted`/`IsFaulted`/`IsCanceled`/`Status` members, `ConfigureAwait` and
 `TaskCompletionSource<T>` (`SetResult`, `SetException`, `SetCanceled` and their `TrySet`
 forms) give what .NET 9 gives. An awaiter's `GetResult` rethrows a faulted task's exception
-itself, while `Result` and `Wait()` throw an `AggregateException`. `GetResult` on a canceled
-task stops the run, since `TaskCanceledException` isn't modeled. An awaiter the VM doesn't model
-(an engine's signal awaiter) has an unknown `IsCompleted`, so the run stops at the branch on
-it. `ValueTask`, `WhenAll`/`WhenAny`, `ContinueWith` and `Task.Run` aren't modeled.
+itself, while `Result` and `Wait()` throw an `AggregateException`. An async method that throws
+an `OperationCanceledException` ends canceled, not faulted, and awaiting it rethrows that same
+exception; awaiting a task canceled any other way throws a new `TaskCanceledException`. An
+awaiter the VM doesn't model (an engine's signal awaiter) has an unknown `IsCompleted`, so the
+run stops at the branch on it. `ValueTask`, `WhenAll`/`WhenAny`, `ContinueWith` and `Task.Run` aren't modeled.
 
 ## Running a decoder with shared static state
 

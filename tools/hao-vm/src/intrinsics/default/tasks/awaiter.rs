@@ -3,7 +3,7 @@
 //! wraps: `IsCompleted` asks the task, and `GetResult` gives its result or
 //! rethrows its exception.
 
-use hao::prelude::well_known::SystemType;
+use hao::prelude::well_known::{SystemThreadingTasksType, SystemType};
 
 use crate::intrinsics::{Intrinsic, IntrinsicCall, Thrown};
 use crate::value::Value;
@@ -49,9 +49,20 @@ pub(super) fn call(member: AwaiterMember, call: &mut IntrinsicCall<'_>) -> Intri
             Some(Outcome::Result(_)) => Intrinsic::Applied,
             // The task's own exception, not wrapped.
             Some(Outcome::Faulted(exception)) => Intrinsic::Threw(Thrown::new(exception)),
-            // `TaskCanceledException` isn't modeled, and blocking on a task
-            // that isn't done would wait forever: the run stops.
-            Some(Outcome::Canceled | Outcome::Pending) | None => Intrinsic::Unevaluable,
+            // A task canceled by no exception of its own throws a new
+            // `TaskCanceledException`.
+            Some(Outcome::Canceled(Value::Null)) => {
+                Intrinsic::Threw(Thrown::new(exceptions::with_message(
+                    SystemThreadingTasksType::TaskCanceledException,
+                    "A task was canceled.",
+                )))
+            }
+            // An async method canceled by an `OperationCanceledException`
+            // rethrows that same exception.
+            Some(Outcome::Canceled(exception)) => Intrinsic::Threw(Thrown::new(exception)),
+            // Blocking on a task that isn't done would wait forever: the run
+            // stops.
+            Some(Outcome::Pending) | None => Intrinsic::Unevaluable,
         },
         AwaiterMember::OnCompleted => {
             let action = args.get(1).cloned().unwrap_or(Value::Unknown);
