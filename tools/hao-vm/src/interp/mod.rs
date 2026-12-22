@@ -178,6 +178,7 @@ impl std::fmt::Display for StopSite {
 /// A BCL call the run had no model for (see [`VmReport::unmodeled_calls`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
+#[non_exhaustive]
 pub enum UnmodeledCall {
     /// A catalog method the intrinsics handler answered
     /// [`Unhandled`](crate::Intrinsic::Unhandled) for.
@@ -205,6 +206,7 @@ fn write_method(f: &mut std::fmt::Formatter<'_>, method: &WellKnownMethod) -> st
 /// [`VmReport::warnings`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[non_exhaustive]
 pub enum VmWarning {
     /// An intrinsics handler left the stack at a depth the call's signature
     /// doesn't account for: it popped more or fewer values than the call's
@@ -250,6 +252,7 @@ impl std::fmt::Display for VmWarning {
 
 /// Why [`run_method_explained`] could not fold a concrete value.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum VmError {
     /// The body uses IL outside the interpretable subset.
     NotInterpretable,
@@ -820,7 +823,9 @@ pub(crate) fn unmodeled_callee_of(
 pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
     let budget = &mut emu.budget;
     if budget.work != 0 {
-        report.steps = report.steps.saturating_add(std::mem::take(&mut budget.work));
+        report.steps = report
+            .steps
+            .saturating_add(std::mem::take(&mut budget.work));
     }
     if budget.heap_spent != 0 {
         report.heap_bytes += std::mem::take(&mut budget.heap_spent);

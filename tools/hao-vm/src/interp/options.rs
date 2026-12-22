@@ -104,6 +104,7 @@ impl EnvProvider for DefaultEnv {}
 /// A resource limit the interpreter stopped on (see [`VmError::LimitExceeded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[non_exhaustive]
 pub enum Limit {
     /// The cumulative instruction budget ([`VmLimits::steps`]) was exhausted —
     /// typically a non-terminating loop in hostile input.

@@ -42,6 +42,7 @@ use crate::value::{FloatWidth, Value};
 
 /// Why a value or type couldn't be marshalled between the VM and the `native` crate.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum MarshalError {
     /// A .NET type with no scalar/pointer native marshalling (a by-value struct or
     /// enum, a generic instantiation, a generic parameter, `TypedReference`).

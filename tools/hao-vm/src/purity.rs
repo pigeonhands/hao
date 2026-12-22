@@ -49,6 +49,7 @@ use crate::interp::UnmodeledCall;
 /// [module docs](self)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[non_exhaustive]
 pub enum Purity {
     /// Unmodeled calls are skipped, effects are accepted and environment
     /// readers answer the host's defaults: the most values fold.
@@ -108,6 +109,7 @@ pub enum Purity {
 /// with no [static store](crate::Run::statics) to keep it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
+#[non_exhaustive]
 pub enum Impurity {
     /// A BCL method no intrinsics handler models: what it would do isn't
     /// known.
