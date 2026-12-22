@@ -418,10 +418,16 @@ impl Entry<TypeDef> {
         event
     }
 
-    /// Nests `ty` inside this type and returns its handle.
+    /// Nests `ty` inside this type and returns its handle. The fields, methods
+    /// and nested types `ty` lists get it as their declaring type.
+    ///
+    /// To nest a copy of an existing type, pass its
+    /// [`deep_clone`](TypeDef::deep_clone): a plain clone shares its member
+    /// entries with the original.
     pub fn add_nested_type(&self, mut ty: TypeDef) -> Entry<TypeDef> {
         ty.declaring_type = self.downgrade();
         let ty = Entry::new(ty);
+        ty.adopt_members();
         self.get_mut().nested_types.push(ty.clone());
         ty
     }

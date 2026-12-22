@@ -268,10 +268,17 @@ impl Module {
     }
 
     /// Adds a new top level type. Its `declaring_type` is cleared, as a top
-    /// level type has none (e.g. when adding a copy of a nested type).
+    /// level type has none, and the fields, methods and nested types it lists
+    /// get it as their declaring type.
+    ///
+    /// To add a copy of an existing type, pass its
+    /// [`deep_clone`](TypeDef::deep_clone): a plain clone shares its member
+    /// entries with the original, and a member listed by two types can't be
+    /// written.
     pub fn add_type(&mut self, mut ty: TypeDef) -> Entry<TypeDef> {
         ty.declaring_type = WeakEntry::new();
         let ty = Entry::new(ty);
+        ty.adopt_members();
         self.types.push(ty.clone());
         ty
     }
@@ -317,17 +324,12 @@ impl Module {
         invoke: crate::dotnet::signature::MethodSig,
     ) -> crate::error::Result<Entry<TypeDef>> {
         let multicast_delegate = self.corlib_type(SystemType::MulticastDelegate)?;
-        let ty = self.add_type(TypeDef::new_delegate(
+        Ok(self.add_type(TypeDef::new_delegate(
             namespace,
             name,
             multicast_delegate,
             invoke,
-        ));
-        let weak = ty.downgrade();
-        for method in &ty.get().methods {
-            method.get_mut().declaring_type = weak.clone();
-        }
-        Ok(ty)
+        )))
     }
 
     /// Renames the assembly, e.g. to load an edited copy next to the original.
