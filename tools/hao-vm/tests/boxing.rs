@@ -176,3 +176,99 @@ fn to_string_and_convert_read_the_boxed_type() {
     });
     assert_eq!(run_method(&m, &[]), Some(Value::I64(0xFFFF_FFFF)));
 }
+
+fn class(module: &mut Module, name: &str) -> (Entry<TypeDef>, Entry<Method>) {
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let ty = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Boxing",
+        name,
+        Some(object),
+    ));
+    let ctor = ty.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ret();
+    })));
+    (ty, ctor)
+}
+
+fn typed(opcode: OpCode, ty: impl Into<MemberToken>) -> hao::dotnet::il::Instruction {
+    hao::dotnet::il::Instruction::new(opcode, hao::dotnet::il::Operand::Token(ty.into()))
+}
+
+#[test]
+fn boxing_a_reference_type_leaves_the_reference() {
+    // `box T` where T is a class, as shared generic code instantiated on a
+    // class does: the reference itself, which may be null.
+    let mut module = module();
+    let (thing, _) = class(&mut module, "Thing");
+    // static bool IsSet(Thing t) => (object)t != null;
+    let body = Emitter::build(|e| {
+        e.ldarg(0);
+        e.emit(typed(OpCode::Box, thing.clone()));
+        non_null(e);
+        e.ret();
+    });
+    let run = |arg: Value| hao_vm::Run::body(&body).args(&[arg]).value();
+    assert_eq!(run(Value::Null), Some(Value::I32(0)));
+    // Whether an unknown reference is null isn't known.
+    assert_eq!(run(Value::Unknown), None);
+    let instance = hao_vm::ObjectBuilder::new(thing).build();
+    assert_eq!(run(instance), Some(Value::I32(1)));
+}
+
+#[test]
+fn unbox_any_to_a_reference_type_is_a_cast() {
+    let mut module = module();
+    let (thing, new_thing) = class(&mut module, "Thing");
+    let (other, new_other) = class(&mut module, "Other");
+    let invalid_cast = module
+        .corlib_type(SystemType::InvalidCastException)
+        .unwrap();
+    // try { var t = (Thing)(object)new <made>(); return 1; }
+    // catch (InvalidCastException) { return 2; }
+    let cast = |made: Entry<Method>, to: Entry<TypeDef>| {
+        let invalid_cast = invalid_cast.clone();
+        Emitter::build(move |e| {
+            let done = e.label();
+            let result = e.declare_local(TypeSig::INT32);
+            e.try_catch(
+                invalid_cast,
+                |e| {
+                    e.newobj(made);
+                    e.emit(typed(OpCode::Unbox_Any, to));
+                    e.op(OpCode::Pop).ldc_i4(1).stloc(result);
+                    e.branch(OpCode::Leave, done);
+                },
+                |e| {
+                    e.op(OpCode::Pop).ldc_i4(2).stloc(result);
+                    e.branch(OpCode::Leave, done);
+                },
+            );
+            e.mark(done);
+            e.ldloc(result).ret();
+        })
+    };
+    let same = cast(new_thing, thing.clone());
+    assert_eq!(hao_vm::Run::body(&same).value(), Some(Value::I32(1)));
+    let different = cast(new_other, thing);
+    assert_eq!(hao_vm::Run::body(&different).value(), Some(Value::I32(2)));
+    let _ = other;
+}
+
+#[test]
+fn unbox_any_of_a_reference_to_a_value_type_throws() {
+    let mut module = module();
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
+    // return (int)(object)"text";
+    let body = Emitter::build(|e| {
+        e.ldstr("text");
+        e.emit(typed(OpCode::Unbox_Any, int32));
+        e.ret();
+    });
+    match hao_vm::Run::body(&body).explained() {
+        Err(hao_vm::VmError::Threw { description, .. }) => {
+            assert_eq!(description, "System.InvalidCastException")
+        }
+        other => panic!("expected an InvalidCastException, got {other:?}"),
+    }
+}

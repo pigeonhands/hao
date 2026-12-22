@@ -19,7 +19,7 @@ use super::*;
 /// Whether `ty` is a value type; `None` when that isn't known here (a
 /// generic parameter the frame has no argument for, or a type of an assembly
 /// that isn't loaded and isn't in the catalog).
-fn is_value_type(ty: &TypeDefOrRef) -> Option<bool> {
+pub(super) fn is_value_type(ty: &TypeDefOrRef) -> Option<bool> {
     match ty {
         TypeDefOrRef::TypeDef(def) => Some(def.get().is_value_type()),
         TypeDefOrRef::TypeSpec(spec) => match &spec.get().signature {
