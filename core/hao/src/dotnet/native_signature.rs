@@ -16,16 +16,41 @@
 //! | an enum | its underlying integer |
 //! | a struct | a [`native::Struct`] of its instance fields, in order |
 //!
-//! A struct's fields are laid out as C lays them out, which is how the
-//! runtime lays out a sequential struct of these types. A layout the runtime
-//! chooses itself, or one C can't express, fails with
-//! [`HaoError::NotNative`] rather than describing the struct wrongly:
+//! [`TypeSig::native_type`] gives one type's.
+//!
+//! # Struct layouts
+//!
+//! A struct is laid out as the runtime lays it out, which for a sequential
+//! struct of these types is how C does. What `StructLayout` and
+//! `FieldOffset` change is described too:
+//!
+//! | Declaration | Native struct |
+//! |---|---|
+//! | `Pack = 1` … `Pack = 128` | [`pack`](native::StructBuilder::pack): no field aligned beyond it |
+//! | `LayoutKind.Explicit` | each field [at its `FieldOffset`](native::StructBuilder::field_at): overlapping fields (a union), bytes no field describes, fields out of order |
+//! | `LayoutKind.Explicit` holding an object reference | its offsets, [aligned](native::StructBuilder::align) to a pointer whatever its `Pack` |
+//! | a `Size` the fields have anyway | the fields alone |
+//!
+//! A `Pack` that caps no field's alignment and offsets that are where the
+//! fields fall anyway add nothing: such a struct is the plain one of its
+//! fields. A sequential struct of object references and other pointer-sized
+//! fields is laid out by the runtime, which ignores its `Pack` and `Size`.
+//!
+//! A layout the runtime chooses itself, or one a native struct can't
+//! express, fails with [`HaoError::NotNative`] rather than describing the
+//! struct wrongly:
 //!
 //! - an auto-layout struct with more than one field;
-//! - a struct that holds an object reference next to fields that aren't
-//!   pointer-sized (the runtime reorders such a struct's fields);
-//! - an explicit layout whose offsets aren't the C ones (a union, say);
-//! - a `Pack` or `Size` that changes the C layout (other than `Pack = 1`).
+//! - a sequential struct that holds an object reference next to fields that
+//!   aren't pointer-sized (the runtime reorders such a struct's fields);
+//! - a `Size` that makes the struct larger than its fields, or that ends it
+//!   short of a multiple of its alignment (the runtime gives it exactly
+//!   `Size` bytes, and a native struct has only the size of its fields);
+//! - a `Pack` that isn't a power of two up to 128, or an explicit-layout
+//!   field with no offset, neither of which the runtime loads.
+//!
+//! The sizes are this process's: a pointer's, and a `double`'s alignment,
+//! are the host's.
 //!
 //! # Methods
 //!
@@ -84,7 +109,7 @@
 //! ```
 
 use native::abi::{CallPlan, Flavor, RetPlan};
-use native::{CallConv, DataModel, Signature, Struct, Type};
+use native::{CallConv, DataModel, Signature, Struct, StructBuilder, Type};
 
 use crate::dotnet::entries::type_sig_name::type_sig_full_name;
 use crate::dotnet::entries::{Method, TypeDefOrRef};
@@ -362,7 +387,7 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
         let underlying = underlying.get().signature.ty.clone();
         return native_type(&underlying, &[], depth + 1);
     }
-    let fields: Vec<TypeSig> = definition
+    let instance_fields: Vec<_> = definition
         .fields
         .iter()
         .map(|field| field.get())
@@ -371,20 +396,19 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
                 .flags
                 .intersects(FieldFlags::Static | FieldFlags::Literal)
         })
+        .collect();
+    let fields: Vec<TypeSig> = instance_fields
+        .iter()
         .map(|field| field.signature.ty.clone())
         .collect();
-    let offsets: Vec<Option<u32>> = definition
-        .fields
-        .iter()
-        .map(|field| field.get())
-        .filter(|field| {
-            !field
-                .flags
-                .intersects(FieldFlags::Static | FieldFlags::Literal)
-        })
-        .map(|field| field.offset)
-        .collect();
+    let class_layout = definition.class_layout.unwrap_or_default();
+    let declared_size = class_layout.class_size as usize;
     if fields.is_empty() {
+        if declared_size > 1 {
+            return Err(not_native(format!(
+                "`Size = {declared_size}` gives it bytes no field describes"
+            )));
+        }
         // An empty struct is one byte.
         return Ok(Struct::builder().field(Type::U8).build().into());
     }
@@ -394,53 +418,89 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
         .collect::<Result<Vec<_>>>()?;
 
     let layout = definition.flags & TypeAttributes::LayoutMask;
+    let is_explicit = layout == TypeAttributes::ExplicitLayout;
     if layout == TypeAttributes::AutoLayout && field_types.len() > 1 {
         return Err(not_native(
             "an auto-layout struct: the runtime chooses its field order".to_owned(),
         ));
     }
-    let pointer_size = Type::Pointer.layout(DataModel::host()).size;
+    let host = DataModel::host();
+    let pointer_size = Type::Pointer.layout(host).size;
     let holds_reference = fields
         .iter()
         .any(|field| holds_reference(field, generic_args, depth + 1));
-    let all_pointer_sized = field_types.iter().all(|ty| {
-        !matches!(ty, Type::Struct(_)) && ty.layout(DataModel::host()).size == pointer_size
-    });
-    if holds_reference && !all_pointer_sized {
-        return Err(not_native(
-            "it holds an object reference among other fields, so the runtime chooses its field order"
-                .to_owned(),
-        ));
+    if holds_reference && !is_explicit {
+        // The runtime lays such a struct out itself, whatever `Pack` and
+        // `Size` it declares.
+        let all_pointer_sized = field_types
+            .iter()
+            .all(|ty| !matches!(ty, Type::Struct(_)) && ty.layout(host).size == pointer_size);
+        if !all_pointer_sized {
+            return Err(not_native(
+                "it holds an object reference among other fields, so the runtime chooses its field order"
+                    .to_owned(),
+            ));
+        }
+        return Ok(Struct::builder().fields(field_types).build().into());
     }
 
-    let class_layout = definition.class_layout.as_ref();
-    let pack = class_layout.map_or(0, |layout| layout.packing_size);
-    let mut builder = Struct::builder().fields(field_types);
-    if pack == 1 {
-        builder = builder.packed();
-    }
-    let native_struct = builder.build();
-    let native_layout = native_struct.layout(DataModel::host());
-    if pack > 1 && usize::from(pack) < native_layout.align {
-        return Err(not_native(format!("`Pack = {pack}` lays it out unlike C")));
-    }
-    let class_size = class_layout.map_or(0, |layout| layout.class_size);
-    if class_size != 0 && class_size as usize != native_layout.size {
-        let size = class_size;
-        return Err(not_native(format!(
-            "`Size = {size}` makes it larger than its fields ({} bytes)",
-            native_layout.size
-        )));
-    }
-    if layout == TypeAttributes::ExplicitLayout {
-        let matches_c = offsets
+    let field_layouts: Vec<_> = field_types.iter().map(|ty| ty.layout(host)).collect();
+    let pack = match class_layout.packing_size {
+        0 => None,
+        pack @ (1 | 2 | 4 | 8 | 16 | 32 | 64 | 128) => {
+            // A pack no field is aligned beyond changes nothing.
+            let pack = usize::from(pack);
+            let caps_a_field = field_layouts.iter().any(|field| field.align > pack);
+            caps_a_field.then_some(pack)
+        }
+        pack => {
+            return Err(not_native(format!(
+                "`Pack = {pack}` isn't a packing the runtime accepts"
+            )));
+        }
+    };
+    let with_pack = |builder: StructBuilder| match pack {
+        Some(pack) => builder.pack(pack),
+        None => builder,
+    };
+    let mut builder = with_pack(Struct::builder().fields(&field_types));
+    if is_explicit {
+        let offsets = instance_fields
             .iter()
-            .zip(&native_layout.offsets)
-            .all(|(explicit, natural)| explicit.map(|offset| offset as usize) == Some(*natural));
-        if !matches_c {
-            return Err(not_native(
-                "its explicit field offsets aren't the C layout (a union, or padding)".to_owned(),
-            ));
+            .map(|field| field.offset.map(|offset| offset as usize))
+            .collect::<Option<Vec<usize>>>()
+            .ok_or_else(|| not_native("an explicit-layout field has no offset".to_owned()))?;
+        // Offsets that are where the fields fall anyway need no saying.
+        if builder.clone().build().layout(host).offsets != offsets {
+            builder = with_pack(Struct::builder());
+            for (offset, ty) in offsets.into_iter().zip(&field_types) {
+                builder = builder.field_at(offset, ty);
+            }
+        }
+    }
+    let mut native_struct = builder.clone().build();
+    // A struct holding a reference is aligned for it, whatever its pack.
+    if holds_reference && native_struct.layout(host).align < pointer_size {
+        native_struct = builder.align(pointer_size).build();
+    }
+
+    let native_layout = native_struct.layout(host);
+    if declared_size != 0 {
+        // The runtime makes the struct `Size` bytes when its fields fit in
+        // that, with no padding after them.
+        let end_of_fields = native_layout
+            .offsets
+            .iter()
+            .zip(&field_layouts)
+            .map(|(offset, field)| offset.saturating_add(field.size))
+            .max()
+            .unwrap_or(0);
+        let size = declared_size.max(end_of_fields);
+        if size != native_layout.size {
+            return Err(not_native(format!(
+                "`Size = {declared_size}` makes it {size} bytes, and a native struct of its fields is {}",
+                native_layout.size
+            )));
         }
     }
     Ok(native_struct.into())

@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 
 use native::abi::{CallPlan, Flavor, Loc, RetPlan};
-use native::{CallConv, Signature, Struct, Type};
+use native::{CallConv, DataModel, Signature, Struct, Type};
 
 use crate::dotnet::entries::well_known::SystemType;
 use crate::dotnet::entries::{ClassLayout, Field, Method, TypeDef, TypeDefOrRef};
@@ -176,18 +176,150 @@ fn pack_one_is_a_packed_struct() {
     assert_eq!(signature.args(), [Type::from(expected)]);
 }
 
-#[test]
-fn an_explicit_layout_at_the_c_offsets_is_a_struct() {
-    let mut module = module();
-    let explicit = value_type(
-        &mut module,
-        "Explicit",
-        TypeAttributes::ExplicitLayout,
-        &[TypeSig::INT32, TypeSig::FLOAT32],
-    );
-    for (field, offset) in explicit.get().fields.iter().zip([0, 4]) {
-        field.get_mut().offset = Some(offset);
+/// A value type declared with a `StructLayout`: its layout kind, `Pack` and
+/// `Size` (0 for none), and each field's type and `FieldOffset`.
+fn declared(
+    module: &mut Module,
+    name: &str,
+    layout: TypeAttributes,
+    pack: u16,
+    size: u32,
+    fields: &[(TypeSig, Option<u32>)],
+) -> Entry<TypeDef> {
+    let types: Vec<TypeSig> = fields.iter().map(|(ty, _)| ty.clone()).collect();
+    let ty = value_type(module, name, layout, &types);
+    for (field, (_, offset)) in ty.get().fields.iter().zip(fields) {
+        field.get_mut().offset = *offset;
     }
+    if pack != 0 || size != 0 {
+        ty.get_mut().class_layout = Some(ClassLayout {
+            packing_size: pack,
+            class_size: size,
+        });
+    }
+    ty
+}
+
+/// `ty`'s native size, alignment and field offsets in this process.
+fn size_align_offsets(ty: &Entry<TypeDef>) -> (usize, usize, Vec<usize>) {
+    match by_value(ty).native_type().unwrap() {
+        Type::Struct(native_struct) => {
+            let layout = native_struct.layout(DataModel::host());
+            (layout.size, layout.align, layout.offsets)
+        }
+        other => panic!("expected a struct, got {other:?}"),
+    }
+}
+
+fn at_offsets<const N: usize>(fields: [(TypeSig, u32); N]) -> Vec<(TypeSig, Option<u32>)> {
+    fields
+        .into_iter()
+        .map(|(ty, offset)| (ty, Some(offset)))
+        .collect()
+}
+
+fn in_order<const N: usize>(fields: [TypeSig; N]) -> Vec<(TypeSig, Option<u32>)> {
+    fields.into_iter().map(|ty| (ty, None)).collect()
+}
+
+// The expected sizes, alignments and offsets below are the ones the 64-bit
+// runtime gives the same declarations (`Unsafe.SizeOf<T>()` and each field's
+// offset).
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn every_pack_caps_field_alignment() {
+    let mut module = module();
+    // [StructLayout(LayoutKind.Sequential, Pack = N)]
+    // struct Packed { byte a; int b; double c; }
+    let fields = in_order([TypeSig::BYTE, TypeSig::INT32, TypeSig::FLOAT64]);
+    let sequential = TypeAttributes::SequentialLayout;
+    for (pack, expected) in [
+        (0, (16, 8, vec![0, 4, 8])),
+        (1, (13, 1, vec![0, 1, 5])),
+        (2, (14, 2, vec![0, 2, 6])),
+        (4, (16, 4, vec![0, 4, 8])),
+        (8, (16, 8, vec![0, 4, 8])),
+        (16, (16, 8, vec![0, 4, 8])),
+        (32, (16, 8, vec![0, 4, 8])),
+        (64, (16, 8, vec![0, 4, 8])),
+        (128, (16, 8, vec![0, 4, 8])),
+    ] {
+        let name = format!("Pack{pack}");
+        let packed = declared(&mut module, &name, sequential, pack, 0, &fields);
+        assert_eq!(size_align_offsets(&packed), expected, "Pack = {pack}");
+    }
+
+    // A pack that caps nothing describes the same struct as none.
+    let plain = declared(&mut module, "Plain", sequential, 0, 0, &fields);
+    let pack_8 = declared(&mut module, "PlainPack8", sequential, 8, 0, &fields);
+    assert_eq!(
+        by_value(&plain).native_type().unwrap(),
+        by_value(&pack_8).native_type().unwrap()
+    );
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_packed_struct_nests_at_its_own_alignment() {
+    let mut module = module();
+    let sequential = TypeAttributes::SequentialLayout;
+    let fields = in_order([TypeSig::BYTE, TypeSig::INT32, TypeSig::FLOAT64]);
+    let pack_4 = declared(&mut module, "Pack4", sequential, 4, 0, &fields);
+    let pack_2 = declared(&mut module, "Pack2", sequential, 2, 0, &fields);
+
+    // [StructLayout(LayoutKind.Sequential, Pack = 2)]
+    // struct Outer { byte tag; Pack4 inner; short tail; }
+    let nested = in_order([TypeSig::BYTE, by_value(&pack_4), TypeSig::INT16]);
+    let outer = declared(&mut module, "OuterPack2", sequential, 2, 0, &nested);
+    assert_eq!(size_align_offsets(&outer), (20, 2, vec![0, 2, 18]));
+
+    // struct Outer { byte tag; Pack2 inner; short tail; }
+    let nested = in_order([TypeSig::BYTE, by_value(&pack_2), TypeSig::INT16]);
+    let outer = declared(&mut module, "Outer", sequential, 0, 0, &nested);
+    assert_eq!(size_align_offsets(&outer), (18, 2, vec![0, 2, 16]));
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn explicit_offsets_are_the_fields_places() {
+    let mut module = module();
+    let explicit = TypeAttributes::ExplicitLayout;
+    let mut layout = |name: &str, pack: u16, fields: Vec<(TypeSig, Option<u32>)>| {
+        let ty = declared(&mut module, name, explicit, pack, 0, &fields);
+        size_align_offsets(&ty)
+    };
+
+    // A union: fields that overlap.
+    let union = at_offsets([
+        (TypeSig::INT64, 0),
+        (TypeSig::FLOAT64, 0),
+        (TypeSig::INT32, 4),
+    ]);
+    assert_eq!(layout("Union", 0, union), (8, 8, vec![0, 0, 4]));
+    // Bytes between fields that no field describes.
+    let sparse = at_offsets([(TypeSig::INT32, 0), (TypeSig::FLOAT64, 16)]);
+    assert_eq!(layout("Sparse", 0, sparse), (24, 8, vec![0, 16]));
+    // Fields at offsets their alignment wouldn't choose.
+    let odd = at_offsets([(TypeSig::INT32, 1), (TypeSig::INT16, 6)]);
+    assert_eq!(layout("Odd", 0, odd), (8, 4, vec![1, 6]));
+    // Fields declared out of their order in memory.
+    let reversed = at_offsets([(TypeSig::INT32, 8), (TypeSig::INT64, 0)]);
+    assert_eq!(layout("Reversed", 0, reversed), (16, 8, vec![8, 0]));
+
+    // The size is rounded up to the alignment, which `Pack` caps.
+    let tail = || at_offsets([(TypeSig::INT64, 0), (TypeSig::BYTE, 9)]);
+    assert_eq!(layout("Tail", 0, tail()), (16, 8, vec![0, 9]));
+    assert_eq!(layout("TailPack1", 1, tail()), (10, 1, vec![0, 9]));
+    assert_eq!(layout("TailPack2", 2, tail()), (10, 2, vec![0, 9]));
+}
+
+#[test]
+fn an_explicit_layout_at_the_c_offsets_is_a_plain_struct() {
+    let mut module = module();
+    let fields = at_offsets([(TypeSig::INT32, 0), (TypeSig::FLOAT32, 4)]);
+    let explicit = TypeAttributes::ExplicitLayout;
+    let explicit = declared(&mut module, "Explicit", explicit, 0, 0, &fields);
     let signature = static_method(TypeSig::VOID, vec![by_value(&explicit)])
         .native_signature()
         .unwrap();
@@ -196,40 +328,101 @@ fn an_explicit_layout_at_the_c_offsets_is_a_struct() {
 }
 
 #[test]
-fn layouts_c_cant_express_are_refused() {
+#[cfg(target_pointer_width = "64")]
+fn an_explicit_layout_keeps_its_offsets_around_a_reference() {
     let mut module = module();
+    let explicit = TypeAttributes::ExplicitLayout;
+    let mut layout = |name: &str, pack: u16, fields: Vec<(TypeSig, Option<u32>)>| {
+        let ty = declared(&mut module, name, explicit, pack, 0, &fields);
+        size_align_offsets(&ty)
+    };
 
-    let union = value_type(
-        &mut module,
-        "Union",
-        TypeAttributes::ExplicitLayout,
-        &[TypeSig::INT32, TypeSig::FLOAT32],
-    );
-    for field in &union.get().fields {
-        field.get_mut().offset = Some(0);
-    }
-    let why = refusal(static_method(TypeSig::VOID, vec![by_value(&union)]).native_signature());
-    assert!(
-        why.starts_with("Game.Union: its explicit field offsets"),
-        "{why}"
-    );
+    let fields = at_offsets([
+        (TypeSig::INT32, 0),
+        (TypeSig::STRING, 8),
+        (TypeSig::BYTE, 16),
+    ]);
+    assert_eq!(layout("Named", 0, fields), (24, 8, vec![0, 8, 16]));
+    let fields = at_offsets([
+        (TypeSig::INT32, 8),
+        (TypeSig::STRING, 0),
+        (TypeSig::BYTE, 12),
+    ]);
+    assert_eq!(layout("NamedFirst", 0, fields), (16, 8, vec![8, 0, 12]));
+    // A struct holding a reference stays pointer-aligned whatever its pack.
+    let fields = at_offsets([(TypeSig::STRING, 0), (TypeSig::BYTE, 8)]);
+    assert_eq!(layout("NamedPack1", 1, fields), (16, 8, vec![0, 8]));
+}
 
-    let auto = value_type(
-        &mut module,
-        "Auto",
-        TypeAttributes::AutoLayout,
-        &[TypeSig::INT32, TypeSig::INT64],
-    );
-    let why = refusal(static_method(TypeSig::VOID, vec![by_value(&auto)]).native_signature());
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_sequential_struct_of_references_ignores_pack_and_size() {
+    let mut module = module();
+    let sequential = TypeAttributes::SequentialLayout;
+    let fields = in_order([TypeSig::STRING, TypeSig::INT64]);
+    let packed = declared(&mut module, "HandlePack1", sequential, 1, 0, &fields);
+    assert_eq!(size_align_offsets(&packed), (16, 8, vec![0, 8]));
+    let sized = declared(&mut module, "HandleSize32", sequential, 0, 32, &fields);
+    assert_eq!(size_align_offsets(&sized), (16, 8, vec![0, 8]));
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_size_its_fields_already_have_changes_nothing() {
+    let mut module = module();
+    let sequential = TypeAttributes::SequentialLayout;
+    let mut layout = |name: &str, size: u32, fields: Vec<(TypeSig, Option<u32>)>| {
+        let ty = declared(&mut module, name, sequential, 0, size, &fields);
+        size_align_offsets(&ty)
+    };
+    // A size smaller than the fields is ignored.
+    let one_int = || in_order([TypeSig::INT32]);
+    assert_eq!(layout("Size2", 2, one_int()), (4, 4, vec![0]));
+    assert_eq!(layout("Size4", 4, one_int()), (4, 4, vec![0]));
+    let int_and_byte = in_order([TypeSig::INT32, TypeSig::BYTE]);
+    assert_eq!(layout("Size8", 8, int_and_byte), (8, 4, vec![0, 4]));
+}
+
+#[test]
+fn layouts_a_native_struct_cant_express_are_refused() {
+    let mut module = module();
+    let sequential = TypeAttributes::SequentialLayout;
+    let mut refused = |name: &str,
+                       layout: TypeAttributes,
+                       pack: u16,
+                       size: u32,
+                       fields: Vec<(TypeSig, Option<u32>)>| {
+        let ty = declared(&mut module, name, layout, pack, size, &fields);
+        refusal(static_method(TypeSig::VOID, vec![by_value(&ty)]).native_signature())
+    };
+
+    let fields = in_order([TypeSig::INT32, TypeSig::INT64]);
+    let why = refused("Auto", TypeAttributes::AutoLayout, 0, 0, fields);
     assert!(why.contains("auto-layout"), "{why}");
 
-    let sized = sequential(&mut module, "Sized", &[TypeSig::INT32]);
-    sized.get_mut().class_layout = Some(ClassLayout {
-        packing_size: 0,
-        class_size: 16,
+    // The runtime makes each of these exactly `Size` bytes: larger than its
+    // fields, or short of a multiple of its alignment.
+    let one_int = || in_order([TypeSig::INT32]);
+    let why = refused("Size16", sequential, 0, 16, one_int());
+    assert!(why.starts_with("Game.Size16: `Size = 16`"), "{why}");
+    let why = refused("Size5", sequential, 0, 5, one_int());
+    assert!(why.contains("`Size = 5`"), "{why}");
+    let int_and_byte = in_order([TypeSig::INT32, TypeSig::BYTE]);
+    let why = refused("Size6", sequential, 0, 6, int_and_byte);
+    assert!(why.contains("`Size = 6`"), "{why}");
+    let why = refused("Size32", TypeAttributes::ExplicitLayout, 0, 32, {
+        at_offsets([(TypeSig::INT32, 0)])
     });
-    let why = refusal(static_method(TypeSig::VOID, vec![by_value(&sized)]).native_signature());
-    assert!(why.contains("`Size = 16`"), "{why}");
+    assert!(why.contains("`Size = 32`"), "{why}");
+    let why = refused("EmptySize8", sequential, 0, 8, Vec::new());
+    assert!(why.contains("`Size = 8`"), "{why}");
+
+    let why = refused("Pack3", sequential, 3, 0, one_int());
+    assert!(why.contains("`Pack = 3`"), "{why}");
+
+    let fields = vec![(TypeSig::INT32, Some(0)), (TypeSig::INT32, None)];
+    let why = refused("Unplaced", TypeAttributes::ExplicitLayout, 0, 0, fields);
+    assert!(why.contains("no offset"), "{why}");
 }
 
 #[test]

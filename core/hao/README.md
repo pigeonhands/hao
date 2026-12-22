@@ -438,16 +438,27 @@ let teleport = player.get().find_method("Teleport").unwrap(); // void Teleport(V
 let signature = teleport.get().native_signature()?; // (Pointer, {F32, F32, F32}, I32) -> Void
 ```
 
+A struct is described as the runtime lays it out. `[StructLayout]` and `[FieldOffset]` carry over:
+
+| Declaration | Native struct |
+|---|---|
+| `LayoutKind.Sequential` | the fields in order, as C lays them out |
+| `Pack = 1` to `Pack = 128` | `StructBuilder::pack`: no field aligned beyond it |
+| `LayoutKind.Explicit` | each field at its `FieldOffset` (`StructBuilder::field_at`): unions, bytes no field describes, fields out of order |
+| `LayoutKind.Explicit` holding an object reference | its offsets, pointer-aligned whatever its `Pack` (`StructBuilder::align`) |
+| a `Size` the fields have anyway | the fields alone |
+
 An instance method's signature carries `this_before_hidden_return`: `this` is the first argument,
 and a struct returned through a hidden pointer has that pointer second (C passes it first). An
 unmanaged `thiscall` function pointer is a C++ member function: on Windows it takes `this` the
 same way and returns every struct through the pointer; elsewhere it is the C function with `this`
 as its first argument.
 
-A layout the runtime chooses itself (an auto-layout struct, or one holding an object reference
-next to other fields), one C can't express (a union), a Windows member function returning a
-struct small enough for a register, and shared generic code fail with `HaoError::NotNative`
-instead of describing the method wrongly.
+What can't be described fails with `HaoError::NotNative`, which says why, instead of describing
+the method wrongly: a layout the runtime chooses itself (an auto-layout struct, or a sequential
+one holding an object reference next to fields that aren't pointer-sized), a `Size` that makes a
+struct larger than its fields or ends it short of its alignment, a Windows member function
+returning a struct small enough for a register, vararg methods, and shared generic code.
 
 ## Documentation
 
