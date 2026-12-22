@@ -66,6 +66,14 @@ impl BodyVersions {
         self.changed_at.borrow_mut().clear();
     }
 
+    /// Identifies the stretch between two module-wide changes: it differs
+    /// from every earlier one, of this count or another, once
+    /// [`note_all_changed`](Self::note_all_changed) is called. A result from
+    /// an earlier stretch is of no use any more.
+    pub fn stretch(&self) -> (u64, u64) {
+        (self.id, self.all_changed_at.get())
+    }
+
     /// The current moment.
     pub fn stamp(&self) -> Stamp {
         Stamp {

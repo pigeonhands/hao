@@ -542,7 +542,8 @@ impl Pipeline {
         let mut announced = vec![false; count];
         // Counts the changes made to the module, and remembers the count at
         // which each deobfuscator last found nothing to do: one that left the
-        // module as it is now alone would leave it alone again.
+        // module as it is now alone, or didn't recognize it, would do the same
+        // again.
         let mut module_version = 0u64;
         let mut finished_at: Vec<Option<u64>> = vec![None; count];
         let mut simplifier = MethodSimplifier::new(default_block_leaves());
@@ -584,6 +585,8 @@ impl Pipeline {
                     } else {
                         finished_at[index] = Some(module_version);
                     }
+                } else {
+                    finished_at[index] = Some(module_version);
                 }
             }
             if self.cleanup && simplifier.run(module, progress) {

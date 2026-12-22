@@ -8,7 +8,10 @@
 //! assembly as a handle that only resource reads use, and
 //! [`ModuleResources`] serves the module's embedded resources.
 
-use hao::dotnet::entries::ResourceData;
+use std::cell::OnceCell;
+use std::collections::HashMap;
+
+use hao::dotnet::entries::{Entry, ManifestResource, ResourceData};
 use hao::prelude::well_known::{AssemblyMethod, WellKnownField, WellKnownMethod};
 use hao::Module;
 use hao_vm::{
@@ -19,24 +22,39 @@ use hao_vm::{
 /// A [`ResourceProvider`] backed by the module's embedded manifest resources.
 pub struct ModuleResources<'a> {
     module: &'a Module,
+    /// The embedded resources by name, listed on the first lookup.
+    by_name: OnceCell<HashMap<String, Entry<ManifestResource>>>,
 }
 
 impl<'a> ModuleResources<'a> {
     /// The resources of `module`.
     pub fn new(module: &'a Module) -> Self {
-        Self { module }
+        Self {
+            module,
+            by_name: OnceCell::new(),
+        }
     }
 }
 
 impl ResourceProvider for ModuleResources<'_> {
     fn resource(&self, name: &str) -> Option<Vec<u8>> {
-        self.module.resources.iter().find_map(|res| {
-            let res = res.get();
-            match &res.data {
-                ResourceData::Embedded(bytes) if res.name == name => Some(bytes.clone()),
-                _ => None,
+        let by_name = self.by_name.get_or_init(|| {
+            let mut by_name = HashMap::new();
+            for resource in &self.module.resources {
+                let entry = resource.get();
+                if matches!(entry.data, ResourceData::Embedded(_)) {
+                    // The first of a name is the one the runtime finds.
+                    by_name
+                        .entry(entry.name.clone())
+                        .or_insert_with(|| resource.clone());
+                }
             }
-        })
+            by_name
+        });
+        match &by_name.get(name)?.get().data {
+            ResourceData::Embedded(bytes) => Some(bytes.clone()),
+            ResourceData::Linked { .. } => None,
+        }
     }
 }
 

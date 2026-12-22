@@ -241,6 +241,22 @@ impl EntryState {
     }
 }
 
+/// For each block, whether `target` can be reached from it (`target` itself
+/// included).
+fn blocks_reaching(blocks: &Blocks, target: BlockId) -> Vec<bool> {
+    let mut reaches = vec![false; blocks.len()];
+    let mut pending = vec![target];
+    while let Some(block) = pending.pop() {
+        let Some(seen) = reaches.get_mut(block.index()) else {
+            continue;
+        };
+        if !std::mem::replace(seen, true) {
+            pending.extend_from_slice(blocks.predecessors(block));
+        }
+    }
+    reaches
+}
+
 /// Forward constant-propagation of the dispatcher's state register across the
 /// block graph, from the method entry (block 0) and every exception-handler
 /// entry. Returns the compile-time state value on entry to each block that is
@@ -258,6 +274,10 @@ impl EntryState {
 /// block is re-emulated whenever it does, so a value seen on one path is never
 /// trusted when another path disagrees or is unknown — the method entry and
 /// handler entries start at `⊤`.
+///
+/// Only the blocks the dispatcher can be reached from are walked: the state
+/// a block is entered with depends on the blocks before it, and a block the
+/// dispatcher can't be reached from is before none of its predecessors.
 fn propagate_state(
     blocks: &Blocks,
     disp: BlockId,
@@ -265,14 +285,18 @@ fn propagate_state(
     e: &mut Emulator,
     address_taken: &AddressTaken,
 ) -> HashMap<BlockId, i32> {
-    let n = blocks.len();
+    let reaches_dispatcher = blocks_reaching(blocks, disp);
     let mut entry_of: HashMap<BlockId, EntryState> = HashMap::new();
     let mut work: Vec<BlockId> = Vec::new();
     let arrive = |block: BlockId,
                   state: EntryState,
                   entry_of: &mut HashMap<BlockId, EntryState>,
                   work: &mut Vec<BlockId>| {
-        if block.index() >= n || block == disp {
+        if block == disp
+            || !reaches_dispatcher
+                .get(block.index())
+                .is_some_and(|&reaches| reaches)
+        {
             return;
         }
         let joined = match entry_of.get(&block) {

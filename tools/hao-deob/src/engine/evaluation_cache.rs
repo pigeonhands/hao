@@ -93,6 +93,8 @@ impl Evaluation {
 pub(crate) struct EvaluationCache {
     #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
     evaluations: HashMap<(Entry<Method>, Vec<ArgumentKey>), Evaluation>,
+    /// The [stretch](BodyVersions::stretch) the stored evaluations are from.
+    stretch: Option<(u64, u64)>,
 }
 
 impl EvaluationCache {
@@ -109,6 +111,13 @@ impl EvaluationCache {
         let Some(arguments) = args.iter().map(ArgumentKey::of).collect::<Option<Vec<_>>>() else {
             return evaluate();
         };
+        // After a module-wide change nothing stored is current, and the
+        // methods it is stored under may not be in the module any more.
+        let stretch = versions.map(BodyVersions::stretch);
+        if stretch.is_some() && stretch != self.stretch {
+            self.evaluations.clear();
+            self.stretch = stretch;
+        }
         let key = (method.clone(), arguments);
         if let Some(evaluation) = self.evaluations.get(&key) {
             if evaluation.is_current(versions) {
@@ -241,5 +250,18 @@ mod tests {
             Some(Value::I32(3)),
             "another count knows nothing of this result"
         );
+    }
+
+    #[test]
+    fn a_module_wide_change_empties_the_cache() {
+        let (_module, caller, _) = caller_and_callee();
+        let versions = BodyVersions::new();
+        let mut cache = EvaluationCache::default();
+        cache.get_or_evaluate(&caller, &[], Some(&versions), || Some(Value::I32(1)));
+        cache.get_or_evaluate(&caller, &[Value::I32(1)], Some(&versions), || None);
+        assert_eq!(cache.evaluations.len(), 2);
+        versions.note_all_changed();
+        cache.get_or_evaluate(&caller, &[], Some(&versions), || Some(Value::I32(2)));
+        assert_eq!(cache.evaluations.len(), 1, "the stale results are gone");
     }
 }
