@@ -518,3 +518,68 @@ fn a_ref_argument_survives_a_throw_unless_a_finally_is_pending() {
     // The callee's finally would run after the copy back to `x`.
     assert_eq!(run_method(&pending, &[]), None);
 }
+
+#[test]
+fn argument_exceptions_with_a_parameter_name_are_thrown_as_their_type() {
+    use hao::prelude::well_known::{
+        ArgumentNullExceptionMethod, ArgumentOutOfRangeExceptionMethod,
+        ObjectDisposedExceptionMethod, WellKnownMethod,
+    };
+    // `new ArgumentOutOfRangeException("index", actual, "too big")` and the
+    // other name-taking overloads, each caught by its base type.
+    let constructors: [(WellKnownMethod, SystemType, usize); 5] = [
+        (
+            ArgumentExceptionMethod::NewMessageParamName.into(),
+            SystemType::ArgumentException,
+            2,
+        ),
+        (
+            ArgumentNullExceptionMethod::NewParamNameMessage.into(),
+            SystemType::ArgumentException,
+            2,
+        ),
+        (
+            ArgumentOutOfRangeExceptionMethod::NewParamNameMessage.into(),
+            SystemType::ArgumentException,
+            2,
+        ),
+        (
+            ArgumentOutOfRangeExceptionMethod::NewParamNameValueMessage.into(),
+            SystemType::ArgumentException,
+            3,
+        ),
+        (
+            ObjectDisposedExceptionMethod::NewParamNameMessage.into(),
+            SystemType::InvalidOperationException,
+            2,
+        ),
+    ];
+    for (constructor, caught_as, arity) in constructors {
+        let mut module = module();
+        let new_exception = module.import_well_known_method(constructor).unwrap();
+        let catch_type = module.corlib_type(caught_as).unwrap();
+        let throw = new_exception.clone();
+        let m = method(&mut module, "Throws", TypeSig::INT32, move |e| {
+            let result = e.declare_local(TypeSig::INT32);
+            e.try_catch(
+                catch_type,
+                |e| {
+                    for argument in 0..arity {
+                        e.ldstr(format!("argument {argument}"));
+                    }
+                    e.newobj(throw);
+                    e.op(OpCode::Throw);
+                },
+                |e| {
+                    e.pop().ldc_i4(1).stloc(result);
+                },
+            );
+            e.ldloc(result).ret();
+        });
+        assert_eq!(
+            run_method(&m, &[Value::I32(0)]),
+            Some(Value::I32(1)),
+            "{constructor:?} caught as {caught_as:?}"
+        );
+    }
+}

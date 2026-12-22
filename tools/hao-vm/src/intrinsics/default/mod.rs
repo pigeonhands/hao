@@ -174,9 +174,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         let (emu, callee, code, pc) = (&mut **emu, *callee, *code, *pc);
         // An in-module exception's call to its BCL base constructor.
         if let Ok(ctor) = ExceptionConstructor::try_from(method) {
-            return answer(
-                exceptions::base_ctor(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
-            );
+            return answer(exceptions::base_ctor(ctor, callee, emu).map(|()| Intrinsic::Applied));
         }
         answer(match method.namespace() {
             N::System | N::SystemNumerics => system::call(method, emu, callee, self),
@@ -204,9 +202,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         use WellKnownMethod as W;
         let (emu, callee) = (&mut *call.emu, call.token);
         if let Ok(ctor) = ExceptionConstructor::try_from(method) {
-            return answer(
-                exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
-            );
+            return answer(exceptions::construct(ctor, callee, emu).map(|()| Intrinsic::Applied));
         }
         if let Some(answered) = system::construct(method, emu, self) {
             return answer(answered);

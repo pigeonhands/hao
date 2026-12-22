@@ -4,8 +4,9 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::MemberToken;
-use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{SystemType, WellKnown};
+use hao::prelude::well_known::{
+    ExceptionConstructor, ExceptionConstructorKind, SystemType, WellKnown,
+};
 
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, Value, VmString};
@@ -89,15 +90,17 @@ pub(crate) fn exception_instance_of(ty: SystemType, target: &TypeDefOrRef) -> Op
 
 /// Pops a BCL exception constructor's arguments and builds the exception.
 fn pop_exception(
-    ty: SystemType,
+    ctor: ExceptionConstructor,
     emu: &mut Emulator,
     callee: &MemberToken,
 ) -> Option<ExceptionObject> {
+    use ExceptionConstructorKind as K;
     let params = callee.method_sig()?.params;
     let args = emu.pop_many(params.len());
-    // These take a parameter or object name first, not a message.
-    let name_first = matches!(
-        ty,
+    // These take a parameter or object name as their single string, not a
+    // message.
+    let name_only = matches!(
+        ctor.exception,
         SystemType::ArgumentNullException
             | SystemType::ArgumentOutOfRangeException
             | SystemType::ObjectDisposedException
@@ -106,15 +109,23 @@ fn pop_exception(
         Value::Str(s) => Some(s.clone()),
         _ => None,
     };
-    let message = match params.as_slice() {
-        [s] if *s == TypeSig::STRING && !name_first => text(&args[0]),
-        // `(string message, Exception inner)`, on every exception type.
-        [s, TypeSig::Class(_)] if *s == TypeSig::STRING => text(&args[0]),
-        // The other shapes either name a parameter, whose text .NET Framework
-        // and .NET Core append differently, or leave the default message.
-        _ => None,
+    let message = match ctor.kind {
+        K::NewMessage if !name_only => text(&args[0]),
+        K::NewInner => text(&args[0]),
+        // The type's default message: runtime- and culture-dependent text.
+        K::New | K::NewMessage => None,
+        // The message with the parameter or object name (and the actual
+        // value) appended, which .NET Framework and .NET Core word
+        // differently: left unknown.
+        K::NewMessageParamName
+        | K::NewMessageParamNameInner
+        | K::NewParamNameMessage
+        | K::NewParamNameValueMessage => None,
     };
-    Some(ExceptionObject { ty, message })
+    Some(ExceptionObject {
+        ty: ctor.exception,
+        message,
+    })
 }
 
 /// The BCL exception the runtime itself throws (a failed cast, a division
@@ -132,16 +143,24 @@ pub(crate) fn with_message(ty: SystemType, message: &str) -> Value {
 }
 
 /// `newobj` of a BCL exception type.
-pub(crate) fn construct(ty: SystemType, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
-    let exception = pop_exception(ty, emu, callee)?;
+pub(crate) fn construct(
+    ctor: ExceptionConstructor,
+    callee: &MemberToken,
+    emu: &mut Emulator,
+) -> Option<()> {
+    let exception = pop_exception(ctor, emu, callee)?;
     emu.push(Value::Native(Native::new(exception)));
     Some(())
 }
 
 /// The base constructor call (`call Exception::.ctor`) of an in-module type
 /// deriving from a BCL exception: the instance keeps the BCL part.
-pub(crate) fn base_ctor(ty: SystemType, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
-    let exception = pop_exception(ty, emu, callee)?;
+pub(crate) fn base_ctor(
+    ctor: ExceptionConstructor,
+    callee: &MemberToken,
+    emu: &mut Emulator,
+) -> Option<()> {
+    let exception = pop_exception(ctor, emu, callee)?;
     let Value::Object(object) = emu.pop() else {
         return None;
     };
