@@ -139,10 +139,14 @@ pub(crate) trait ValidateRow {
     fn validate_row(&self, cx: &ValidateCx) -> Result<()>;
 }
 
-/// Lists each row type's columns in on-disk order. A column tagged `@list` is a
-/// member run-list start, validated with the one-past-the-end sentinel allowed.
+/// Encodes and validates each row type column by column, in the on-disk
+/// order [`for_each_row_columns`] lists. A column tagged `@list` is a member
+/// run-list start, validated with the one-past-the-end sentinel allowed.
 macro_rules! rows {
-    ($($row:ty { $($field:ident $(@$list:ident)?),* })*) => {$(
+    (plain: [$($plain:tt)*] custom_read: [$($custom_read:tt)*]) => {
+        rows! { @rows $($plain)* $($custom_read)* }
+    };
+    (@rows $($row:ident { $($field:ident $(@$list:ident)?),* })*) => {$(
         impl WriteRow for $row {
             fn write_row(&self, w: &mut RowWriter) {
                 $(self.$field.write_column(w);)*
@@ -162,43 +166,7 @@ macro_rules! rows {
         $row.$field.validate_list_column($cx)?
     };
 }
-
-rows! {
-    ModulesTableRow { generation, name, mvid, enc_id, enc_base_id }
-    TypeRefTableRow { resolution_scope, name, namespace }
-    TypeDefTableRow { flags, name, namespace, extends, field_list @list, method_list @list }
-    FieldTableRow { flags, name, signature }
-    MethodTableRow { rva, impl_flags, flags, name, signature, param_list @list }
-    ParamTableRow { flags, sequence, name }
-    InterfaceImplTableRow { class, interface }
-    MemberRefTableRow { class, name, signature }
-    ConstantTableRow { ty, padding, parent, value }
-    CustomAttributeTableRow { parent, ty, value }
-    FieldMarshalTableRow { parent, native_type }
-    DeclSecurityTableRow { action, parent, permission_set }
-    ClassLayoutTableRow { packing_size, class_size, parent }
-    FieldLayoutTableRow { offset, field }
-    StandAloneSigTableRow { signature }
-    EventMapTableRow { parent, event_list @list }
-    EventTableRow { event_flags, name, event_type }
-    PropertyMapTableRow { parent, property_list @list }
-    PropertyTableRow { prop_flags, name, ty }
-    MethodSemanticsTableRow { semantic, method, association }
-    MethodImplTableRow { class, method_body, method_declaration }
-    ModuleRefTableRow { name }
-    TypeSpecTableRow { signature }
-    ImplMapTableRow { mapping_flags, member_forwarded, import_name, import_scope }
-    FieldRVATableRow { rva, field }
-    AssemblyTableRow { hash_alg_id, major_version, minor_version, build_number, revision_number, flags, public_key, name, locale }
-    AssemblyRefTableRow { major_version, minor_version, build_number, revision_number, flags, public_key_or_token, name, locale, hash_value }
-    FileTableRow { flags, name, hash_value }
-    ExportedTypeTableRow { flags, type_def_id, type_name, type_namespace, implementation }
-    ManifestResourceTableRow { offset, flags, name, implementation }
-    NestedClassTableRow { nested_class, enclosing_class }
-    GenericParamTableRow { number, flags, owner, name }
-    MethodSpecTableRow { method, instantiation }
-    GenericParamConstraintTableRow { owner, constraint }
-}
+for_each_row_columns!(rows);
 
 /// Read-only context for [`ValidateColumn`]: the assembled heap sizes and the
 /// current table row counts, so a column can be checked against what the image

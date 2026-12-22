@@ -17,6 +17,7 @@
 pub mod coded_tokens;
 pub mod metadata;
 mod reader;
+mod row_columns;
 mod schema;
 mod streams_offsets;
 mod table_index;
@@ -33,6 +34,7 @@ use crate::{
     io::{DataReader, ReadData, Readable},
 };
 pub use reader::*;
+pub(crate) use row_columns::for_each_row_columns;
 pub use schema::*;
 pub use streams_offsets::*;
 pub use table_index::*;

@@ -70,24 +70,6 @@ pub struct TypeRefTableRow {
     pub namespace: StringsStreamOffset,
 }
 
-impl<'a> CalculateTableSize<TypeRefTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        ResolutionScopeToken::token_size(self.coded_tokens_sizes).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<TypeRefTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<TypeRefTableRow> {
-        Ok(TypeRefTableRow {
-            resolution_scope: self.read()?,
-            name: self.read()?,
-            namespace: self.read()?,
-        })
-    }
-}
-
 /// A row of the TypeDef table (ECMA-335 §II.22.37): a type defined in this
 /// module. Row 1 is the global `<Module>` type.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,50 +90,12 @@ pub struct TypeDefTableRow {
     pub method_list: MethodTableOffset,
 }
 
-impl<'a> CalculateTableSize<TypeDefTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<TypeAttributes>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + TypeDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-            + FieldTableOffset::table_offset_size(self.rows).byte_size()
-            + MethodTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<TypeDefTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<TypeDefTableRow> {
-        Ok(TypeDefTableRow {
-            flags: TypeAttributes::from_bits_retain(self.read()?),
-            name: self.read()?,
-            namespace: self.read()?,
-            extends: self.read()?,
-            field_list: self.read()?,
-            method_list: self.read()?,
-        })
-    }
-}
-
 /// A row of the FieldPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Fields out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct FieldPtrTableRow {
     /// The Field row this slot stands for.
     pub field: FieldTableOffset,
-}
-
-impl<'a> CalculateTableSize<FieldPtrTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        FieldTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<FieldPtrTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FieldPtrTableRow> {
-        Ok(FieldPtrTableRow {
-            field: self.read()?,
-        })
-    }
 }
 
 /// A row of the Field table (ECMA-335 §II.22.15): a field defined in this module.
@@ -165,44 +109,12 @@ pub struct FieldTableRow {
     pub signature: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<FieldTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<FieldFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<FieldTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FieldTableRow> {
-        Ok(FieldTableRow {
-            flags: FieldFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            signature: self.read()?,
-        })
-    }
-}
-
 /// A row of the MethodPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list MethodDefs out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct MethodPtrTableRow {
     /// The MethodDef row this slot stands for.
     pub method: MethodTableOffset,
-}
-
-impl<'a> CalculateTableSize<MethodPtrTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        MethodTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<MethodPtrTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MethodPtrTableRow> {
-        Ok(MethodPtrTableRow {
-            method: self.read()?,
-        })
-    }
 }
 
 /// A row of the MethodDef table (ECMA-335 §II.22.26): a method defined in this
@@ -226,50 +138,12 @@ pub struct MethodTableRow {
     pub param_list: ParamTableOffset,
 }
 
-impl<'a> CalculateTableSize<MethodTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u32>()
-            + self.size_of_prim::<MethodImplFlags>()
-            + self.size_of_prim::<MethodFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-            + ParamTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<MethodTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MethodTableRow> {
-        Ok(MethodTableRow {
-            rva: self.read()?,
-            impl_flags: MethodImplFlags::from_bits_retain(self.read()?),
-            flags: MethodFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            signature: self.read()?,
-            param_list: self.read()?,
-        })
-    }
-}
-
 /// A row of the ParamPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Params out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct ParamPtrTableRow {
     /// The Param row this slot stands for.
     pub param: ParamTableOffset,
-}
-
-impl<'a> CalculateTableSize<ParamPtrTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        ParamTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<ParamPtrTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ParamPtrTableRow> {
-        Ok(ParamPtrTableRow {
-            param: self.read()?,
-        })
-    }
 }
 
 /// A row of the Param table (ECMA-335 §II.22.33): a parameter's name and flags.
@@ -284,24 +158,6 @@ pub struct ParamTableRow {
     pub name: StringsStreamOffset,
 }
 
-impl<'a> CalculateTableSize<ParamTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<ParamFlags>()
-            + self.size_of_prim::<u16>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<ParamTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ParamTableRow> {
-        Ok(ParamTableRow {
-            flags: ParamFlags::from_bits_retain(self.read()?),
-            sequence: self.read()?,
-            name: self.read()?,
-        })
-    }
-}
-
 /// A row of the InterfaceImpl table (ECMA-335 §II.22.23): an interface a type
 /// implements.
 #[derive(Debug, Clone)]
@@ -310,22 +166,6 @@ pub struct InterfaceImplTableRow {
     pub class: TypeDefTableOffset,
     /// The implemented interface.
     pub interface: CodedToken<TypeDefOrRefToken>,
-}
-
-impl<'a> CalculateTableSize<InterfaceImplTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-            + TypeDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<InterfaceImplTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<InterfaceImplTableRow> {
-        Ok(InterfaceImplTableRow {
-            class: self.read()?,
-            interface: self.read()?,
-        })
-    }
 }
 
 /// A row of the MemberRef table (ECMA-335 §II.22.25): a reference to a method
@@ -338,24 +178,6 @@ pub struct MemberRefTableRow {
     pub name: StringsStreamOffset,
     /// Method or field signature in #Blob.
     pub signature: BlobStreamOffset,
-}
-
-impl<'a> CalculateTableSize<MemberRefTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        MemberRefParentToken::token_size(self.coded_tokens_sizes).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<MemberRefTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MemberRefTableRow> {
-        Ok(MemberRefTableRow {
-            class: self.read()?,
-            name: self.read()?,
-            signature: self.read()?,
-        })
-    }
 }
 
 /// A row of the Constant table (ECMA-335 §II.22.9): the default value of a field,
@@ -372,26 +194,6 @@ pub struct ConstantTableRow {
     pub value: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<ConstantTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u8>()
-            + self.size_of_prim::<u8>()
-            + HasConstantToken::token_size(self.coded_tokens_sizes).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<ConstantTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ConstantTableRow> {
-        Ok(ConstantTableRow {
-            ty: self.read()?,
-            padding: self.read()?,
-            parent: self.read()?,
-            value: self.read()?,
-        })
-    }
-}
-
 /// A row of the CustomAttribute table (ECMA-335 §II.22.10): a custom attribute
 /// applied to something.
 #[derive(Debug, Clone)]
@@ -404,24 +206,6 @@ pub struct CustomAttributeTableRow {
     pub value: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<CustomAttributeTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        HasCustomAttributeToken::token_size(self.coded_tokens_sizes).byte_size()
-            + CustomAttributeTypeToken::token_size(self.coded_tokens_sizes).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<CustomAttributeTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<CustomAttributeTableRow> {
-        Ok(CustomAttributeTableRow {
-            parent: self.read()?,
-            ty: self.read()?,
-            value: self.read()?,
-        })
-    }
-}
-
 /// A row of the FieldMarshal table (ECMA-335 §II.22.17): how a field or
 /// parameter marshals to native code.
 #[derive(Debug, Clone)]
@@ -430,22 +214,6 @@ pub struct FieldMarshalTableRow {
     pub parent: CodedToken<HasFieldMarshalToken>,
     /// Marshalling descriptor (§II.23.4) in #Blob.
     pub native_type: BlobStreamOffset,
-}
-
-impl<'a> CalculateTableSize<FieldMarshalTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        HasFieldMarshalToken::token_size(self.coded_tokens_sizes).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<FieldMarshalTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FieldMarshalTableRow> {
-        Ok(FieldMarshalTableRow {
-            parent: self.read()?,
-            native_type: self.read()?,
-        })
-    }
 }
 
 /// A row of the DeclSecurity table (ECMA-335 §II.22.11): a declarative security
@@ -460,24 +228,6 @@ pub struct DeclSecurityTableRow {
     pub permission_set: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<DeclSecurityTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u16>()
-            + HasDeclSecurityToken::token_size(self.coded_tokens_sizes).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<DeclSecurityTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<DeclSecurityTableRow> {
-        Ok(DeclSecurityTableRow {
-            action: self.read()?,
-            parent: self.read()?,
-            permission_set: self.read()?,
-        })
-    }
-}
-
 /// A row of the ClassLayout table (ECMA-335 §II.22.8): explicit packing and size
 /// of a type.
 #[derive(Debug, Clone)]
@@ -490,24 +240,6 @@ pub struct ClassLayoutTableRow {
     pub parent: TypeDefTableOffset,
 }
 
-impl<'a> CalculateTableSize<ClassLayoutTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u16>()
-            + self.size_of_prim::<u32>()
-            + TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<ClassLayoutTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ClassLayoutTableRow> {
-        Ok(ClassLayoutTableRow {
-            packing_size: self.read()?,
-            class_size: self.read()?,
-            parent: self.read()?,
-        })
-    }
-}
-
 /// A row of the FieldLayout table (ECMA-335 §II.22.16): a field's offset in an
 /// explicit layout type.
 #[derive(Debug, Clone)]
@@ -518,41 +250,12 @@ pub struct FieldLayoutTableRow {
     pub field: FieldTableOffset,
 }
 
-impl<'a> CalculateTableSize<FieldLayoutTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u32>() + FieldTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<FieldLayoutTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FieldLayoutTableRow> {
-        Ok(FieldLayoutTableRow {
-            offset: self.read()?,
-            field: self.read()?,
-        })
-    }
-}
-
 /// A row of the StandAloneSig table (ECMA-335 §II.22.36): a signature that isn't
 /// a member's, such as a method body's locals or a `calli` call site.
 #[derive(Debug, Clone)]
 pub struct StandAloneSigTableRow {
     /// The signature in #Blob.
     pub signature: BlobStreamOffset,
-}
-
-impl<'a> CalculateTableSize<StandAloneSigTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<StandAloneSigTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<StandAloneSigTableRow> {
-        Ok(StandAloneSigTableRow {
-            signature: self.read()?,
-        })
-    }
 }
 
 /// A row of the EventMap table (ECMA-335 §II.22.12): the run of events a type
@@ -566,42 +269,12 @@ pub struct EventMapTableRow {
     pub event_list: EventTableOffset,
 }
 
-impl<'a> CalculateTableSize<EventMapTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-            + EventTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<EventMapTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<EventMapTableRow> {
-        Ok(EventMapTableRow {
-            parent: self.read()?,
-            event_list: self.read()?,
-        })
-    }
-}
-
 /// A row of the EventPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Events out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct EventPtrTableRow {
     /// The Event row this slot stands for.
     pub event: EventTableOffset,
-}
-
-impl<'a> CalculateTableSize<EventPtrTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        EventTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<EventPtrTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<EventPtrTableRow> {
-        Ok(EventPtrTableRow {
-            event: self.read()?,
-        })
-    }
 }
 
 /// A row of the Event table (ECMA-335 §II.22.13): an event. Its accessors are
@@ -616,24 +289,6 @@ pub struct EventTableRow {
     pub event_type: CodedToken<TypeDefOrRefToken>,
 }
 
-impl<'a> CalculateTableSize<EventTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<EventFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + TypeDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<EventTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<EventTableRow> {
-        Ok(EventTableRow {
-            event_flags: EventFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            event_type: self.read()?,
-        })
-    }
-}
-
 /// A row of the PropertyMap table (ECMA-335 §II.22.35): the run of properties a
 /// type owns.
 #[derive(Debug, Clone)]
@@ -645,42 +300,12 @@ pub struct PropertyMapTableRow {
     pub property_list: PropertyTableOffset,
 }
 
-impl<'a> CalculateTableSize<PropertyMapTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-            + PropertyTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<PropertyMapTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<PropertyMapTableRow> {
-        Ok(PropertyMapTableRow {
-            parent: self.read()?,
-            property_list: self.read()?,
-        })
-    }
-}
-
 /// A row of the PropertyPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Propertys out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct PropertyPtrTableRow {
     /// The Property row this slot stands for.
     pub property: PropertyTableOffset,
-}
-
-impl<'a> CalculateTableSize<PropertyPtrTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        PropertyTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<PropertyPtrTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<PropertyPtrTableRow> {
-        Ok(PropertyPtrTableRow {
-            property: self.read()?,
-        })
-    }
 }
 
 /// A row of the Property table (ECMA-335 §II.22.34): a property. Its accessors
@@ -696,24 +321,6 @@ pub struct PropertyTableRow {
     pub ty: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<PropertyTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<PropertyFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<PropertyTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<PropertyTableRow> {
-        Ok(PropertyTableRow {
-            prop_flags: PropertyFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            ty: self.read()?,
-        })
-    }
-}
-
 /// A row of the MethodSemantics table (ECMA-335 §II.22.28): ties a method to a
 /// property or event as its getter, setter, `add`, `remove`, ...
 #[derive(Debug, Clone)]
@@ -724,24 +331,6 @@ pub struct MethodSemanticsTableRow {
     pub method: MethodTableOffset,
     /// The property or event.
     pub association: CodedToken<HasSemanticToken>,
-}
-
-impl<'a> CalculateTableSize<MethodSemanticsTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<MethodSemanticsFlags>()
-            + MethodTableOffset::table_offset_size(self.rows).byte_size()
-            + HasSemanticToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<MethodSemanticsTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MethodSemanticsTableRow> {
-        Ok(MethodSemanticsTableRow {
-            semantic: MethodSemanticsFlags::from_bits_retain(self.read()?),
-            method: self.read()?,
-            association: self.read()?,
-        })
-    }
 }
 
 /// A row of the MethodImpl table (ECMA-335 §II.22.27): an explicit override,
@@ -756,24 +345,6 @@ pub struct MethodImplTableRow {
     pub method_declaration: CodedToken<MethodDefOrRefToken>,
 }
 
-impl<'a> CalculateTableSize<MethodImplTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-            + MethodDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-            + MethodDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<MethodImplTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MethodImplTableRow> {
-        Ok(MethodImplTableRow {
-            class: self.read()?,
-            method_body: self.read()?,
-            method_declaration: self.read()?,
-        })
-    }
-}
-
 /// A row of the ModuleRef table (ECMA-335 §II.22.31): another module, either a
 /// native library for P/Invoke or a module of this assembly.
 #[derive(Debug, Clone)]
@@ -782,38 +353,12 @@ pub struct ModuleRefTableRow {
     pub name: StringsStreamOffset,
 }
 
-impl<'a> CalculateTableSize<ModuleRefTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<ModuleRefTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ModuleRefTableRow> {
-        Ok(ModuleRefTableRow { name: self.read()? })
-    }
-}
-
 /// A row of the TypeSpec table (ECMA-335 §II.22.39): a constructed type, such as
 /// a generic instance, array or pointer, where a token is needed.
 #[derive(Debug, Clone)]
 pub struct TypeSpecTableRow {
     /// Type signature (§II.23.2.14) in #Blob.
     pub signature: BlobStreamOffsetTypeSpec,
-}
-
-impl<'a> CalculateTableSize<TypeSpecTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        BlobStreamOffsetTypeSpec::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<TypeSpecTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<TypeSpecTableRow> {
-        Ok(TypeSpecTableRow {
-            signature: self.read()?,
-        })
-    }
 }
 
 /// A row of the ImplMap table (ECMA-335 §II.22.22): the native function a
@@ -830,26 +375,6 @@ pub struct ImplMapTableRow {
     pub import_scope: ModuleRefTableOffset,
 }
 
-impl<'a> CalculateTableSize<ImplMapTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<PInvokeMapFlags>()
-            + MemberForwardedToken::token_size(self.coded_tokens_sizes).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + ModuleRefTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<ImplMapTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ImplMapTableRow> {
-        Ok(ImplMapTableRow {
-            mapping_flags: PInvokeMapFlags::from_bits_retain(self.read()?),
-            member_forwarded: self.read()?,
-            import_name: self.read()?,
-            import_scope: self.read()?,
-        })
-    }
-}
-
 /// A row of the FieldRVA table (ECMA-335 §II.22.18): a field's initial data in
 /// the image, e.g. the bytes behind an array initializer.
 #[derive(Debug, Clone)]
@@ -858,21 +383,6 @@ pub struct FieldRVATableRow {
     pub rva: u32,
     /// The field.
     pub field: FieldTableOffset,
-}
-
-impl<'a> CalculateTableSize<FieldRVATableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u32>() + FieldTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<FieldRVATableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FieldRVATableRow> {
-        Ok(FieldRVATableRow {
-            rva: self.read()?,
-            field: self.read()?,
-        })
-    }
 }
 
 /// A row of the ENCLog table: an Edit and Continue log entry. Not in ECMA-335.
@@ -1055,36 +565,6 @@ pub struct AssemblyRefTableRow {
     pub hash_value: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<AssemblyRefTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<AssemblyFlags>()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<AssemblyRefTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<AssemblyRefTableRow> {
-        Ok(AssemblyRefTableRow {
-            major_version: self.read()?,
-            minor_version: self.read()?,
-            build_number: self.read()?,
-            revision_number: self.read()?,
-            flags: AssemblyFlags::from_bits_retain(self.read()?),
-            public_key_or_token: self.read()?,
-            name: self.read()?,
-            locale: self.read()?,
-            hash_value: self.read()?,
-        })
-    }
-}
-
 /// A row of the AssemblyRefProcessor table (ECMA-335 §II.22.7). Unused: the
 /// runtime ignores it.
 #[derive(Debug, Clone)]
@@ -1157,24 +637,6 @@ pub struct FileTableRow {
     pub hash_value: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<FileTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<FileFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<FileTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<FileTableRow> {
-        Ok(FileTableRow {
-            flags: FileFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            hash_value: self.read()?,
-        })
-    }
-}
-
 /// A row of the ExportedType table (ECMA-335 §II.22.14): a type this assembly
 /// exposes from elsewhere, such as a type forwarder or a type in another module.
 #[derive(Debug, Clone)]
@@ -1190,28 +652,6 @@ pub struct ExportedTypeTableRow {
     /// Where the type is: a File, an AssemblyRef (for a forwarder), or
     /// for a nested type the enclosing ExportedType.
     pub implementation: CodedToken<ImplementationToken>,
-}
-
-impl<'a> CalculateTableSize<ExportedTypeTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<TypeAttributes>()
-            + self.size_of_prim::<u32>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + ImplementationToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<ExportedTypeTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ExportedTypeTableRow> {
-        Ok(ExportedTypeTableRow {
-            flags: TypeAttributes::from_bits_retain(self.read()?),
-            type_def_id: self.read()?,
-            type_name: self.read()?,
-            type_namespace: self.read()?,
-            implementation: self.read()?,
-        })
-    }
 }
 
 /// A row of the ManifestResource table (ECMA-335 §II.22.24): a resource,
@@ -1230,26 +670,6 @@ pub struct ManifestResourceTableRow {
     pub implementation: CodedToken<ImplementationToken>,
 }
 
-impl<'a> CalculateTableSize<ManifestResourceTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u32>()
-            + self.size_of_prim::<ManifestResourceFlags>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + ImplementationToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<ManifestResourceTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ManifestResourceTableRow> {
-        Ok(ManifestResourceTableRow {
-            offset: self.read()?,
-            flags: ManifestResourceFlags::from_bits_retain(self.read()?),
-            name: self.read()?,
-            implementation: self.read()?,
-        })
-    }
-}
-
 /// A row of the NestedClass table (ECMA-335 §II.22.32): which type a nested type
 /// is declared in.
 #[derive(Debug, Clone)]
@@ -1258,22 +678,6 @@ pub struct NestedClassTableRow {
     pub nested_class: TypeDefTableOffset,
     /// The type it is declared in.
     pub enclosing_class: TypeDefTableOffset,
-}
-
-impl<'a> CalculateTableSize<NestedClassTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-            + TypeDefTableOffset::table_offset_size(self.rows).byte_size()
-    }
-}
-
-impl<'a> ReadData<NestedClassTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<NestedClassTableRow> {
-        Ok(NestedClassTableRow {
-            nested_class: self.read()?,
-            enclosing_class: self.read()?,
-        })
-    }
 }
 
 /// A row of the GenericParam table (ECMA-335 §II.22.20): a generic parameter of
@@ -1330,22 +734,6 @@ pub struct MethodSpecTableRow {
     pub instantiation: BlobStreamOffset,
 }
 
-impl<'a> CalculateTableSize<MethodSpecTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        MethodDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<MethodSpecTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<MethodSpecTableRow> {
-        Ok(MethodSpecTableRow {
-            method: self.read()?,
-            instantiation: self.read()?,
-        })
-    }
-}
-
 /// A row of the GenericParamConstraint table (ECMA-335 §II.22.21): a type a
 /// generic parameter must derive from or implement.
 #[derive(Debug, Clone)]
@@ -1354,22 +742,6 @@ pub struct GenericParamConstraintTableRow {
     pub owner: GenericParamTableOffset,
     /// The required base type or interface.
     pub constraint: CodedToken<TypeDefOrRefToken>,
-}
-
-impl<'a> CalculateTableSize<GenericParamConstraintTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        GenericParamTableOffset::table_offset_size(self.rows).byte_size()
-            + TypeDefOrRefToken::token_size(self.coded_tokens_sizes).byte_size()
-    }
-}
-
-impl<'a> ReadData<GenericParamConstraintTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<GenericParamConstraintTableRow> {
-        Ok(GenericParamConstraintTableRow {
-            owner: self.read()?,
-            constraint: self.read()?,
-        })
-    }
 }
 
 /// A row of the Portable PDB Document table: a source file.
