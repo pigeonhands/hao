@@ -1,9 +1,9 @@
 //! Typed hook closures and argument tuples, one implementation per arity.
 
-use std::{any::Any, ffi::c_void, marker::PhantomData};
+use std::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 
 use super::{Il2CppValue, TypeInfo};
-use crate::{hook_registry::HookRegistry, Error, MethodInfo, Result};
+use crate::{Error, MethodInfo, Result};
 
 /// Calls the original code of a hooked method.
 pub struct Original<Args, R> {
@@ -72,15 +72,43 @@ pub(crate) fn code_address<T>(address: *const T) -> Result<std::ptr::NonNull<c_v
         .ok_or_else(|| Error::Hook(hooking::error::HookingError::InvalidTarget(0)))
 }
 
-/// Hook closures by the address of their hook's original-function stub.
-static CALLBACKS: HookRegistry = HookRegistry::new();
-
-pub(super) fn register<F: Any + Send + Sync>(stub: usize, callback: F) {
-    CALLBACKS.register(stub, Box::leak(Box::new(callback)));
+/// Makes and applies a hook on `code` whose context word points at `state`,
+/// which the hook's detour reads back with [`hook_state`].
+///
+/// `state` is leaked once the hook is in place, as calls may be running the
+/// detour at any time from then on; when the hook can't be made, it is
+/// dropped.
+///
+/// # Safety
+/// `make` must give a hook on `code` whose detour only ever takes the context
+/// word for a `State`.
+pub(super) unsafe fn install_with_state<State: Send + Sync + 'static>(
+    code: NonNull<c_void>,
+    state: State,
+    make: impl FnOnce(hooking::HookBuilder<'static, 'static>) -> hooking::Result<hooking::Hook<'static>>,
+) -> Result<(hooking::Hook<'static>, &'static State)> {
+    let state = Box::into_raw(Box::new(state));
+    let applied = make(hooking::HookBuilder::at(code).context(state as usize))
+        .and_then(|mut hook| unsafe { hook.apply_hook() }.map(|()| hook));
+    match applied {
+        // SAFETY: just allocated, and never freed from here on.
+        Ok(hook) => Ok((hook, unsafe { &*state })),
+        Err(error) => {
+            // SAFETY: no call can reach a hook that was never applied.
+            drop(unsafe { Box::from_raw(state) });
+            Err(Error::Hook(error))
+        }
+    }
 }
 
-pub(super) fn callback<F: Any>(stub: usize) -> Option<&'static F> {
-    CALLBACKS.get(stub)
+/// The state [`install_with_state`] gave the hook whose original function is
+/// `original`.
+///
+/// # Safety
+/// `original` is the original function of a hook made by
+/// [`install_with_state`] with a `State`.
+pub(super) unsafe fn hook_state<State>(original: NonNull<c_void>) -> &'static State {
+    unsafe { &*(hooking::hook_context(original) as *const State) }
 }
 
 macro_rules! arity {
@@ -107,24 +135,13 @@ macro_rules! arity {
             F: Fn($($t,)* Original<($($t,)*), R>) -> R + Send + Sync + 'static,
         {
             // Must come first: the hook passes the original code in registers.
-            let code = hooking::original_function_ptr().map_or(std::ptr::null_mut(), |p| p.as_ptr());
-            match callback::<F>(code as usize) {
-                Some(callback) => callback($($v,)* Original { code, method, _marker: PhantomData }),
-                // The hook fired before its callback was registered: call the
-                // original rather than aborting the whole game process.
-                None if !code.is_null() => {
-                    let original: extern "C-unwind" fn($($t,)* MethodInfo) -> R =
-                        unsafe { std::mem::transmute(code) };
-                    original($($v,)* method)
-                }
-                None => {
-                    tracing::error!(
-                        "hao-il2cpp-runtime: no callback or original for hook {:#x}",
-                        code as usize
-                    );
-                    std::process::abort()
-                }
-            }
+            let Some(original) = hooking::original_function_ptr() else {
+                tracing::error!("hao-il2cpp-runtime: a hook trampoline was called directly");
+                std::process::abort()
+            };
+            // SAFETY: `Method::hook` made the hook, with an `F` as its state.
+            let callback = unsafe { hook_state::<F>(original) };
+            callback($($v,)* Original { code: original.as_ptr(), method, _marker: PhantomData })
         }
 
         impl<$($t: Il2CppValue,)*> MethodArgs for ($($t,)*) {

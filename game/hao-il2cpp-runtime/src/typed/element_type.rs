@@ -46,6 +46,8 @@ pub mod element {
     pub const I: i32 = 0x18;
     /// `nuint` (`System.UIntPtr`).
     pub const U: i32 = 0x19;
+    /// A function pointer, e.g. `delegate*<int, void>`.
+    pub const FNPTR: i32 = 0x1B;
     /// `object` (`System.Object`).
     pub const OBJECT: i32 = 0x1C;
     /// A single-dimensional, zero-based array, e.g. `int[]`.

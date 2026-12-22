@@ -37,8 +37,11 @@ calls a method the same way, and `Class::methods` lists every overload with its
 `Method::signature`. Calling or hooking a method without compiled code (abstract, a generic
 definition, stripped) is an error, not a jump to null. Managed exceptions pass through hooks.
 
-`Method::hook_void_block` and `Method::hook_generic` use System V register layouts, so on
-Windows x64 they return `Error::Unsupported`.
+`Method::hook_void_block` switches a `void` method off and on, and `Method::hook_generic` hooks
+a method of any signature: its callback gets the saved argument registers and, for each
+parameter, a `ParamSlot` saying which register or stack slot the calling convention of the
+game's code (System V or Windows x64) puts it in, value types placed by the layout of their
+fields.
 
 A method's signature is also available in parts, not only as the string: `Method::name`,
 `is_instance`, `return_type_name`, and `parameters` (each a `Parameter` with its `name` and

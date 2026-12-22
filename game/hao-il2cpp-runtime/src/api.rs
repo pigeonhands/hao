@@ -60,6 +60,8 @@ api! {
     il2cpp_class_from_name: fn(Ptr, *const c_char, *const c_char) -> Ptr;
     il2cpp_class_get_name: fn(Ptr) -> *const c_char;
     il2cpp_class_get_namespace: fn(Ptr) -> *const c_char;
+    il2cpp_class_from_type: fn(Ptr) -> Ptr;
+    il2cpp_class_value_size: fn(Ptr, *mut u32) -> i32;
     il2cpp_class_get_method_from_name: fn(Ptr, *const c_char, i32) -> Ptr;
     il2cpp_class_get_field_from_name: fn(Ptr, *const c_char) -> Ptr;
     il2cpp_class_get_fields: fn(Ptr, *mut Ptr) -> Ptr;

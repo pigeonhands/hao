@@ -1,8 +1,8 @@
 //! A method's signature, and typed hooks and calls checked against it.
 
 use super::{
-    code_address, element, register, HookCallback, Il2CppValue, MethodArgs, Parameter, TypeInfo,
-    ValueCheck,
+    code_address, element, install_with_state, HookCallback, Il2CppValue, MethodArgs, Parameter,
+    TypeInfo, ValueCheck,
 };
 use crate::{Error, Method, Ptr, Result};
 
@@ -171,11 +171,14 @@ impl Method {
         let code = self.code()?;
         let signature = F::signature();
         self.check(&signature.parameters, signature.ret)?;
-        let mut hook =
-            unsafe { hooking::Hook::create(code_address(code)?, code_address(F::trampoline())?) }
-                .map_err(Error::Hook)?;
-        register(hook.original_function().as_ptr() as usize, callback);
-        unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
+        let trampoline = code_address(F::trampoline())?;
+        // SAFETY: `F::trampoline` takes the context for an `F`, and the check
+        // above matched its signature to the method's.
+        let (hook, _) = unsafe {
+            install_with_state(code_address(code)?, callback, |hook| {
+                hook.detour_raw(trampoline)
+            })
+        }?;
         tracing::debug!(method = %self.signature(), ?code, "hooked");
         Ok(crate::MethodHook(hook))
     }

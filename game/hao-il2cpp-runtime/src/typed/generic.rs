@@ -1,31 +1,43 @@
 //! Hooks that take any method: the callback gets the saved argument
 //! registers and a description of where each parameter is.
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
 use std::ffi::c_void;
 
-#[cfg(target_arch = "x86_64")]
-use super::TypeInfo;
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-use super::{callback, code_address, element, register};
-#[cfg(target_arch = "x86_64")]
-use crate::{Error, Method, Result};
+use native::abi::{ArgPlan, CallPlan, Loc, RetPlan};
 
-/// How a method parameter maps to the System V AMD64 ABI.
-#[cfg(target_arch = "x86_64")]
-#[derive(Debug, Clone, Copy)]
+use super::{
+    code_address, element, hook_state, install_with_state,
+    native_layout::{native_convention, native_type},
+    TypeInfo,
+};
+use crate::{Method, Result};
+
+/// Where the calling convention of the game's code puts a method parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParamSlot {
-    /// Integer/pointer in register index 0..5 (rdi, rsi, rdx, rcx, r8, r9).
+    /// An integer or pointer in the integer argument register of this index:
+    /// `rdi, rsi, rdx, rcx, r8, r9` in System V code and `rcx, rdx, r8, r9`
+    /// in Windows x64 code, as [`hooking::SavedRegs::read_int`] numbers them.
     IntReg(u8),
-    /// Float in SSE register index 0..7 (xmm0..xmm7).
+    /// A float in the SSE argument register of this index (`xmm<index>`).
     FloatReg(u8),
+    /// On the stack, this many bytes from the first stack argument (past the
+    /// shadow space in Windows x64 code). The saved registers don't hold it.
+    Stack {
+        /// The offset from the first stack argument.
+        offset: u32,
+    },
+    /// Not in one place a callback can read as a whole: a struct split over
+    /// several registers, a struct the caller passes the address of, or a
+    /// parameter whose type (or one before it) could not be laid out.
+    Unmapped,
 }
 
 /// One parameter of a hooked method, mapped to its ABI slot at install time.
-#[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone)]
 pub struct GenericParam {
-    /// Which register holds the argument when the hook runs.
+    /// Where the argument is when the hook runs.
     pub slot: ParamSlot,
     /// The parameter's managed type.
     pub type_info: TypeInfo,
@@ -37,34 +49,96 @@ pub struct GenericParam {
 /// Metadata about a generically-hooked method, built once at install time.
 ///
 /// The `params` list includes the instance pointer (if any) as the first
-/// entry, followed by the declared parameters. Each is mapped to its ABI
-/// register slot.
-#[cfg(target_arch = "x86_64")]
+/// entry, followed by the declared parameters, each with its ABI slot.
 #[derive(Debug, Clone)]
 pub struct GenericHookMeta {
-    /// The register-passed parameters, `this` first for instance methods.
-    /// Parameters past the last free register are left out.
+    /// Every parameter, `this` first for instance methods.
     pub params: Vec<GenericParam>,
     /// The method's managed return type.
     pub return_type: TypeInfo,
+    /// Whether the method returns a struct through a hidden pointer, which
+    /// the caller passes in the first integer argument register (before
+    /// `this`). Overriding such a return means writing the struct there and
+    /// returning that pointer.
+    pub return_through_pointer: bool,
     /// Whether the first entry of [`GenericHookMeta::params`] is `this`.
     pub is_instance: bool,
     /// The managed signature, as [`Method::signature`] gives it.
     pub signature: String,
 }
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
 type GenericHookCallback = Box<
     dyn Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult + Send + Sync,
 >;
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
 struct GenericHookEntry {
     meta: GenericHookMeta,
+    convention: hooking::RegisterConvention,
     callback: GenericHookCallback,
 }
 
-#[cfg(target_arch = "x86_64")]
+/// Where `convention` puts each of `parameters` (the instance included) of a
+/// compiled method returning `return_type`, and whether it returns through a
+/// hidden pointer. A `None` type is one that couldn't be laid out.
+///
+/// Compiled methods are plain C functions: the parameters, then a trailing
+/// `MethodInfo*`.
+pub(super) fn place_parameters(
+    convention: hooking::RegisterConvention,
+    parameters: &[Option<native::Type>],
+    return_type: Option<native::Type>,
+) -> (Vec<ParamSlot>, bool) {
+    let unmapped = || (vec![ParamSlot::Unmapped; parameters.len()], false);
+    // Without the return type, a hidden pointer may or may not shift every
+    // parameter.
+    let Some(return_type) = return_type else {
+        return unmapped();
+    };
+    // Each parameter's place depends only on those before it, so the ones up
+    // to the first unknown type can still be placed.
+    let known: Vec<native::Type> = parameters.iter().map_while(Clone::clone).collect();
+    let (call_convention, flavor) = native_convention(convention);
+    let mut builder = native::types::Signature::builder().conv(call_convention);
+    for parameter in &known {
+        builder = builder.arg(parameter.clone());
+    }
+    if known.len() == parameters.len() {
+        builder = builder.arg(native::Type::Pointer);
+    }
+    let Ok(signature) = builder.ret(return_type).build() else {
+        return unmapped();
+    };
+    let plan = CallPlan::new(&signature, flavor);
+    let mut slots: Vec<ParamSlot> = plan.args.iter().take(known.len()).map(slot_of).collect();
+    slots.resize(parameters.len(), ParamSlot::Unmapped);
+    (slots, matches!(plan.ret, RetPlan::Indirect { .. }))
+}
+
+/// The one place an argument is in, if it is in one.
+fn slot_of(argument: &ArgPlan) -> ParamSlot {
+    let ArgPlan::Value(pieces) = argument else {
+        // `ByRef`: the register or stack slot holds the address of a copy.
+        return ParamSlot::Unmapped;
+    };
+    match pieces.as_slice() {
+        [piece] => match piece.loc {
+            Loc::Gpr(index) => ParamSlot::IntReg(index),
+            Loc::Sse(index) => ParamSlot::FloatReg(index),
+            Loc::Stack(offset) => ParamSlot::Stack { offset },
+            // `Loc` is another crate's `#[non_exhaustive]` enum.
+            _ => ParamSlot::Unmapped,
+        },
+        // A struct passed in memory is contiguous on the stack.
+        [first, rest @ ..] => match first.loc {
+            Loc::Stack(offset) if rest.iter().all(|piece| matches!(piece.loc, Loc::Stack(_))) => {
+                ParamSlot::Stack { offset }
+            }
+            _ => ParamSlot::Unmapped,
+        },
+        [] => ParamSlot::Unmapped,
+    }
+}
+
 impl Method {
     /// Hooks this method with a generic callback that receives the saved
     /// argument registers and metadata about each parameter's type and ABI
@@ -74,7 +148,8 @@ impl Method {
     ///
     /// Unlike [`Method::hook`], the callback doesn't need to declare the
     /// method's parameter types at compile time — they are mapped to ABI
-    /// registers at install time using Il2Cpp metadata.
+    /// slots at install time using Il2Cpp metadata, value types by the
+    /// layout of their fields.
     ///
     /// ```no_run
     /// # use hao_il2cpp_runtime::Il2Cpp;
@@ -93,10 +168,8 @@ impl Method {
     /// # Ok(()) }
     /// ```
     ///
-    /// Parameters are mapped to registers by the System V AMD64 calling
-    /// convention, so this is only available on x86_64 Unix; on Windows x64 it
-    /// returns [`Error::Unsupported`].
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    /// Parameters are placed by the calling convention of the game's code
+    /// (System V on Linux, Windows x64 on Windows): see [`ParamSlot`].
     pub fn hook_generic(
         &self,
         callback: impl Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult
@@ -105,57 +178,34 @@ impl Method {
             + 'static,
     ) -> Result<crate::MethodHook> {
         let code = self.code()?;
-        let meta = self.build_generic_meta();
+        let convention = hooking::RegisterConvention::host();
         let entry = GenericHookEntry {
-            meta,
+            meta: self.build_generic_meta(convention),
+            convention,
             callback: Box::new(callback),
         };
-
-        // A plain dispatch fn, never swapped: the `Hook` form of the hook is
-        // all `MethodHook` needs.
-        let mut hook = unsafe {
-            hooking::Hook::create_save_registers(code_address(code)?, generic_hook_dispatch)
-        }
-        .map_err(Error::Hook)?
-        .into_hook();
-
-        let stub_addr = hook.original_function().as_ptr() as usize;
-        register(stub_addr, entry);
-
-        unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
+        // SAFETY: `generic_hook_dispatch` takes the context for a
+        // `GenericHookEntry`.
+        let (hook, _) = unsafe {
+            install_with_state(code_address(code)?, entry, |hook| {
+                hook.register_convention(convention)
+                    .detour_save_registers(generic_hook_dispatch)
+                    .map(hooking::SavedRegisterHook::into_hook)
+            })
+        }?;
         tracing::debug!(method = %self.signature(), ?code, "hooked (generic)");
         Ok(crate::MethodHook(hook))
     }
 
-    /// Unsupported on Windows x64: parameters are mapped to registers by the
-    /// System V calling convention.
-    #[cfg(all(target_arch = "x86_64", windows))]
-    pub fn hook_generic(
-        &self,
-        callback: impl Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult
-            + Send
-            + Sync
-            + 'static,
-    ) -> Result<crate::MethodHook> {
-        drop(callback);
-        Err(Error::Unsupported(format!(
-            "hook_generic of `{}` on Windows x64 (register mapping is System V only)",
-            self.name()
-        )))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    fn build_generic_meta(&self) -> GenericHookMeta {
+    fn build_generic_meta(&self, convention: hooking::RegisterConvention) -> GenericHookMeta {
+        let api = &self.il2cpp.api;
         let is_instance = self.is_instance();
-        let param_count = self.parameter_count();
-
         let mut params = Vec::new();
-        let mut int_idx: u8 = 0;
-        let mut float_idx: u8 = 0;
-
+        let mut native_types = Vec::new();
         if is_instance {
+            native_types.push(Some(native::Type::Pointer));
             params.push(GenericParam {
-                slot: ParamSlot::IntReg(int_idx),
+                slot: ParamSlot::Unmapped,
                 type_info: TypeInfo {
                     element: element::OBJECT,
                     value_type: false,
@@ -166,66 +216,51 @@ impl Method {
                 },
                 name: "this".to_owned(),
             });
-            int_idx += 1;
         }
-
-        for i in 0..param_count {
-            let ty = unsafe { (self.il2cpp.api.il2cpp_method_get_param)(self.ptr, i) };
-            let info = self.type_info(ty);
-            let name = self.parameter_name(i);
-
-            let is_float = matches!(info.element, element::R4 | element::R8) && !info.byref;
-            let slot = if is_float {
-                if float_idx < 8 {
-                    let s = ParamSlot::FloatReg(float_idx);
-                    float_idx += 1;
-                    s
-                } else {
-                    continue;
-                }
-            } else if int_idx < 6 {
-                let s = ParamSlot::IntReg(int_idx);
-                int_idx += 1;
-                s
-            } else {
-                continue;
-            };
-
+        for index in 0..self.parameter_count() {
+            let parameter_type = unsafe { (api.il2cpp_method_get_param)(self.ptr, index) };
+            native_types.push(native_type(self.il2cpp, parameter_type, convention));
             params.push(GenericParam {
-                slot,
-                type_info: info,
-                name,
+                slot: ParamSlot::Unmapped,
+                type_info: self.type_info(parameter_type),
+                name: self.parameter_name(index),
             });
         }
-
-        let ret_ty = unsafe { (self.il2cpp.api.il2cpp_method_get_return_type)(self.ptr) };
-
+        let return_type = unsafe { (api.il2cpp_method_get_return_type)(self.ptr) };
+        let (slots, return_through_pointer) = place_parameters(
+            convention,
+            &native_types,
+            native_type(self.il2cpp, return_type, convention),
+        );
+        for (param, slot) in params.iter_mut().zip(slots) {
+            param.slot = slot;
+        }
         GenericHookMeta {
             params,
-            return_type: self.type_info(ret_ty),
+            return_type: self.type_info(return_type),
+            return_through_pointer,
             is_instance,
             signature: self.signature(),
         }
     }
 }
 
-/// Called from hooking's `save_registers_trampoline` via the dispatch shim.
-#[cfg(all(target_arch = "x86_64", not(windows)))]
+/// The dispatch of every generic hook; the hook's context word gives its entry.
 extern "C" fn generic_hook_dispatch(
     original: std::ptr::NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> hooking::DispatchResult {
-    let original = original.as_ptr() as usize;
-    let Some(entry) = callback::<GenericHookEntry>(original) else {
-        // No callback registered yet: let the original run.
-        return hooking::DispatchResult::Passthrough;
+    // SAFETY: `hook_generic` made the hook, with a `GenericHookEntry` state.
+    let entry = unsafe { hook_state::<GenericHookEntry>(original) };
+    // SAFETY: the hook's trampoline passes its own saved registers, saved by
+    // the convention the hook was made with.
+    let regs = unsafe {
+        hooking::SavedRegs::from_raw_with_convention(entry.convention, int_regs, sse_regs)
     };
-    // SAFETY: the hook's trampoline passes its own saved registers.
-    let regs = unsafe { hooking::SavedRegs::from_raw(int_regs, sse_regs) };
 
     let action = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        (entry.callback)(original, &entry.meta, &regs)
+        (entry.callback)(original.as_ptr() as usize, &entry.meta, &regs)
     }));
 
     match action {

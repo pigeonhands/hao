@@ -47,7 +47,6 @@
 
 mod api;
 mod error;
-mod hook_registry;
 mod loader;
 mod lookup_generation;
 #[cfg(feature = "reflect")]

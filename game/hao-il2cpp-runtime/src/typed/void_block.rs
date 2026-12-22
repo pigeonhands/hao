@@ -1,7 +1,9 @@
 //! A hook that can switch a `void` method off.
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-use super::{callback, code_address, register};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_arch = "x86_64")]
+use super::{code_address, hook_state, install_with_state};
 use crate::{Error, Method, Result};
 
 impl Method {
@@ -24,10 +26,9 @@ impl Method {
     /// # Ok(()) }
     /// ```
     ///
-    /// The trampoline follows the System V AMD64 calling convention, so this
-    /// is only available on x86_64 Unix; on Windows x64 it returns
+    /// Only on x86_64, where the hook saves and restores the argument
+    /// registers around the check; elsewhere it returns
     /// [`Error::Unsupported`].
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
     pub fn hook_void_block(&self) -> Result<VoidBlockHook> {
         let ret = self.return_type_name();
         if ret != "System.Void" {
@@ -37,36 +38,30 @@ impl Method {
                 ret,
             )));
         }
+        self.install_void_block()
+    }
 
+    #[cfg(target_arch = "x86_64")]
+    fn install_void_block(&self) -> Result<VoidBlockHook> {
         let code = self.code()?;
-        let state = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
-        let state_ptr = state as *const std::sync::atomic::AtomicBool;
-
-        let mut hook = unsafe {
-            hooking::Hook::create(
-                code_address(code)?,
-                code_address(void_block_trampoline as *const ())?,
-            )
-        }
-        .map_err(Error::Hook)?;
-        let original = hook.original_function().as_ptr() as usize;
-        register(original, state_ptr as usize);
-        unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
-
+        // SAFETY: `void_block_dispatch` takes the context for an `AtomicBool`.
+        let (hook, state) = unsafe {
+            install_with_state(code_address(code)?, AtomicBool::new(false), |hook| {
+                hook.detour_save_registers(void_block_dispatch)
+                    .map(hooking::SavedRegisterHook::into_hook)
+            })
+        }?;
         tracing::debug!(method = %self.signature(), ?code, "hooked (void block)");
-
         Ok(VoidBlockHook {
             state,
             _hook: crate::MethodHook(hook),
         })
     }
 
-    /// Unsupported on Windows x64: the void-block trampoline is written for
-    /// the System V calling convention.
-    #[cfg(all(target_arch = "x86_64", windows))]
-    pub fn hook_void_block(&self) -> Result<VoidBlockHook> {
+    #[cfg(not(target_arch = "x86_64"))]
+    fn install_void_block(&self) -> Result<VoidBlockHook> {
         Err(Error::Unsupported(format!(
-            "hook_void_block of `{}` on Windows x64 (the trampoline is System V only)",
+            "hook_void_block of `{}` on this architecture",
             self.name()
         )))
     }
@@ -76,116 +71,35 @@ impl Method {
 /// [`Method::hook_void_block`].
 pub struct VoidBlockHook {
     /// The flag that controls whether the method is blocked.
-    pub state: &'static std::sync::atomic::AtomicBool,
+    pub state: &'static AtomicBool,
     _hook: crate::MethodHook,
 }
 
 impl VoidBlockHook {
     /// When `true`, calls to the hooked method return immediately.
     pub fn set_blocked(&self, blocked: bool) {
-        self.state
-            .store(blocked, std::sync::atomic::Ordering::Relaxed);
+        self.state.store(blocked, Ordering::Relaxed);
     }
 
     /// Whether calls to the hooked method are currently skipped.
     pub fn is_blocked(&self) -> bool {
-        self.state.load(std::sync::atomic::Ordering::Relaxed)
+        self.state.load(Ordering::Relaxed)
     }
 }
 
-/// Looks up the block flag for the hook whose original function stub is at
-/// `original`. Called from the naked trampoline.
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-extern "C" fn void_block_check(original: usize) -> bool {
-    let Some(state_ptr) = callback::<usize>(original) else {
-        return false; // no block-state registered: don't block.
-    };
-    let state = unsafe { &*(*state_ptr as *const std::sync::atomic::AtomicBool) };
-    state.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Generic trampoline for [`Method::hook_void_block`]. Preserves all
-/// argument registers (integer and SSE) so it works for any void method
-/// regardless of parameter types.
-#[unsafe(naked)]
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-unsafe extern "C" fn void_block_trampoline() {
-    // The hooking crate's redirect stub puts the original function pointer
-    // in r10 and a checksum in r11 before jumping here.
-    core::arch::naked_asm!(
-        // Save callee-saved register we'll use to hold the original ptr.
-        "push rbx",
-
-        // Verify and capture the original function pointer from r10/r11.
-        "mov rbx, r10",
-        "movabs rax, 0xDEADBEEFCAFEBABE",
-        "xor rax, r10",
-        "cmp rax, r11",
-        "jne 9f",
-
-        // Save all integer argument registers.
-        "push rdi",
-        "push rsi",
-        "push rdx",
-        "push rcx",
-        "push r8",
-        "push r9",
-
-        // Save all SSE argument registers (8 × 16 = 128 bytes).
-        "sub rsp, 0x80",
-        "movdqu [rsp+0x00], xmm0",
-        "movdqu [rsp+0x10], xmm1",
-        "movdqu [rsp+0x20], xmm2",
-        "movdqu [rsp+0x30], xmm3",
-        "movdqu [rsp+0x40], xmm4",
-        "movdqu [rsp+0x50], xmm5",
-        "movdqu [rsp+0x60], xmm6",
-        "movdqu [rsp+0x70], xmm7",
-
-        // Check if this hook is blocked.
-        // void_block_check(original: usize) -> bool
-        "mov rdi, rbx",
-        "call {check}",
-        "test al, al",
-        "jnz 2f",
-
-        // Not blocked — restore registers and tail-call original.
-        "movdqu xmm0, [rsp+0x00]",
-        "movdqu xmm1, [rsp+0x10]",
-        "movdqu xmm2, [rsp+0x20]",
-        "movdqu xmm3, [rsp+0x30]",
-        "movdqu xmm4, [rsp+0x40]",
-        "movdqu xmm5, [rsp+0x50]",
-        "movdqu xmm6, [rsp+0x60]",
-        "movdqu xmm7, [rsp+0x70]",
-        "add rsp, 0x80",
-        "pop r9",
-        "pop r8",
-        "pop rcx",
-        "pop rdx",
-        "pop rsi",
-        "pop rdi",
-        "mov rax, rbx",
-        "pop rbx",
-        "jmp rax",
-
-        "2:",
-        // Blocked — clean up and return (method is void).
-        "add rsp, 0x80",
-        "pop r9",
-        "pop r8",
-        "pop rcx",
-        "pop rdx",
-        "pop rsi",
-        "pop rdi",
-        "pop rbx",
-        "ret",
-
-        "9:",
-        // Checksum mismatch — not in a hook, just return.
-        "pop rbx",
-        "ret",
-
-        check = sym void_block_check,
-    );
+/// Skips the original, returning nothing, while the hook's flag is set. It
+/// reads no argument, so it serves either calling convention.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn void_block_dispatch(
+    original: std::ptr::NonNull<std::ffi::c_void>,
+    _int_regs: *mut u64,
+    _sse_regs: *mut [u8; 16],
+) -> hooking::DispatchResult {
+    // SAFETY: `install_void_block` made the hook, with an `AtomicBool` state.
+    let blocked = unsafe { hook_state::<AtomicBool>(original) };
+    if blocked.load(Ordering::Relaxed) {
+        hooking::DispatchResult::OverrideInt(0)
+    } else {
+        hooking::DispatchResult::Passthrough
+    }
 }
