@@ -52,6 +52,7 @@ malformed or deliberately obfuscated assembly may need. `ModuleLoadOptions` embe
 | `skip_method_bodies` | `ModuleLoadOptions` | `false` | Skip decoding IL bodies, loading only metadata — faster when you don't need code. Fill them in later with `load_all_bodies` / `load_body`. |
 | `max_table_rows` | `ModuleLoadOptions` | `Some(16M)` | Reject a metadata table that declares more rows than this *before* allocating, so a corrupt or hostile row count can't force an out-of-memory abort. Lower it for small untrusted input; raise or set `None` for unusually large assemblies. |
 | `strict_field_rva` | `ModuleLoadOptions` | `false` | Error when a field initializer's size can't be determined (an external value type), instead of skipping that initializer and loading the rest. |
+| `strict_resources` | `ModuleLoadOptions` | `false` | Error when an embedded resource's data can't be read (a bad offset or length), instead of loading that resource empty and the rest of the module as usual. |
 | `strict_missing_heaps` | `MetadataLoadOptions` | `false` | Require every `#Strings`/`#Blob`/`#GUID` heap to be physically present. By default an absent heap becomes an empty one (as the runtime does), so an assembly that uses none of a heap still loads. |
 | `recover_clr_header` | `MetadataLoadOptions` | `false` | When the PE's data-directory array is too short to include the CLI header (directory #14 shrunk away — a header-hiding trick), scan the image for the metadata root instead of rejecting it as non-.NET. Opt-in, since it trusts a located signature. |
 | `strict_stream_bounds` | `MetadataLoadOptions` | `false` | Require every metadata stream to fit within its section's raw data. By default a stream whose declared size overruns into the section's zero-filled virtual tail (the oversized-stream / virtual-segment trick) is clamped to the bytes present (as the runtime maps it), so the image still loads. |
@@ -142,6 +143,12 @@ and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericPar
 `add_generic_param` author generic types and methods, and `Module::add_embedded_resource` with
 `Module::embedded_resource` write and read embedded resources. `Method::with_attribute` with
 `Module::corlib_attribute` adds attributes such as `[UnmanagedCallersOnly]`.
+`Property::new` and `Event::new` start a property or event to wire accessors onto.
+
+`Module::add_type` and `add_nested_type` make the added type the declaring type of the members
+it lists. To add a copy of an existing type, pass `TypeDef::deep_clone()`, which copies every
+member into new entries; a plain `clone()` shares them with the original and can't be written
+beside it.
 
 Alongside `add_static_class`, `Module::add_delegate` authors a `MulticastDelegate` subclass
 (a runtime-implemented `.ctor` plus `Invoke`), and `TypeDef::new_delegate` builds the same type
@@ -183,7 +190,13 @@ dependencies when an attribute uses enums from another assembly.
 `iter_types`, `iter_methods` and `iter_fields` walk a module (nested types included) lazily,
 while `all_types`/`all_methods`/`all_fields` collect them. `types_with_attribute` and
 `methods_with_attribute` (and the `HasCustomAttributes::has_attribute` predicate) find entries by
-the attributes they carry.
+the attributes they carry. `find_type_by_full_name` takes a dotted name, nested types included,
+and `find_nested_type`/`find_nested_type_path` look inside one type.
+
+`Entry<TypeDef>::base_types` walks a type's loaded base types, nearest first, with the type
+arguments each generic base is instantiated with (and stops if malformed metadata makes the
+chain loop). `MemberRef::parent_type_args` gives the arguments of the generic instance a member
+is referenced on.
 
 ## Unity and Mono
 
