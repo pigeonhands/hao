@@ -102,6 +102,7 @@ pub enum SystemIoType {
     IOException,
     FileNotFoundException,
     DirectoryNotFoundException,
+    InvalidDataException,
 }
 
 /// Well-known types in the `System.IO.Compression` namespace.

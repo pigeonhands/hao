@@ -11,6 +11,7 @@ use crate::TypeRegistry;
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = WellKnownNamespace::SystemThreadingTasks, module = SystemRuntime)]
 pub enum SystemThreadingTasksType {
+    TaskCanceledException,
     TaskCompletionSource,
     #[registry(name = "TaskCompletionSource`1")]
     TaskCompletionSource_1,

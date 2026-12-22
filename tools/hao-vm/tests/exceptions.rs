@@ -583,3 +583,54 @@ fn argument_exceptions_with_a_parameter_name_are_thrown_as_their_type() {
         );
     }
 }
+
+#[test]
+fn exceptions_outside_system_are_caught_by_their_bases() {
+    use hao::prelude::well_known::{
+        FileNotFoundExceptionMethod, KeyNotFoundExceptionMethod, SwitchExpressionExceptionMethod,
+        SystemIoType, TaskCanceledExceptionMethod, WellKnown, WellKnownMethod,
+    };
+    // `throw new KeyNotFoundException("…")` and its kind, each caught by a base.
+    let cases: [(WellKnownMethod, WellKnown); 4] = [
+        (
+            KeyNotFoundExceptionMethod::NewMessage.into(),
+            SystemType::SystemException.into(),
+        ),
+        (
+            TaskCanceledExceptionMethod::NewMessage.into(),
+            SystemType::OperationCanceledException.into(),
+        ),
+        (
+            FileNotFoundExceptionMethod::NewMessage.into(),
+            SystemIoType::IOException.into(),
+        ),
+        (
+            SwitchExpressionExceptionMethod::NewUnmatchedValue.into(),
+            SystemType::InvalidOperationException.into(),
+        ),
+    ];
+    for (constructor, caught_as) in cases {
+        let mut module = module();
+        let new_exception = module.import_well_known_method(constructor).unwrap();
+        let catch_type = module.import_well_known_type(caught_as).unwrap();
+        let m = method(&mut module, "Throws", TypeSig::INT32, move |e| {
+            let result = e.declare_local(TypeSig::INT32);
+            e.try_catch(
+                catch_type,
+                |e| {
+                    e.ldstr("missing").newobj(new_exception);
+                    e.op(OpCode::Throw);
+                },
+                |e| {
+                    e.pop().ldc_i4(1).stloc(result);
+                },
+            );
+            e.ldloc(result).ret();
+        });
+        assert_eq!(
+            run_method(&m, &[Value::I32(0)]),
+            Some(Value::I32(1)),
+            "{constructor:?} caught as {caught_as:?}"
+        );
+    }
+}

@@ -31,7 +31,7 @@ fn bcl_type(ty: &TypeDefOrRef) -> Option<WellKnown> {
 #[aggregate(doc = " A well-known .NET type, grouped by namespace. `full_name`, `type_name` and")]
 #[aggregate(doc = " the registries' `name` strip the generic arity suffix (``Nullable`1`` ->")]
 #[aggregate(doc = " `Nullable`); `from_full_name` expects it.")]
-#[aggregate(derive(Debug, Copy, Clone, PartialEq))]
+#[aggregate(derive(Debug, Copy, Clone, PartialEq, Eq, Hash))]
 #[aggregate(cfg_attr(feature = "reflect", derive(facet::Facet), repr(C)))]
 pub enum WellKnownNamespace {
     /// `System`.

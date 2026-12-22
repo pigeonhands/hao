@@ -5,7 +5,8 @@
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
-    ExceptionConstructor, ExceptionConstructorKind, SystemType, WellKnown,
+    ExceptionConstructor, ExceptionConstructorKind, SystemCollectionsGenericType, SystemIoType,
+    SystemRuntimeCompilerServicesType, SystemThreadingTasksType, SystemType, WellKnown,
 };
 
 use crate::emul::Emulator;
@@ -15,7 +16,7 @@ use crate::value::{Native, NativeObject, Value, VmString};
 #[derive(Debug, Clone)]
 pub struct ExceptionObject {
     /// The exception's type.
-    pub ty: SystemType,
+    pub ty: WellKnown,
     /// Its `Message`, when the constructor's arguments decide it; `None` for
     /// the type's default message (runtime- and culture-dependent text).
     pub message: Option<VmString>,
@@ -29,42 +30,67 @@ impl NativeObject for ExceptionObject {
 
 /// The base type of a BCL exception type; `None` for `System.Exception` itself
 /// and for a type that isn't a BCL exception this table knows.
-pub(crate) fn parent(ty: SystemType) -> Option<SystemType> {
+pub(crate) fn parent(ty: WellKnown) -> Option<WellKnown> {
     use SystemType as S;
-    Some(match ty {
-        S::SystemException | S::AggregateException => S::Exception,
-        S::ArgumentException
-        | S::InvalidOperationException
-        | S::NotSupportedException
-        | S::NotImplementedException
-        | S::FormatException
-        | S::NullReferenceException
-        | S::IndexOutOfRangeException
-        | S::InvalidCastException
-        | S::ArithmeticException
-        | S::TimeoutException
-        | S::TypeInitializationException => S::SystemException,
-        S::ArgumentNullException | S::ArgumentOutOfRangeException => S::ArgumentException,
-        S::OverflowException | S::DivideByZeroException => S::ArithmeticException,
-        S::ObjectDisposedException => S::InvalidOperationException,
-        _ => return None,
-    })
+    let system = |t: SystemType| Some(WellKnown::System(t));
+    match ty {
+        WellKnown::System(system_type) => match system_type {
+            S::SystemException | S::AggregateException => system(S::Exception),
+            S::ArgumentException
+            | S::InvalidOperationException
+            | S::NotSupportedException
+            | S::NotImplementedException
+            | S::FormatException
+            | S::NullReferenceException
+            | S::IndexOutOfRangeException
+            | S::InvalidCastException
+            | S::ArithmeticException
+            | S::TimeoutException
+            | S::OperationCanceledException
+            | S::TypeInitializationException => system(S::SystemException),
+            S::ArgumentNullException | S::ArgumentOutOfRangeException => {
+                system(S::ArgumentException)
+            }
+            S::OverflowException | S::DivideByZeroException => system(S::ArithmeticException),
+            S::ObjectDisposedException => system(S::InvalidOperationException),
+            _ => None,
+        },
+        WellKnown::SystemThreadingTasks(SystemThreadingTasksType::TaskCanceledException) => {
+            system(S::OperationCanceledException)
+        }
+        WellKnown::SystemCollectionsGeneric(SystemCollectionsGenericType::KeyNotFoundException) => {
+            system(S::SystemException)
+        }
+        WellKnown::SystemIo(SystemIoType::IOException | SystemIoType::InvalidDataException) => {
+            system(S::SystemException)
+        }
+        WellKnown::SystemIo(
+            SystemIoType::FileNotFoundException | SystemIoType::DirectoryNotFoundException,
+        ) => Some(WellKnown::SystemIo(SystemIoType::IOException)),
+        WellKnown::SystemRuntimeCompilerServices(
+            SystemRuntimeCompilerServicesType::SwitchExpressionException,
+        ) => system(S::InvalidOperationException),
+        _ => None,
+    }
 }
 
 /// Whether `ty` is a BCL exception type this module models.
-pub(crate) fn is_exception(ty: SystemType) -> bool {
-    ty == SystemType::Exception || parent(ty).is_some()
+pub(crate) fn is_exception(ty: WellKnown) -> bool {
+    ty == WellKnown::System(SystemType::Exception) || parent(ty).is_some()
 }
 
 /// Whether an instance of the BCL exception type `ty` is a `target`: `target`
 /// is `ty` or one of its bases, or `System.Object`.
-fn bcl_instance_of(ty: SystemType, target: &TypeDefOrRef) -> bool {
+fn bcl_instance_of(ty: WellKnown, target: &TypeDefOrRef) -> bool {
     if target.is_system_type(SystemType::Object) {
         return true;
     }
+    let Some(target) = target.well_known() else {
+        return false;
+    };
     let mut level = Some(ty);
     while let Some(t) = level {
-        if target.is_system_type(t) {
+        if t == target {
             return true;
         }
         level = parent(t);
@@ -75,7 +101,7 @@ fn bcl_instance_of(ty: SystemType, target: &TypeDefOrRef) -> bool {
 /// Whether an instance of the BCL exception type `ty` is a `target`, when that
 /// is known: no for an in-module type or an unrelated BCL exception type,
 /// unknown for another BCL type (an interface such as `ISerializable`).
-pub(crate) fn exception_instance_of(ty: SystemType, target: &TypeDefOrRef) -> Option<bool> {
+pub(crate) fn exception_instance_of(ty: WellKnown, target: &TypeDefOrRef) -> Option<bool> {
     if bcl_instance_of(ty, target) {
         return Some(true);
     }
@@ -83,7 +109,7 @@ pub(crate) fn exception_instance_of(ty: SystemType, target: &TypeDefOrRef) -> Op
         return Some(false);
     }
     match target.well_known() {
-        Some(WellKnown::System(t)) if is_exception(t) => Some(false),
+        Some(known) if is_exception(known) => Some(false),
         _ => None,
     }
 }
@@ -101,9 +127,11 @@ fn pop_exception(
     // message.
     let name_only = matches!(
         ctor.exception,
-        SystemType::ArgumentNullException
-            | SystemType::ArgumentOutOfRangeException
-            | SystemType::ObjectDisposedException
+        WellKnown::System(
+            SystemType::ArgumentNullException
+                | SystemType::ArgumentOutOfRangeException
+                | SystemType::ObjectDisposedException
+        )
     );
     let text = |v: &Value| match v {
         Value::Str(s) => Some(s.clone()),
@@ -121,6 +149,8 @@ fn pop_exception(
         | K::NewMessageParamNameInner
         | K::NewParamNameMessage
         | K::NewParamNameValueMessage => None,
+        // The default message with the unmatched value appended: left unknown.
+        K::NewUnmatchedValue => None,
     };
     Some(ExceptionObject {
         ty: ctor.exception,
@@ -130,14 +160,17 @@ fn pop_exception(
 
 /// The BCL exception the runtime itself throws (a failed cast, a division
 /// by zero), with its default message.
-pub(crate) fn runtime(ty: SystemType) -> Value {
-    Value::Native(Native::new(ExceptionObject { ty, message: None }))
+pub(crate) fn runtime(ty: impl Into<WellKnown>) -> Value {
+    Value::Native(Native::new(ExceptionObject {
+        ty: ty.into(),
+        message: None,
+    }))
 }
 
 /// A BCL exception the runtime throws with this message.
-pub(crate) fn with_message(ty: SystemType, message: &str) -> Value {
+pub(crate) fn with_message(ty: impl Into<WellKnown>, message: &str) -> Value {
     Value::Native(Native::new(ExceptionObject {
-        ty,
+        ty: ty.into(),
         message: Some(message.into()),
     }))
 }
@@ -196,7 +229,7 @@ pub(crate) fn describe(value: &Value) -> String {
     let name = match (value, &exception) {
         (Value::Object(o), _) => o.borrow().ty.get().full_name(),
         (_, Some(e)) => {
-            let (namespace, name) = WellKnown::System(e.ty).full_name();
+            let (namespace, name) = e.ty.full_name();
             format!("{namespace}.{name}")
         }
         _ => return "an exception of unknown type".into(),

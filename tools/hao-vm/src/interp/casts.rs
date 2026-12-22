@@ -236,11 +236,9 @@ fn is_value_type_name(ty: &TypeDefOrRef) -> bool {
 }
 
 /// The BCL exception type `ty` names, if it names one.
-fn bcl_exception(ty: &TypeDefOrRef) -> Option<SystemType> {
-    match ty.well_known()? {
-        WellKnown::System(t) if exceptions::is_exception(t) => Some(t),
-        _ => None,
-    }
+fn bcl_exception(ty: &TypeDefOrRef) -> Option<WellKnown> {
+    ty.well_known()
+        .filter(|&known| exceptions::is_exception(known))
 }
 
 /// A boxed scalar against a primitive type: `Some(true)` when the value's kind

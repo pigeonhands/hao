@@ -11,6 +11,8 @@ use crate::TypeRegistry;
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = WellKnownNamespace::SystemCollectionsGeneric, module = SystemCollections)]
 pub enum SystemCollectionsGenericType {
+    #[registry(module = SystemRuntime)]
+    KeyNotFoundException,
     #[registry(name = "HashSet`1")]
     HashSet_1,
     #[registry(name = "Queue`1")]

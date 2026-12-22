@@ -270,6 +270,7 @@ pub enum SystemType {
     SystemException,
     AggregateException,
     ObjectDisposedException,
+    OperationCanceledException,
     TimeoutException,
     DivideByZeroException,
     ArithmeticException,

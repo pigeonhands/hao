@@ -3,8 +3,9 @@
 //! splits the BCL differently (`mscorlib`, `System`, `System.Core`, …).
 
 use super::{
-    SystemCollectionsGenericType, SystemDiagnosticsType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemThreadingType, SystemType, WellKnown, WellKnownModule,
+    SystemCollectionsGenericType, SystemDiagnosticsType, SystemIoType,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType, SystemThreadingType,
+    SystemType, WellKnown, WellKnownModule,
 };
 
 impl WellKnown {
@@ -30,6 +31,7 @@ impl WellKnown {
             | WellKnown::SystemComponentModel(_)
             | WellKnown::SystemCollectionsSpecialized(_) => System,
             WellKnown::System(SystemType::Uri) => System,
+            WellKnown::SystemIo(SystemIoType::InvalidDataException) => System,
             WellKnown::System(
                 SystemType::Action_9
                 | SystemType::Action_10

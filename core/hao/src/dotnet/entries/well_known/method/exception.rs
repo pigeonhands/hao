@@ -1,7 +1,10 @@
 //! `Exception`, `ExceptionDispatchInfo`, and the constructors every BCL exception type shares, with
 //! [`ExceptionConstructor`] to treat them alike.
 
-use super::super::{SystemRuntimeExceptionServicesType, SystemType};
+use super::super::{
+    SystemCollectionsGenericType, SystemIoType, SystemRuntimeCompilerServicesType,
+    SystemRuntimeExceptionServicesType, SystemThreadingTasksType, SystemType, WellKnown,
+};
 use super::WellKnownMethod;
 use crate::MethodRegistry;
 
@@ -40,13 +43,13 @@ pub enum ExceptionDispatchInfoMethod {
 /// A type with more constructors lists them in braces after its group; each
 /// is named as the [`ExceptionConstructorKind`] it is.
 macro_rules! exception_constructors {
-    ($($ty:ident => $group:ident $({
+    ($($types:ident :: $ty:ident => $group:ident $({
         $(#[sig($($extra_sig:tt)*)] $extra:ident),* $(,)?
     })?),* $(,)?) => {$(
         #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
         #[allow(non_camel_case_types, missing_docs)]
-        #[registry(on = SystemType::$ty, member_of = WellKnownMethod::$ty)]
+        #[registry(on = $types::$ty, member_of = WellKnownMethod::$ty)]
         pub enum $group {
             #[sig(ctor ".ctor" () -> void)]
             New,
@@ -76,15 +79,15 @@ macro_rules! exception_constructors {
             fn try_from(method: WellKnownMethod) -> Result<Self, Self::Error> {
                 let (exception, kind) = match method {
                     WellKnownMethod::Exception(ExceptionMethod::New) => {
-                        (SystemType::Exception, ExceptionConstructorKind::New)
+                        (SystemType::Exception.into(), ExceptionConstructorKind::New)
                     }
                     WellKnownMethod::Exception(ExceptionMethod::NewMessage) => {
-                        (SystemType::Exception, ExceptionConstructorKind::NewMessage)
+                        (SystemType::Exception.into(), ExceptionConstructorKind::NewMessage)
                     }
                     WellKnownMethod::Exception(ExceptionMethod::NewInner) => {
-                        (SystemType::Exception, ExceptionConstructorKind::NewInner)
+                        (SystemType::Exception.into(), ExceptionConstructorKind::NewInner)
                     }
-                    $(WellKnownMethod::$ty(m) => (SystemType::$ty, m.into()),)*
+                    $(WellKnownMethod::$ty(m) => ($types::$ty.into(), m.into()),)*
                     other => return Err(other),
                 };
                 Ok(Self { exception, kind })
@@ -98,17 +101,20 @@ macro_rules! exception_constructors {
             /// parameter-name constructor).
             pub fn method(self) -> Option<WellKnownMethod> {
                 use ExceptionConstructorKind as K;
-                Some(match self.exception {
-                    SystemType::Exception => WellKnownMethod::Exception(match self.kind {
+                if self.exception == WellKnown::from(SystemType::Exception) {
+                    return Some(WellKnownMethod::Exception(match self.kind {
                         K::New => ExceptionMethod::New,
                         K::NewMessage => ExceptionMethod::NewMessage,
                         K::NewInner => ExceptionMethod::NewInner,
                         K::NewMessageParamName
                         | K::NewMessageParamNameInner
                         | K::NewParamNameMessage
-                        | K::NewParamNameValueMessage => return None,
-                    }),
-                    $(SystemType::$ty => WellKnownMethod::$ty(
+                        | K::NewParamNameValueMessage
+                        | K::NewUnmatchedValue => return None,
+                    }));
+                }
+                $(if self.exception == WellKnown::from($types::$ty) {
+                    return Some(WellKnownMethod::$ty(
                         #[allow(unreachable_patterns)] // a type may have every overload
                         match self.kind {
                             K::New => $group::New,
@@ -117,9 +123,9 @@ macro_rules! exception_constructors {
                             $($(K::$extra => $group::$extra,)*)?
                             _ => return None,
                         }
-                    ),)*
-                    _ => return None,
-                })
+                    ));
+                })*
+                None
             }
         }
     };
@@ -130,7 +136,7 @@ macro_rules! exception_constructors {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct ExceptionConstructor {
     /// The exception type it constructs.
-    pub exception: SystemType,
+    pub exception: WellKnown,
     /// Which of its constructors it is.
     pub kind: ExceptionConstructorKind,
 }
@@ -158,40 +164,54 @@ pub enum ExceptionConstructorKind {
     /// `(string paramName, object actualValue, string message)`:
     /// `ArgumentOutOfRangeException`.
     NewParamNameValueMessage,
+    /// `(object unmatchedValue)`: `SwitchExpressionException`, the value no
+    /// arm of a `switch` expression matched.
+    NewUnmatchedValue,
 }
 
 exception_constructors! {
-    SystemException => SystemExceptionMethod,
-    AggregateException => AggregateExceptionMethod,
-    ArgumentException => ArgumentExceptionMethod {
+    SystemType::SystemException => SystemExceptionMethod,
+    SystemType::AggregateException => AggregateExceptionMethod,
+    SystemType::ArgumentException => ArgumentExceptionMethod {
         #[sig(ctor ".ctor" (string, string) -> void)]
         NewMessageParamName,
         #[sig(ctor ".ctor" (string, string, { SystemType::Exception }) -> void)]
         NewMessageParamNameInner,
     },
-    ArgumentNullException => ArgumentNullExceptionMethod {
+    SystemType::ArgumentNullException => ArgumentNullExceptionMethod {
         #[sig(ctor ".ctor" (string, string) -> void)]
         NewParamNameMessage,
     },
-    ArgumentOutOfRangeException => ArgumentOutOfRangeExceptionMethod {
+    SystemType::ArgumentOutOfRangeException => ArgumentOutOfRangeExceptionMethod {
         #[sig(ctor ".ctor" (string, string) -> void)]
         NewParamNameMessage,
         #[sig(ctor ".ctor" (string, object, string) -> void)]
         NewParamNameValueMessage,
     },
-    InvalidOperationException => InvalidOperationExceptionMethod,
-    NotSupportedException => NotSupportedExceptionMethod,
-    NotImplementedException => NotImplementedExceptionMethod,
-    FormatException => FormatExceptionMethod,
-    NullReferenceException => NullReferenceExceptionMethod,
-    IndexOutOfRangeException => IndexOutOfRangeExceptionMethod,
-    InvalidCastException => InvalidCastExceptionMethod,
-    ArithmeticException => ArithmeticExceptionMethod,
-    OverflowException => OverflowExceptionMethod,
-    DivideByZeroException => DivideByZeroExceptionMethod,
-    TimeoutException => TimeoutExceptionMethod,
-    ObjectDisposedException => ObjectDisposedExceptionMethod {
+    SystemType::InvalidOperationException => InvalidOperationExceptionMethod,
+    SystemType::NotSupportedException => NotSupportedExceptionMethod,
+    SystemType::NotImplementedException => NotImplementedExceptionMethod,
+    SystemType::FormatException => FormatExceptionMethod,
+    SystemType::NullReferenceException => NullReferenceExceptionMethod,
+    SystemType::IndexOutOfRangeException => IndexOutOfRangeExceptionMethod,
+    SystemType::InvalidCastException => InvalidCastExceptionMethod,
+    SystemType::ArithmeticException => ArithmeticExceptionMethod,
+    SystemType::OverflowException => OverflowExceptionMethod,
+    SystemType::DivideByZeroException => DivideByZeroExceptionMethod,
+    SystemType::TimeoutException => TimeoutExceptionMethod,
+    SystemType::ObjectDisposedException => ObjectDisposedExceptionMethod {
         #[sig(ctor ".ctor" (string, string) -> void)]
         NewParamNameMessage,
+    },
+    SystemType::OperationCanceledException => OperationCanceledExceptionMethod,
+    SystemThreadingTasksType::TaskCanceledException => TaskCanceledExceptionMethod,
+    SystemCollectionsGenericType::KeyNotFoundException => KeyNotFoundExceptionMethod,
+    SystemIoType::IOException => IOExceptionMethod,
+    SystemIoType::FileNotFoundException => FileNotFoundExceptionMethod,
+    SystemIoType::DirectoryNotFoundException => DirectoryNotFoundExceptionMethod,
+    SystemIoType::InvalidDataException => InvalidDataExceptionMethod,
+    SystemRuntimeCompilerServicesType::SwitchExpressionException => SwitchExpressionExceptionMethod {
+        #[sig(ctor ".ctor" (object) -> void)]
+        NewUnmatchedValue,
     },
 }

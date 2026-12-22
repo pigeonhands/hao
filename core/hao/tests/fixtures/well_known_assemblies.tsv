@@ -84,6 +84,7 @@ System.Collections.Generic.IReadOnlyDictionary`2	System.Runtime	mscorlib
 System.Collections.Generic.IReadOnlyList`1	System.Runtime	mscorlib
 System.Collections.Generic.IReadOnlySet`1	System.Runtime	-
 System.Collections.Generic.ISet`1	System.Runtime	System
+System.Collections.Generic.KeyNotFoundException	System.Runtime	mscorlib
 System.Collections.Generic.KeyValuePair`2	System.Runtime	mscorlib
 System.Collections.Generic.LinkedList`1	System.Collections	System
 System.Collections.Generic.List`1	System.Collections	mscorlib
@@ -206,6 +207,7 @@ System.IO.FileNotFoundException	System.Runtime	mscorlib
 System.IO.FileShare	System.Runtime	mscorlib
 System.IO.FileStream	System.Runtime	mscorlib
 System.IO.IOException	System.Runtime	mscorlib
+System.IO.InvalidDataException	System.Runtime	System
 System.IO.MemoryStream	System.Runtime	mscorlib
 System.IO.Path	System.Runtime	mscorlib
 System.IO.SeekOrigin	System.Runtime	mscorlib
@@ -251,6 +253,7 @@ System.Numerics.BitOperations	System.Runtime	-
 System.Object	System.Runtime	mscorlib
 System.ObjectDisposedException	System.Runtime	mscorlib
 System.ObsoleteAttribute	System.Runtime	mscorlib
+System.OperationCanceledException	System.Runtime	mscorlib
 System.OverflowException	System.Runtime	mscorlib
 System.ParamArrayAttribute	System.Runtime	mscorlib
 System.Predicate`1	System.Runtime	mscorlib
@@ -341,6 +344,7 @@ System.Runtime.CompilerServices.RuntimeHelpers	System.Runtime	mscorlib
 System.Runtime.CompilerServices.SkipLocalsInitAttribute	System.Runtime	-
 System.Runtime.CompilerServices.StrongBox`1	System.Runtime	System.Core
 System.Runtime.CompilerServices.SuppressIldasmAttribute	System.Runtime	mscorlib
+System.Runtime.CompilerServices.SwitchExpressionException	System.Runtime	-
 System.Runtime.CompilerServices.TaskAwaiter	System.Runtime	mscorlib
 System.Runtime.CompilerServices.TaskAwaiter`1	System.Runtime	mscorlib
 System.Runtime.CompilerServices.TupleElementNamesAttribute	System.Runtime	mscorlib
@@ -454,6 +458,7 @@ System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore`1	System.Runtime	-
 System.Threading.Tasks.Sources.ValueTaskSourceOnCompletedFlags	System.Runtime	-
 System.Threading.Tasks.Sources.ValueTaskSourceStatus	System.Runtime	-
 System.Threading.Tasks.Task	System.Runtime	mscorlib
+System.Threading.Tasks.TaskCanceledException	System.Runtime	mscorlib
 System.Threading.Tasks.TaskCompletionSource	System.Runtime	-
 System.Threading.Tasks.TaskCompletionSource`1	System.Runtime	mscorlib
 System.Threading.Tasks.TaskContinuationOptions	System.Runtime	mscorlib

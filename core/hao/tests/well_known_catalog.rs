@@ -226,7 +226,7 @@ fn every_modeled_exception_type_has_its_constructors() {
     assert_eq!(
         ctor,
         ExceptionConstructor {
-            exception: SystemType::FormatException,
+            exception: SystemType::FormatException.into(),
             kind: ExceptionConstructorKind::NewMessage,
         }
     );
@@ -247,7 +247,7 @@ fn every_modeled_exception_type_has_its_constructors() {
     assert_eq!(
         ctor,
         ExceptionConstructor {
-            exception: SystemType::ArgumentOutOfRangeException,
+            exception: SystemType::ArgumentOutOfRangeException.into(),
             kind: ExceptionConstructorKind::NewParamNameValueMessage,
         }
     );
@@ -258,13 +258,43 @@ fn every_modeled_exception_type_has_its_constructors() {
         ))
     );
     let missing = ExceptionConstructor {
-        exception: SystemType::InvalidOperationException,
+        exception: SystemType::InvalidOperationException.into(),
         kind: ExceptionConstructorKind::NewParamNameMessage,
     };
     assert_eq!(missing.method(), None);
 
     let base = ExceptionConstructor::try_from(WellKnownMethod::Exception(ExceptionMethod::New));
-    assert_eq!(base.map(|c| c.exception), Ok(SystemType::Exception));
+    assert_eq!(base.map(|c| c.exception), Ok(SystemType::Exception.into()));
+
+    // Exception types outside `System` share the same constructors.
+    use hao::dotnet::entries::well_known::{
+        KeyNotFoundExceptionMethod, SwitchExpressionExceptionMethod, SystemCollectionsGenericType,
+        SystemRuntimeCompilerServicesType,
+    };
+    let key_not_found = module
+        .import_well_known_method(KeyNotFoundExceptionMethod::NewMessage)
+        .unwrap();
+    let ctor = ExceptionConstructor::try_from(key_not_found.well_known_method().unwrap()).unwrap();
+    assert_eq!(
+        ctor.exception,
+        SystemCollectionsGenericType::KeyNotFoundException.into()
+    );
+    assert_eq!(
+        ctor.method(),
+        Some(WellKnownMethod::KeyNotFoundException(
+            KeyNotFoundExceptionMethod::NewMessage
+        ))
+    );
+    let unmatched = module
+        .import_well_known_method(SwitchExpressionExceptionMethod::NewUnmatchedValue)
+        .unwrap();
+    assert_eq!(
+        ExceptionConstructor::try_from(unmatched.well_known_method().unwrap()),
+        Ok(ExceptionConstructor {
+            exception: SystemRuntimeCompilerServicesType::SwitchExpressionException.into(),
+            kind: ExceptionConstructorKind::NewUnmatchedValue,
+        })
+    );
     assert!(ExceptionConstructor::try_from(WellKnownMethod::Exception(
         ExceptionMethod::GetMessage
     ))

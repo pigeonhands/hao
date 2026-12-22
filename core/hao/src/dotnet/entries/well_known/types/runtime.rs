@@ -11,6 +11,7 @@ use crate::TypeRegistry;
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = WellKnownNamespace::SystemRuntimeCompilerServices, module = SystemRuntime)]
 pub enum SystemRuntimeCompilerServicesType {
+    SwitchExpressionException,
     MethodImplAttribute,
     #[registry(value_type)]
     MethodImplOptions,

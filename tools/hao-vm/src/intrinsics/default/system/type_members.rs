@@ -80,7 +80,7 @@ pub(crate) fn type_of(value: &Value) -> Option<RuntimeType> {
                 return RuntimeType::of_token(delegate.delegate_type.as_ref()?);
             }
             let exception = exceptions::exception_of(value)?;
-            Some(RuntimeType::of_system(exception.ty))
+            Some(RuntimeType::of_well_known(exception.ty))
         }
         // `GetType()` of a `Type` is the runtime's internal `RuntimeType`.
         Value::Type(_)
