@@ -4,11 +4,13 @@
 //! `CORECLR_PROFILER={`[`CLSID_STRING`]`}` and `CORECLR_PROFILER_PATH` to the
 //! `.so` that re-exports [`dll_get_class_object`] as `DllGetClassObject`), the
 //! runtime loads it and calls `ICorProfilerCallback::Initialize`, where we grab
-//! `ICorProfilerInfo` and ask to monitor JIT compilation and to enable ReJIT.
+//! `ICorProfilerInfo` and ask to monitor module loads and JIT compilation.
 //!
-//! This is the registration layer. ReJIT (replacing a method's IL with hao's)
-//! and native code-address lookup (for patching machine code with `iced`) build
-//! on the `ICorProfilerInfo` captured here.
+//! This is the registration layer: native code-address lookup (for patching
+//! machine code with `iced`) builds on the `ICorProfilerInfo` captured here.
+//! It doesn't ask the runtime for the right to re-JIT methods and offers no
+//! way to replace a method's IL; [`Runtime::hook_method`](crate::Runtime::hook_method)
+//! and [`rewrite`](crate::rewrite) are how a method's behaviour is changed.
 //!
 //! COM on Linux uses the C calling convention; every callback returns an
 //! `HRESULT`, so unused vtable slots share one stub that returns `S_OK`.
@@ -32,7 +34,9 @@ const CLASS_E_CLASSNOTAVAILABLE: Hresult = 0x8004_0111u32 as Hresult;
 // COR_PRF_MONITOR flags (corprof.idl).
 const COR_PRF_MONITOR_MODULE_LOADS: u32 = 0x0000_0004;
 const COR_PRF_MONITOR_JIT_COMPILATION: u32 = 0x0000_0020;
-const COR_PRF_ENABLE_REJIT: u32 = 0x0004_0000;
+/// Every event the profiler asks for, and nothing it has no use for: each
+/// flag has a cost in the runtime (some turn optimisations off).
+const EVENT_MASK: u32 = COR_PRF_MONITOR_MODULE_LOADS | COR_PRF_MONITOR_JIT_COMPILATION;
 
 // ICorProfilerInfo vtable slots (3 IUnknown methods precede ICorProfilerInfo;
 // Info2 follows all 33 Info1 methods). Resolved from corprof.idl.
@@ -156,7 +160,7 @@ const IID_ICORPROFILERINFO: Guid = guid(
 use tracing::info;
 
 /// The captured `ICorProfilerInfo` (really the highest version the runtime gave
-/// us via the base IID). ReJIT and code-info layers read this.
+/// us via the base IID). The code-info lookups read this.
 static INFO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 // --- ICorProfilerCallback ------------------------------------------------
@@ -243,18 +247,11 @@ unsafe extern "C" fn cb_initialize(_this: *mut Callback, unk: *mut c_void) -> Hr
     };
     MODULES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
-    // Monitor module loads and JIT, and enable ReJIT. ReJIT can be refused
-    // (it must be requested at startup, and some runtimes disallow it), so
-    // fall back to monitoring alone; if even that fails, the profiler can't
-    // work and tells the runtime so, which detaches it.
-    let monitor = COR_PRF_MONITOR_MODULE_LOADS | COR_PRF_MONITOR_JIT_COMPILATION;
-    let mut mask = monitor | COR_PRF_ENABLE_REJIT;
-    let mut hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
-    if hr < 0 {
-        tracing::warn!("SetEventMask(0x{mask:x}) failed with 0x{hr:x}; retrying without ReJIT");
-        mask = monitor;
-        hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
-    }
+    // Monitor module loads and JIT, the events the lookups here are built
+    // from. Without them the profiler can't work and tells the runtime so,
+    // which detaches it.
+    let mask = EVENT_MASK;
+    let hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
     if hr < 0 {
         tracing::error!("SetEventMask(0x{mask:x}) failed with 0x{hr:x}; profiler disabled");
         return hr;
@@ -697,10 +694,13 @@ mod tests {
     }
 
     #[test]
-    fn initialize_falls_back_when_rejit_is_refused() {
+    fn initialize_asks_only_for_the_events_it_uses() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(initialize(COR_PRF_ENABLE_REJIT), S_OK);
-        assert_eq!(LAST_MASK.load(Ordering::SeqCst) & COR_PRF_ENABLE_REJIT, 0);
+        assert_eq!(initialize(0), S_OK);
+        assert_eq!(
+            LAST_MASK.load(Ordering::SeqCst),
+            COR_PRF_MONITOR_MODULE_LOADS | COR_PRF_MONITOR_JIT_COMPILATION
+        );
         assert!(!INFO.load(Ordering::SeqCst).is_null());
     }
 

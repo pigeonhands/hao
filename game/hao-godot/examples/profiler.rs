@@ -1,6 +1,5 @@
-//! Registers hao-runtime's CoreCLR profiler, the basis for patching the game's
-//! managed methods in memory (ReJIT) and for looking up JITed native code
-//! addresses.
+//! Registers hao-runtime's CoreCLR profiler, the basis for looking up JITed
+//! native code addresses.
 //!
 //! Unlike the other examples this is loaded by CoreCLR itself as a profiler, so
 //! it exports `DllGetClassObject`. Point the runtime at it:
@@ -14,8 +13,7 @@
 //! ```
 //!
 //! Run the game from a terminal to see the log. If it shows `profiler
-//! initialized: ICorProfilerInfo=...`, CoreCLR loaded us as a profiler and ReJIT
-//! is enabled.
+//! initialized: ICorProfilerInfo=...`, CoreCLR loaded us as a profiler.
 
 use std::ffi::c_void;
 
