@@ -38,7 +38,7 @@ mod test_support;
 
 pub use binary::{Binary, LoadedImage};
 pub use error::{Error, Result};
-pub use game::{FieldView, Game, MethodView, ParameterView, TypeView};
+pub use game::{FieldView, Game, MethodView, ParameterView, PropertyView, TypeView};
 pub use generate::{generate, GeneratedAssembly};
 pub use metadata::Metadata;
 pub use pewter::image::{AnyImage, ElfImage, PeImage};

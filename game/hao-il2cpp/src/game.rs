@@ -36,8 +36,8 @@ use crate::{
     generate::{generate, GeneratedAssembly},
     image_bytes::ImageBytes,
     metadata::{
-        FieldDefinition, Metadata, MethodDefinition, ParameterDefinition, TypeDefinition,
-        TypeDefinitionIndex,
+        FieldDefinition, Metadata, MethodDefinition, ParameterDefinition, PropertyDefinition,
+        TypeDefinition, TypeDefinitionIndex,
     },
 };
 
@@ -319,6 +319,42 @@ impl<'g> TypeView<'g> {
             .map(move |method| MethodView { game, method })
     }
 
+    /// The properties the type declares, in declaration order.
+    ///
+    /// ```no_run
+    /// let game = hao_il2cpp::Game::open("path/to/Game")?;
+    /// let player = game.find_type("Player").unwrap();
+    /// for property in player.properties() {
+    ///     let getter = property.getter().map(|m| m.name());
+    ///     println!("{} (get: {getter:?})", property.name());
+    /// }
+    /// # Ok::<(), hao_il2cpp::Error>(())
+    /// ```
+    pub fn properties(&self) -> impl Iterator<Item = PropertyView<'g>> + 'g {
+        let game = self.game;
+        let owner = self.definition();
+        game.metadata
+            .type_properties(owner)
+            .iter()
+            .map(move |property| PropertyView {
+                game,
+                owner,
+                property,
+            })
+    }
+
+    /// The interfaces the type implements directly, as C#-like names
+    /// (`IEnumerable<int>`), in declaration order. Interfaces inherited from a
+    /// base type or another interface aren't listed.
+    pub fn interface_names(&self) -> Vec<String> {
+        self.game
+            .metadata
+            .type_interfaces(self.definition())
+            .iter()
+            .map(|&index| self.game.type_name(index))
+            .collect()
+    }
+
     /// The field called `name`, if the type declares one.
     pub fn find_field(&self, name: &str) -> Option<FieldView<'g>> {
         self.fields().find(|f| f.name() == name)
@@ -437,6 +473,54 @@ impl std::fmt::Display for FieldView<'_> {
 pub struct MethodView<'g> {
     game: &'g Game,
     method: &'g MethodDefinition,
+}
+
+/// A property of a [`TypeView`]: its name and accessor methods.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct PropertyView<'g> {
+    game: &'g Game,
+    /// The declaring type, whose method range the accessor indices are relative to.
+    owner: &'g TypeDefinition,
+    property: &'g PropertyDefinition,
+}
+
+impl<'g> PropertyView<'g> {
+    /// The raw metadata record behind this view, e.g. for its token or attributes.
+    pub fn definition(&self) -> &'g PropertyDefinition {
+        self.property
+    }
+
+    /// The property's name.
+    pub fn name(&self) -> &'g str {
+        self.game.metadata.string(self.property.name_index)
+    }
+
+    /// The `get` accessor, if it has one.
+    pub fn getter(&self) -> Option<MethodView<'g>> {
+        self.accessor(self.property.get)
+    }
+
+    /// The `set` accessor, if it has one.
+    pub fn setter(&self) -> Option<MethodView<'g>> {
+        self.accessor(self.property.set)
+    }
+
+    /// An accessor by its index into the declaring type's methods (-1 for none).
+    fn accessor(&self, index: i32) -> Option<MethodView<'g>> {
+        let index = usize::try_from(index).ok()?;
+        let method = self.game.metadata.type_methods(self.owner).get(index)?;
+        Some(MethodView {
+            game: self.game,
+            method,
+        })
+    }
+}
+
+impl std::fmt::Debug for PropertyView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PropertyView({})", self.name())
+    }
 }
 
 /// A parameter of a [`MethodView`].

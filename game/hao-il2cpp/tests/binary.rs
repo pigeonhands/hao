@@ -139,3 +139,29 @@ fn generates_declaration_assemblies() {
         .any(|a| a.type_name() == "System.Reflection.DefaultMemberAttribute"));
     assert!(dictionary.find_method("TryGetValue").is_some());
 }
+
+#[test]
+fn properties_and_interfaces() {
+    let Some(game) = game() else { return };
+    let string = game.find_type("System.String").unwrap();
+
+    // String.Length is a get-only property whose getter is get_Length.
+    let length = string
+        .properties()
+        .find(|p| p.name() == "Length")
+        .expect("System.String declares Length");
+    assert_eq!(length.getter().map(|m| m.name()), Some("get_Length"));
+    assert!(length.setter().is_none());
+
+    // String implements its comparison and enumeration interfaces directly.
+    let interfaces = string.interface_names();
+    assert!(
+        interfaces.iter().any(|i| i.contains("IComparable")),
+        "System.String's interfaces: {interfaces:?}"
+    );
+    assert!(game
+        .find_type("System.Object")
+        .unwrap()
+        .interface_names()
+        .is_empty());
+}
