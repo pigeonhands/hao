@@ -1,11 +1,12 @@
 //! Replacing a call by the value one evaluation of it returned.
 //!
 //! Whether a call is a function of its arguments alone is the interpreter's
-//! to say: [`evaluate`] runs it under [`Purity::ArgumentsOnly`], which gives
+//! to say: [`evaluate_call`] runs it under [`Purity::ArgumentsOnly`], which gives
 //! no value once the run writes a static, writes storage it was handed,
 //! reads a static that can change, or does anything a strict run refuses.
-//! The run also says which statics it read and which types it used
-//! ([`Evaluated::types_used`], [`Evaluated::statics_read`]).
+//! The run also says which statics it read, which types it used and which of
+//! those it accessed a static of ([`Evaluated::statics_read`],
+//! [`Evaluated::types_used`], [`Evaluated::types_with_a_static_accessed`]).
 //!
 //! A run can't see what lies outside it, and that is decided here and by the
 //! callers:
@@ -18,7 +19,8 @@
 //!   they have finished where the call stands: they ran, or didn't, before
 //!   the evaluation started, and the replacement no longer causes them.
 
-use hao::dotnet::entries::{Entry, TypeDef};
+use hao::dotnet::entries::{Entry, Method, TypeDef};
+#[cfg(test)]
 use hao::dotnet::il::MethodBody;
 use hao_vm::Purity;
 
@@ -79,9 +81,13 @@ pub(crate) struct Evaluated {
     /// Every static the run read.
     pub(crate) statics_read: Vec<StaticField>,
     /// Every type a method of which the run entered, or a static of which it
-    /// read: the types whose initialization the call may be the first to
-    /// cause. The type of `body` itself isn't one the run knows of.
+    /// accessed: the types whose initialization the call may be the first to
+    /// cause. The evaluated method's own type is the first of them.
     pub(crate) types_used: Vec<Entry<TypeDef>>,
+    /// Those of [`types_used`](Self::types_used) a static field of which the
+    /// run accessed: the use that initializes even a type marked to wait for
+    /// one.
+    pub(crate) types_with_a_static_accessed: Vec<Entry<TypeDef>>,
 }
 
 impl Evaluated {
@@ -93,18 +99,42 @@ impl Evaluated {
     }
 }
 
-/// Runs `body` with `arguments` as a function of them alone: what it
-/// returned and used, or why the call can't be replaced by a value.
+/// Runs a call of `method` with `arguments` as a function of them alone:
+/// what it returned and used, or why the call can't be replaced by a value.
 ///
 /// Without `initialized` the run has no statics: one it reads is unknown.
 /// `run_cache` keeps metadata lookups between runs of one module.
+pub(crate) fn evaluate_call(
+    method: &Entry<Method>,
+    arguments: &[Value],
+    initialized: Option<Initialized<'_>>,
+    run_cache: Option<&mut RunCache>,
+) -> Result<Evaluated, VmError> {
+    let declared = method.get();
+    let body = declared.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    let run = interp::Run::body_of(method, body);
+    evaluate_run(run, arguments, initialized, run_cache)
+}
+
+/// [`evaluate_call`] for a body that belongs to no method: the run uses no
+/// type on the body's own account.
+#[cfg(test)]
 pub(crate) fn evaluate(
     body: &MethodBody,
     arguments: &[Value],
     initialized: Option<Initialized<'_>>,
     run_cache: Option<&mut RunCache>,
 ) -> Result<Evaluated, VmError> {
-    let mut run = interp::Run::body(body).args(arguments);
+    evaluate_run(interp::Run::body(body), arguments, initialized, run_cache)
+}
+
+fn evaluate_run<'a>(
+    mut run: interp::Run<'a>,
+    arguments: &'a [Value],
+    initialized: Option<Initialized<'a>>,
+    run_cache: Option<&'a mut RunCache>,
+) -> Result<Evaluated, VmError> {
+    run = run.args(arguments);
     let mut options = VmOptions {
         purity: Purity::ArgumentsOnly,
         record_statics: true,
@@ -119,19 +149,21 @@ pub(crate) fn evaluate(
     if let Some(run_cache) = run_cache {
         run = run.caches(run_cache);
     }
-    let (value, mut report) = run.options(options).reported()?;
+    let (outcome, mut report) = run.options(options).explained_with_report();
+    let value = outcome?;
     let used = report.statics.take().map(|used| *used).unwrap_or_default();
-    match value {
-        Some(value) => Ok(Evaluated {
-            value,
-            statics_read: used.read,
-            types_used: used.types.into_iter().map(|used| used.ty).collect(),
-        }),
-        None => Err(match report.impurity.take() {
-            Some(impurity) => VmError::Impure(*impurity),
-            None => VmError::Unresolved(Box::new(report)),
-        }),
-    }
+    let types_with_a_static_accessed = used
+        .types
+        .iter()
+        .filter(|used| used.uses.static_accessed)
+        .map(|used| used.ty.clone())
+        .collect();
+    Ok(Evaluated {
+        value,
+        statics_read: used.read,
+        types_used: used.types.into_iter().map(|used| used.ty).collect(),
+        types_with_a_static_accessed,
+    })
 }
 
 #[cfg(test)]

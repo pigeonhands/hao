@@ -171,22 +171,17 @@ fn evaluate_pure(
     if !method.get().is_static() || !purity::are_plain_data(args) {
         return Err(VmError::NotInterpretable);
     }
-    let owner = method.get().declaring_type.upgrade();
-    let evaluated = {
-        let method = method.get();
-        let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
-        purity::evaluate(body, args, None, run_cache)?
-    };
+    let evaluated = purity::evaluate_call(method, args, None, run_cache)?;
     // The run initialized no type, so what the initializers of the types it
     // used would have done is read off their bodies. Entering a method runs
     // one only for a type that isn't marked to wait for a field access.
-    let read: Vec<Entry<TypeDef>> = evaluated.owners_of_statics_read().collect();
     let may_be_initialized_by_the_call = |ty: &Entry<TypeDef>| {
-        read.contains(ty) || type_init::runs_initializer_when_called(&ty.get())
+        evaluated.types_with_a_static_accessed.contains(ty)
+            || type_init::runs_initializer_when_called(&ty.get())
     };
-    let drops_an_initializer = owner
+    let drops_an_initializer = evaluated
+        .types_used
         .iter()
-        .chain(&evaluated.types_used)
         .any(|ty| may_be_initialized_by_the_call(ty) && !type_init::initializes_silently(ty));
     if drops_an_initializer {
         return Err(VmError::NotInterpretable);

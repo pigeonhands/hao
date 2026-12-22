@@ -216,32 +216,27 @@ impl DecrypterResolver<'_> {
         if !purity::are_plain_data(args) {
             return Err(VmError::NotInterpretable);
         }
-        let owner = method.get().declaring_type.upgrade();
-        let evaluated = {
-            let method = method.get();
-            let body = method.body.as_ref().ok_or(VmError::NotInterpretable)?;
-            let initialized = Initialized {
-                statics: &mut self.statics.borrow_mut(),
-                // A static of a generic instantiation isn't one the module's
-                // bodies were searched for writes of.
-                is_invariant: &|field| {
-                    field.type_args.is_empty() && !self.unstable.contains(&field.field)
-                },
-                host: Host {
-                    intrinsics: &ModuleIntrinsics::new(&self.resources),
-                    ..Host::default()
-                },
-            };
-            purity::evaluate(
-                body,
-                args,
-                Some(initialized),
-                Some(&mut self.run_cache.borrow_mut()),
-            )?
+        let initialized = Initialized {
+            statics: &mut self.statics.borrow_mut(),
+            // A static of a generic instantiation isn't one the module's
+            // bodies were searched for writes of.
+            is_invariant: &|field| {
+                field.type_args.is_empty() && !self.unstable.contains(&field.field)
+            },
+            host: Host {
+                intrinsics: &ModuleIntrinsics::new(&self.resources),
+                ..Host::default()
+            },
         };
+        let evaluated = purity::evaluate_call(
+            &method,
+            args,
+            Some(initialized),
+            Some(&mut self.run_cache.borrow_mut()),
+        )?;
         // The initializers of the types the run used ran before it, against
         // the store: replacing the call must drop nothing one of them does.
-        let drops_an_initializer = owner.iter().chain(&evaluated.types_used).any(|ty| {
+        let drops_an_initializer = evaluated.types_used.iter().any(|ty| {
             !self.initialization.is_module_type(ty) && self.observable_initializations.contains(ty)
         });
         // And where the call stands they must have finished: a call made
