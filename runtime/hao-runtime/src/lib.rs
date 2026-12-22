@@ -108,7 +108,7 @@ compile_error!("hao-runtime requires a backend feature: enable `coreclr` (the de
 
 enum Inner {
     #[cfg(feature = "coreclr")]
-    CoreClr(coreclr::CoreClr),
+    CoreClr(Box<coreclr::CoreClr>),
     #[cfg(feature = "mono")]
     Mono(mono::Mono),
 }
@@ -158,7 +158,7 @@ impl Runtime {
     #[cfg(feature = "coreclr")]
     fn coreclr_from(make: impl FnOnce() -> Result<coreclr::CoreClr>) -> Result<Self> {
         static RUNTIME: std::sync::Mutex<Option<Runtime>> = std::sync::Mutex::new(None);
-        Self::get_or_init(&RUNTIME, || Ok(Inner::CoreClr(make()?)))
+        Self::get_or_init(&RUNTIME, || Ok(Inner::CoreClr(Box::new(make()?))))
     }
 
     /// Starts Mono, or returns the already running instance.
