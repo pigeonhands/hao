@@ -26,6 +26,23 @@
 //!
 //! Callbacks and queued closures run inside `catch_unwind`: a Rust panic is
 //! logged and the frame carries on.
+//!
+//! # Where callbacks run
+//!
+//! Paths A and B reach the pump through a P/Invoke (the import the rewritten
+//! method calls, or the managed stub of
+//! [`Runtime::hook_method`](hao_runtime::Runtime::hook_method)), so the
+//! thread is outside managed code, in preemptive GC mode: a
+//! [`Binding`](hao_runtime::Binding) call made from a callback enters managed
+//! code through the runtime's invoke helpers, which report a managed
+//! exception as [`Error::Managed`](hao_runtime::Error::Managed), and the
+//! collector is free to move objects between two calls. An object address a
+//! call returned is therefore only good until the next call; keep objects in
+//! an [`ObjectHandle`](hao_runtime::ObjectHandle) instead (see
+//! [`engine`](crate::engine#objects-between-calls)).
+//!
+//! Path C patches compiled code directly, so its callbacks run in cooperative
+//! mode, in a frame the collector can't see past; see [`start_pump`].
 
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -344,15 +361,13 @@ pub fn intercept_process(
 /// The native entry point called from the IL-rewritten managed method.
 /// Exported so the P/Invoke can resolve it.
 ///
-/// The game reaches this from inside its own managed method (e.g. `_Process`),
-/// which runs in cooperative GC mode. Unlike a [`hook_method`] callback — whose
-/// hao-generated managed stub makes a real preemptive transition — the bare
-/// `call` that [`patch_call`](hao_runtime::rewrite::patch_call) splices in does
-/// not, so the thread is still cooperative here. We mark it with
-/// [`CooperativeScope`](hao_runtime::gc_mode::CooperativeScope) so `tick`'s
-/// `Binding::call*`/`Runtime::invoke` take the direct path; entering an
-/// `[UnmanagedCallersOnly]` invoke helper from this cooperative thread would
-/// fatally abort the process. This mirrors the native `pump_detour` below.
+/// The game reaches this from inside its own managed method (e.g. `_Process`)
+/// through the P/Invoke that [`patch_call`](hao_runtime::rewrite::patch_call)
+/// splices in, so the runtime has switched the thread to preemptive GC mode,
+/// as it does for a [`hook_method`] callback. The callbacks' binding calls
+/// therefore enter managed code through the runtime's invoke helpers; the
+/// [`PreemptiveScope`](hao_runtime::gc_mode::PreemptiveScope) says so even
+/// when a raw detour further up the stack marked the thread cooperative.
 ///
 /// [`hook_method`]: hao_runtime::Runtime::hook_method
 #[no_mangle]
@@ -361,7 +376,7 @@ pub extern "C" fn hao_godot_tick() {
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::debug!("tick: hao_godot_tick called for the first time");
     }
-    let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
+    let _preemptive = hao_runtime::gc_mode::PreemptiveScope::enter();
     tick();
 }
 
