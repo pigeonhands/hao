@@ -34,6 +34,9 @@ struct Api {
     jit_init_version: unsafe extern "C" fn(*const c_char, *const c_char) -> Ptr,
     thread_attach: unsafe extern "C" fn(Ptr) -> Ptr,
     domain_get: unsafe extern "C" fn() -> Ptr,
+    gchandle_new: unsafe extern "C" fn(Ptr, c_int) -> u32,
+    gchandle_get_target: unsafe extern "C" fn(u32) -> Ptr,
+    gchandle_free: unsafe extern "C" fn(u32),
     domain_assembly_open: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     image_open_from_data_with_name:
         unsafe extern "C" fn(*const c_char, u32, c_int, *mut c_int, c_int, *const c_char) -> Ptr,
@@ -204,6 +207,9 @@ impl Mono {
             jit_init_version: symbol!("mono_jit_init_version"),
             thread_attach: symbol!("mono_thread_attach"),
             domain_get: symbol!("mono_domain_get"),
+            gchandle_new: symbol!("mono_gchandle_new"),
+            gchandle_get_target: symbol!("mono_gchandle_get_target"),
+            gchandle_free: symbol!("mono_gchandle_free"),
             domain_assembly_open: symbol!("mono_domain_assembly_open"),
             image_open_from_data_with_name: symbol!("mono_image_open_from_data_with_name"),
             image_close: symbol!("mono_image_close"),
@@ -1115,6 +1121,60 @@ impl crate::backend::RuntimeBackend for Mono {
 
     fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
         Mono::field_offset(self, assembly, type_name, field)
+    }
+
+    // The collector scans an attached thread's stack and registers
+    // conservatively, so the address a direct call returns keeps its object
+    // alive and in place until it is stored in a handle or copied.
+
+    unsafe fn call_returning_handle(
+        &self,
+        method_pointer: usize,
+        arguments: &[u64],
+    ) -> Result<isize> {
+        let object = unsafe { crate::jit::call_native(method_pointer, arguments) }? as Ptr;
+        if object.is_null() {
+            return Ok(0);
+        }
+        Ok(unsafe { (self.api.gchandle_new)(object, 0) } as isize)
+    }
+
+    unsafe fn call_returning_string(
+        &self,
+        method_pointer: usize,
+        arguments: &[u64],
+    ) -> Result<Option<String>> {
+        let string = unsafe { crate::jit::call_native(method_pointer, arguments) }? as usize;
+        if string == 0 {
+            return Ok(None);
+        }
+        unsafe { crate::memory::read_managed_string(string, crate::Backend::Mono) }.map(Some)
+    }
+
+    unsafe fn call_on_handle(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<u64> {
+        if arguments.len() > 5 {
+            return Err(Error::TooManyArguments {
+                given: arguments.len(),
+                max: 5,
+            });
+        }
+        let object = match receiver {
+            0 => std::ptr::null_mut(),
+            handle => unsafe { (self.api.gchandle_get_target)(handle as u32) },
+        };
+        let mut slots = vec![object as u64];
+        slots.extend_from_slice(arguments);
+        Ok(unsafe { crate::jit::call_native(method_pointer, &slots) }?)
+    }
+
+    fn free_object_handle(&self, handle: isize) -> Result<()> {
+        unsafe { (self.api.gchandle_free)(handle as u32) };
+        Ok(())
     }
 }
 

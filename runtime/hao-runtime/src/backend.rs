@@ -163,6 +163,53 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("field_offset"))
     }
 
+    /// Calls the method at `method_pointer`, which returns an object, and
+    /// returns a GC handle to the result, 0 for `null`.
+    ///
+    /// # Safety
+    /// `method_pointer` is a managed method taking `arguments`.
+    unsafe fn call_returning_handle(
+        &self,
+        _method_pointer: usize,
+        _arguments: &[u64],
+    ) -> Result<isize> {
+        Err(self.unsupported("call_returning_handle"))
+    }
+
+    /// Calls the method at `method_pointer`, which returns a string, and
+    /// returns a copy of the result.
+    ///
+    /// # Safety
+    /// `method_pointer` is a managed method taking `arguments`.
+    unsafe fn call_returning_string(
+        &self,
+        _method_pointer: usize,
+        _arguments: &[u64],
+    ) -> Result<Option<String>> {
+        Err(self.unsupported("call_returning_string"))
+    }
+
+    /// Calls the method at `method_pointer` with the object behind the GC
+    /// handle `receiver`, then `arguments`.
+    ///
+    /// # Safety
+    /// `method_pointer` is a managed method taking those, and `receiver` is 0
+    /// or a live handle.
+    unsafe fn call_on_handle(
+        &self,
+        _method_pointer: usize,
+        _receiver: isize,
+        _arguments: &[u64],
+    ) -> Result<u64> {
+        Err(self.unsupported("call_on_handle"))
+    }
+
+    /// Frees a GC handle [`call_returning_handle`](Self::call_returning_handle)
+    /// returned.
+    fn free_object_handle(&self, _handle: isize) -> Result<()> {
+        Err(self.unsupported("free_object_handle"))
+    }
+
     /// This backend as CoreCLR, whose invoke helpers and hooks have no
     /// counterpart elsewhere.
     #[cfg(feature = "coreclr")]

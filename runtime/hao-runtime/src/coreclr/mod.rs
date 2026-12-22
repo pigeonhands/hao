@@ -99,6 +99,17 @@ fn check(function: &'static str, code: i32) -> Result<()> {
     }
 }
 
+/// The JIT entry points of the loader's `Coop*` helpers: the invoke helpers
+/// without the `[UnmanagedCallersOnly]` prolog, so a thread in cooperative
+/// mode can call them. Each has the type of its `Loader` counterpart.
+struct CooperativeHelpers {
+    invoke_i64: usize,
+    invoke_f64: usize,
+    invoke_handle: usize,
+    invoke_string: usize,
+    invoke_on_handle: usize,
+}
+
 /// The `Hao.Loader` helpers, built and loaded on first use.
 struct Loader {
     load_from: LoadFrom,
@@ -107,6 +118,12 @@ struct Loader {
     find_method_from_loaded: FindMethodFromLoaded,
     invoke_i64: InvokeIntegers<u64>,
     invoke_f64: InvokeIntegers<f64>,
+    /// Writes a `GCHandle` to the returned object, 0 for `null`.
+    invoke_handle: InvokeIntegers<isize>,
+    /// Writes a CoTaskMem UTF-16 copy of the returned string, null for `null`.
+    invoke_string: InvokeIntegers<usize>,
+    /// The first slot is a `GCHandle` whose target is passed.
+    invoke_on_handle: InvokeIntegers<u64>,
     invoke_f32: InvokeIntegers<f32>,
     invoke_f32x4: InvokeIntegers<[f32; 4]>,
     invoke_f32x2: InvokeOnThis<Vector2>,
@@ -138,13 +155,11 @@ pub(crate) struct CoreClr {
     enumerate: OnceLock<usize>,
     // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
     alloc_string: OnceLock<usize>,
-    // `Hao.Loader::CoopInvoke{I64,F64}` — the non-`[UnmanagedCallersOnly]` twins
-    // of the invoke helpers, JIT-compiled and cached (via `warm_try_call`, off a
-    // cooperative-mode thread) so [`try_call`](Self::try_call) can invoke a
-    // target through their managed `try`/`catch` from a cooperative-mode thread,
-    // turning a managed exception into an error instead of a process abort.
-    coop_invoke_i64: OnceLock<usize>,
-    coop_invoke_f64: OnceLock<usize>,
+    // The loader's helpers a cooperative-mode thread calls directly, JIT-compiled
+    // and cached by `warm_try_call` off such a thread.
+    cooperative: OnceLock<CooperativeHelpers>,
+    // `Hao.Loader::FreeHandle`, JIT-compiled and cached on first use.
+    free_handle: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once; failures
     // aren't cached (the assembly may load later).
@@ -172,8 +187,8 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
-            coop_invoke_i64: OnceLock::new(),
-            coop_invoke_f64: OnceLock::new(),
+            cooperative: OnceLock::new(),
+            free_handle: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -206,8 +221,8 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
-            coop_invoke_i64: OnceLock::new(),
-            coop_invoke_f64: OnceLock::new(),
+            cooperative: OnceLock::new(),
+            free_handle: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -260,6 +275,9 @@ impl CoreClr {
                 ),
                 invoke_i64: std::mem::transmute_copy(&helper("InvokeI64")?),
                 invoke_f64: std::mem::transmute_copy(&helper("InvokeF64")?),
+                invoke_handle: std::mem::transmute_copy(&helper("InvokeHandle")?),
+                invoke_string: std::mem::transmute_copy(&helper("InvokeString")?),
+                invoke_on_handle: std::mem::transmute_copy(&helper("InvokeOnHandle")?),
                 invoke_f32: std::mem::transmute_copy(&helper("InvokeF32")?),
                 invoke_f32x4: std::mem::transmute_copy(&helper("InvokeF32x4")?),
                 invoke_f32x2: std::mem::transmute_copy(&helper("InvokeF32x2")?),
@@ -558,6 +576,35 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
         CoreClr::method_names(self, assembly, type_name)
+    }
+
+    unsafe fn call_returning_handle(
+        &self,
+        method_pointer: usize,
+        arguments: &[u64],
+    ) -> Result<isize> {
+        CoreClr::call_returning_handle(self, method_pointer, arguments)
+    }
+
+    unsafe fn call_returning_string(
+        &self,
+        method_pointer: usize,
+        arguments: &[u64],
+    ) -> Result<Option<String>> {
+        CoreClr::call_returning_string(self, method_pointer, arguments)
+    }
+
+    unsafe fn call_on_handle(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<u64> {
+        CoreClr::call_on_handle(self, method_pointer, receiver, arguments)
+    }
+
+    fn free_object_handle(&self, handle: isize) -> Result<()> {
+        self.free_handle(handle)
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {

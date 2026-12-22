@@ -40,6 +40,9 @@ enum CallArg {
     /// A helper `T*` parameter whose value type is loaded (`ldobj`) and passed
     /// by value, so the JIT places it the way the managed ABI wants.
     Struct(TypeDefOrRef),
+    /// A helper `nint` parameter holding a `GCHandle`, whose target object is
+    /// passed.
+    HandleTarget,
 }
 
 /// What the invoked method returns, written through the helper's last
@@ -51,6 +54,11 @@ enum CallResult {
     Value(TypeSig),
     /// A value type, stored with `stobj`.
     Struct(TypeDefOrRef),
+    /// An object, stored as a new `GCHandle` to it (0 for `null`), so the
+    /// caller holds something the GC keeps up to date.
+    Handle,
+    /// A string, stored as a CoTaskMem UTF-16 copy of it (0 for `null`).
+    String,
 }
 
 /// One `Invoke*` helper:
@@ -70,6 +78,10 @@ struct InvokeHelper {
     instance: bool,
     args: Vec<CallArg>,
     result: CallResult,
+    /// Also emitted as `Coop<name>`: the same body without the
+    /// `[UnmanagedCallersOnly]` prolog, for a thread already in cooperative
+    /// mode, which calls its JIT entry directly.
+    cooperative_twin: bool,
 }
 
 impl InvokeHelper {
@@ -77,6 +89,7 @@ impl InvokeHelper {
         match arg {
             CallArg::Value(ty) => ty.clone(),
             CallArg::Struct(ty) => TypeSig::Ptr(Box::new(TypeSig::ValueType(ty.clone()))),
+            CallArg::HandleTarget => TypeSig::NATIVE_INT,
         }
     }
 
@@ -84,6 +97,7 @@ impl InvokeHelper {
         match arg {
             CallArg::Value(ty) => ty.clone(),
             CallArg::Struct(ty) => TypeSig::ValueType(ty.clone()),
+            CallArg::HandleTarget => TypeSig::OBJECT,
         }
     }
 
@@ -97,6 +111,9 @@ impl InvokeHelper {
             CallResult::Struct(ty) => {
                 params.push(TypeSig::Ptr(Box::new(TypeSig::ValueType(ty.clone()))))
             }
+            CallResult::Handle | CallResult::String => {
+                params.push(TypeSig::Ptr(Box::new(TypeSig::NATIVE_INT)))
+            }
         }
         params.push(TypeSig::NATIVE_INT);
         MethodSig::new_static(TypeSig::INT32, params)
@@ -108,6 +125,8 @@ impl InvokeHelper {
             CallResult::Nothing => TypeSig::VOID,
             CallResult::Value(ty) => ty.clone(),
             CallResult::Struct(ty) => TypeSig::ValueType(ty.clone()),
+            CallResult::Handle => TypeSig::OBJECT,
+            CallResult::String => TypeSig::STRING,
         };
         let params = self.args.iter().skip(self.instance as usize);
         let params = params.map(Self::call_type).collect();
@@ -118,19 +137,7 @@ impl InvokeHelper {
         }
     }
 
-    /// The name of this helper's cooperative-mode twin — the same `try`/`catch`
-    /// body emitted without the `[UnmanagedCallersOnly]` prolog, so a thread
-    /// already in cooperative mode (a hook callback) can call its JIT entry
-    /// directly. `None` for the call shapes the cooperative path does not use.
-    fn coop_name(&self) -> Option<&'static str> {
-        match self.name {
-            "InvokeI64" => Some("CoopInvokeI64"),
-            "InvokeF64" => Some("CoopInvokeF64"),
-            _ => None,
-        }
-    }
-
-    fn body(&self, thrown: &ThrownImports) -> hao::dotnet::il::MethodBody {
+    fn body(&self, thrown: &HelperImports) -> hao::dotnet::il::MethodBody {
         let result_arg = self.args.len() as u16 + 1;
         let has_result = !matches!(self.result, CallResult::Nothing);
         let thrown_arg = result_arg + has_result as u16;
@@ -138,6 +145,8 @@ impl InvokeHelper {
         Emitter::build(|e| {
             let code = e.declare_local(TypeSig::INT32);
             let caught = e.declare_local(TypeSig::Class(exception.clone()));
+            let handle = e.declare_local(thrown.gchandle.clone());
+            let returned = e.declare_local(TypeSig::OBJECT);
             e.try_catch(
                 exception.clone(),
                 |e| {
@@ -145,9 +154,28 @@ impl InvokeHelper {
                         e.ldarg(result_arg);
                     }
                     for (index, arg) in self.args.iter().enumerate() {
-                        e.ldarg(index as u16 + 1);
-                        if let CallArg::Struct(ty) = arg {
-                            e.ldobj(ty.clone());
+                        let argument = index as u16 + 1;
+                        e.ldarg(argument);
+                        match arg {
+                            CallArg::Value(_) => {}
+                            CallArg::Struct(ty) => {
+                                e.ldobj(ty.clone());
+                            }
+                            // The handle's target, or `null` for no handle.
+                            CallArg::HandleTarget => {
+                                e.if_else(
+                                    |e| {
+                                        e.ldarg(argument)
+                                            .call(thrown.handle_from_int_ptr.clone())
+                                            .stloc(handle)
+                                            .ldloca(handle)
+                                            .call(thrown.handle_target.clone());
+                                    },
+                                    |e| {
+                                        e.ldnull();
+                                    },
+                                );
+                            }
                         }
                     }
                     e.ldarg(0);
@@ -163,6 +191,22 @@ impl InvokeHelper {
                         }
                         CallResult::Struct(ty) => {
                             e.stobj(ty.clone());
+                        }
+                        CallResult::Handle => {
+                            e.stloc(returned).ldloc(returned).if_else(
+                                |e| {
+                                    e.ldloc(returned)
+                                        .call(thrown.handle_alloc.clone())
+                                        .call(thrown.handle_to_int_ptr.clone());
+                                },
+                                |e| {
+                                    e.ldc_i4(0).op(OpCode::Conv_I);
+                                },
+                            );
+                            e.op(OpCode::Stind_I);
+                        }
+                        CallResult::String => {
+                            e.call(thrown.to_cotask.clone()).op(OpCode::Stind_I);
                         }
                     }
                 },
@@ -193,8 +237,9 @@ impl InvokeHelper {
     }
 }
 
-/// What an `Invoke*` helper's `catch` calls to describe the exception.
-struct ThrownImports {
+/// What the `Invoke*` helpers call: to describe a caught exception, and to
+/// turn objects into `GCHandle`s and back.
+struct HelperImports {
     exception: TypeDefOrRef,
     hresult: MemberToken,
     get_type: MemberToken,
@@ -202,11 +247,46 @@ struct ThrownImports {
     message: MemberToken,
     concat: MemberToken,
     to_cotask: MemberToken,
+    gchandle: TypeSig,
+    handle_alloc: MemberToken,
+    handle_to_int_ptr: MemberToken,
+    handle_from_int_ptr: MemberToken,
+    handle_target: MemberToken,
+    handle_free: MemberToken,
 }
 
-impl ThrownImports {
+impl HelperImports {
     fn import(module: &mut Module) -> hao::error::Result<Self> {
+        let gc_handle = SystemRuntimeInteropServicesType::GCHandle;
+        let gchandle = TypeSig::ValueType(module.corlib_type(gc_handle)?);
+        let nint = TypeSig::NATIVE_INT;
         Ok(Self {
+            handle_alloc: module.import_corlib_method(
+                gc_handle,
+                "Alloc",
+                MethodSig::new_static(gchandle.clone(), vec![TypeSig::OBJECT]),
+            )?,
+            handle_to_int_ptr: module.import_corlib_method(
+                gc_handle,
+                "ToIntPtr",
+                MethodSig::new_static(nint.clone(), vec![gchandle.clone()]),
+            )?,
+            handle_from_int_ptr: module.import_corlib_method(
+                gc_handle,
+                "FromIntPtr",
+                MethodSig::new_static(gchandle.clone(), vec![nint]),
+            )?,
+            handle_target: module.import_corlib_method(
+                gc_handle,
+                "get_Target",
+                MethodSig::new_instance(TypeSig::OBJECT, vec![]),
+            )?,
+            handle_free: module.import_corlib_method(
+                gc_handle,
+                "Free",
+                MethodSig::new_instance(TypeSig::VOID, vec![]),
+            )?,
+            gchandle,
             exception: module.corlib_type(SystemType::Exception)?,
             hresult: module.import_well_known_method(ExceptionMethod::GetHResult)?,
             get_type: module.import_well_known_method(ObjectMethod::GetType)?,
@@ -256,19 +336,26 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         instance,
         args,
         result,
+        cooperative_twin: false,
     };
+    let with_twin = |name, args, result| InvokeHelper {
+        name,
+        instance: false,
+        args,
+        result,
+        cooperative_twin: true,
+    };
+    let mut handle_then_integers = integers();
+    handle_then_integers[0] = CallArg::HandleTarget;
     Ok(vec![
-        helper(
-            "InvokeI64",
-            false,
-            integers(),
+        with_twin("InvokeI64", integers(), CallResult::Value(TypeSig::INT64)),
+        with_twin("InvokeF64", integers(), CallResult::Value(TypeSig::FLOAT64)),
+        with_twin("InvokeHandle", integers(), CallResult::Handle),
+        with_twin("InvokeString", integers(), CallResult::String),
+        with_twin(
+            "InvokeOnHandle",
+            handle_then_integers,
             CallResult::Value(TypeSig::INT64),
-        ),
-        helper(
-            "InvokeF64",
-            false,
-            integers(),
-            CallResult::Value(TypeSig::FLOAT64),
         ),
         helper(
             "InvokeF32",
@@ -335,7 +422,10 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
 ///   UTF-16 `\n`-separated names from a loaded assembly.
 /// - `int Invoke*(IntPtr target, .., T* result, char** thrown)` — call a
 ///   JIT-compiled method from a thread outside managed code (see
-///   [`InvokeHelper`]).
+///   [`InvokeHelper`]). `InvokeHandle` and `InvokeString` hand an object result
+///   back as a `GCHandle` or a copied string, `InvokeOnHandle` passes the
+///   target of a `GCHandle` as the first argument.
+/// - `void FreeHandle(IntPtr handle)` — frees such a `GCHandle`.
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -347,7 +437,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         // Resolved outside the macro: the catch type (every try/catch body)
         // and what the hand-built invoke helpers need.
         let exception = module.corlib_type(SystemType::Exception)?;
-        let thrown = ThrownImports::import(&mut module)?;
+        let thrown = HelperImports::import(&mut module)?;
         let helpers = invoke_helpers(&mut module)?;
         let unmanaged_callers_only = module
             .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
@@ -667,20 +757,35 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     .with_attribute(unmanaged_callers_only.clone())
                     .with_body(helper.body(&thrown)),
             );
-            // Cooperative-mode twin: the same `try`/`catch` invoke body, but
-            // without the `[UnmanagedCallersOnly]` prolog, so a thread already in
-            // cooperative mode (a hook callback — e.g. a `_Process` detour) can
-            // call its JIT entry directly. Such a thread cannot re-enter a UCO
-            // helper (that switches GC mode), so without this twin a managed
-            // exception the call throws unwinds into native code and aborts the
-            // process; the twin's `catch` turns it into the `HResult` return
-            // instead. Only the shapes the cooperative path uses get a twin.
-            if let Some(coop) = helper.coop_name() {
+            // A thread already in cooperative mode (a raw detour) can't enter
+            // an `[UnmanagedCallersOnly]` method, and a managed exception from
+            // a direct call would unwind into its native frames. The twin's
+            // `catch` reports the exception through the return value instead.
+            if helper.cooperative_twin {
                 loader.add_method(
-                    Method::public_static(coop, helper.signature()).with_body(helper.body(&thrown)),
+                    Method::public_static(format!("Coop{}", helper.name), helper.signature())
+                        .with_body(helper.body(&thrown)),
                 );
             }
         }
+        // `static void FreeHandle(nint handle) => GCHandle.FromIntPtr(handle).Free();`
+        // Not `[UnmanagedCallersOnly]`: called like any other method, through
+        // the invoke helpers or directly, by the thread's GC mode.
+        loader.add_method(
+            Method::public_static(
+                "FreeHandle",
+                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT]),
+            )
+            .with_body(Emitter::build(|e| {
+                let handle = e.declare_local(thrown.gchandle.clone());
+                e.ldarg(0)
+                    .call(thrown.handle_from_int_ptr.clone())
+                    .stloc(handle)
+                    .ldloca(handle)
+                    .call(thrown.handle_free.clone())
+                    .ret();
+            })),
+        );
         module.write()
     };
     build().map_err(|e| Error::Other(format!("could not build the loader assembly: {}", e)))

@@ -6,7 +6,7 @@ use hao::{
             well_known::{ExceptionMethod, SystemType},
             Method, TypeDef,
         },
-        il::{Instruction, MethodBody, OpCode},
+        il::{Instruction, MethodBody, OpCode, Operand},
         md::streams::tables_stream::{MethodFlags, TypeAttributes},
         module::{ModuleKind, TargetRuntime},
         signature::{MethodSig, TypeSig},
@@ -39,6 +39,43 @@ fn exports_assembly(name: &str) -> Vec<u8> {
         ],
         ..Default::default()
     });
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
+    let add_static = |name: &str, signature: MethodSig, instructions: Vec<Instruction>| {
+        let method = exports.add_method(Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            name,
+            signature,
+        ));
+        method.get_mut().body = Some(MethodBody {
+            instructions,
+            ..Default::default()
+        });
+    };
+    add_static(
+        "Boxed",
+        MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::INT32]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Box, Operand::Token(int32.clone().into())),
+            Instruction::ret(),
+        ],
+    );
+    add_static(
+        "Unboxed",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::OBJECT, TypeSig::INT32]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.into())),
+            Instruction::ldarg(1),
+            Instruction::simple(OpCode::Add),
+            Instruction::ret(),
+        ],
+    );
+    add_static(
+        "Name",
+        MethodSig::new_static(TypeSig::STRING, vec![]),
+        vec![Instruction::ldstr("exports"), Instruction::ret()],
+    );
     let exception_ctor = module
         .import_well_known_method(ExceptionMethod::NewMessage)
         .unwrap();
@@ -171,6 +208,30 @@ fn a_thrown_exception_reports_its_type_and_message() {
             assert_eq!(message, "boom");
         }
         other => panic!("expected a managed exception, got {other:?}"),
+    }
+}
+
+#[test]
+fn object_and_string_results_are_handed_over_rooted() {
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoRooted", &exports_assembly("MonoRooted"))
+        .unwrap();
+    let entry = |method| {
+        runtime
+            .method_pointer("MonoRooted", "Native.Exports", method)
+            .unwrap() as usize
+    };
+    // SAFETY: each pointer is called with its method's arguments.
+    unsafe {
+        let boxed = runtime
+            .call_returning_handle(entry("Boxed"), &[41])
+            .unwrap();
+        assert!(!boxed.is_null());
+        let sum = runtime.call_on_handle(entry("Unboxed"), &boxed, &[1]);
+        assert_eq!(sum.unwrap() as i32, 42);
+        let name = runtime.call_returning_string(entry("Name"), &[]).unwrap();
+        assert_eq!(name.as_deref(), Some("exports"));
     }
 }
 

@@ -50,6 +50,7 @@ pub mod jit;
 mod managed_call;
 pub mod math;
 pub mod memory;
+pub mod object_handle;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
 #[cfg(feature = "coreclr")]
@@ -76,6 +77,7 @@ pub use hook::{HookCallback, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
+pub use object_handle::ObjectHandle;
 
 // hao's types appear in this crate's own public API (`load_module`,
 // `corlib_method_pointer`); a consumer that calls those depends on `hao`

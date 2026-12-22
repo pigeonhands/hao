@@ -1,6 +1,8 @@
 //! Calls into JIT-compiled methods through the loader's invoke helpers.
 
-use super::{read_cotask_utf16, CoreClr, InvokeIntegers, Loader, Thrown, LOADER_ASSEMBLY};
+use super::{
+    read_cotask_utf16, CooperativeHelpers, CoreClr, InvokeIntegers, Loader, Thrown, LOADER_ASSEMBLY,
+};
 use crate::error::{Error, Result};
 use crate::math::{Vector2, Vector3};
 
@@ -48,17 +50,12 @@ impl CoreClr {
         if !crate::gc_mode::is_cooperative() {
             return self.invoke(ptr, args);
         }
-        match self.coop_invoke_i64.get() {
-            Some(&entry) => {
-                let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<u64>>(entry) };
-                let [a, b, c, d, e, f] = invoke_slots(args)?;
-                let mut result = 0u64;
-                let mut thrown = std::ptr::null_mut();
-                check_invoke(
-                    unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
-                    thrown,
-                )?;
-                Ok(result)
+        match self.cooperative.get() {
+            Some(helpers) => {
+                let helper = unsafe {
+                    std::mem::transmute::<usize, InvokeIntegers<u64>>(helpers.invoke_i64)
+                };
+                call_integers_helper(helper, ptr, args)
             }
             None => Ok(unsafe { crate::jit::call_native(ptr, args) }?),
         }
@@ -70,38 +67,107 @@ impl CoreClr {
         if !crate::gc_mode::is_cooperative() {
             return self.invoke_float(ptr, args);
         }
-        match self.coop_invoke_f64.get() {
-            Some(&entry) => {
-                let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<f64>>(entry) };
-                let [a, b, c, d, e, f] = invoke_slots(args)?;
-                let mut result = 0f64;
-                let mut thrown = std::ptr::null_mut();
-                check_invoke(
-                    unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
-                    thrown,
-                )?;
-                Ok(result)
+        match self.cooperative.get() {
+            Some(helpers) => {
+                let helper = unsafe {
+                    std::mem::transmute::<usize, InvokeIntegers<f64>>(helpers.invoke_f64)
+                };
+                call_integers_helper(helper, ptr, args)
             }
             None => Ok(unsafe { crate::jit::call_native_float(ptr, args) }?),
         }
     }
 
-    /// JIT-compiles and caches the `CoopInvoke{I64,F64}` helpers so
-    /// [`try_call`](Self::try_call)/[`try_call_float`](Self::try_call_float) can
-    /// use them from a cooperative-mode thread. Resolution goes through the
-    /// `[UnmanagedCallersOnly]` loader helpers, so this MUST be called off such a
-    /// thread (e.g. at init, like [`warm_enumerate`](Self::warm_enumerate)).
-    /// Idempotent.
+    /// JIT-compiles and caches the loader's `Coop*` helpers and `FreeHandle`, so
+    /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float)
+    /// and the handle and string calls work from a cooperative-mode thread.
+    /// Resolution goes through the `[UnmanagedCallersOnly]` loader helpers, so
+    /// this MUST be called off such a thread (e.g. at init, like
+    /// [`warm_enumerate`](Self::warm_enumerate)). Idempotent.
     pub fn warm_try_call(&self) -> Result<()> {
-        if self.coop_invoke_i64.get().is_none() {
-            let ptr = self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", "CoopInvokeI64")? as usize;
-            let _ = self.coop_invoke_i64.set(ptr);
+        if self.cooperative.get().is_none() {
+            let entry = |name: &str| -> Result<usize> {
+                Ok(self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", name)? as usize)
+            };
+            let _ = self.cooperative.set(CooperativeHelpers {
+                invoke_i64: entry("CoopInvokeI64")?,
+                invoke_f64: entry("CoopInvokeF64")?,
+                invoke_handle: entry("CoopInvokeHandle")?,
+                invoke_string: entry("CoopInvokeString")?,
+                invoke_on_handle: entry("CoopInvokeOnHandle")?,
+            });
         }
-        if self.coop_invoke_f64.get().is_none() {
-            let ptr = self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", "CoopInvokeF64")? as usize;
-            let _ = self.coop_invoke_f64.set(ptr);
+        self.free_handle_entry().map(drop)
+    }
+
+    /// The invoke helper for the calling thread's GC mode: the
+    /// `[UnmanagedCallersOnly]` one `preemptive` picks, or its cooperative twin,
+    /// which has to have been compiled by [`warm_try_call`](Self::warm_try_call).
+    fn helper_for_thread<R>(
+        &self,
+        preemptive: impl FnOnce(&Loader) -> InvokeIntegers<R>,
+        cooperative: impl FnOnce(&CooperativeHelpers) -> usize,
+    ) -> Result<InvokeIntegers<R>> {
+        if !crate::gc_mode::is_cooperative() {
+            return Ok(preemptive(self.loader()?));
         }
-        Ok(())
+        let helpers = self.cooperative.get().ok_or_else(|| {
+            Error::Other(
+                "this call needs Runtime::warm_try_call to have run before the thread \
+                 entered cooperative mode"
+                    .into(),
+            )
+        })?;
+        Ok(unsafe { std::mem::transmute::<usize, InvokeIntegers<R>>(cooperative(helpers)) })
+    }
+
+    /// Calls `ptr`, which returns an object, and returns a `GCHandle` to that
+    /// object (0 for `null`), made before the thread leaves managed code.
+    pub fn call_returning_handle(&self, ptr: usize, args: &[u64]) -> Result<isize> {
+        let helper = self.helper_for_thread(|l| l.invoke_handle, |c| c.invoke_handle)?;
+        // Compiled here, so that freeing the handle later needs no lookup.
+        if !crate::gc_mode::is_cooperative() {
+            self.free_handle_entry()?;
+        }
+        call_integers_helper(helper, ptr, args)
+    }
+
+    /// Calls `ptr`, which returns a string, and returns a copy of it made
+    /// before the thread leaves managed code; `None` for `null`.
+    pub fn call_returning_string(&self, ptr: usize, args: &[u64]) -> Result<Option<String>> {
+        let helper = self.helper_for_thread(|l| l.invoke_string, |c| c.invoke_string)?;
+        let copy: usize = call_integers_helper(helper, ptr, args)?;
+        Ok((copy != 0).then(|| read_cotask_utf16(copy as *mut _)))
+    }
+
+    /// Calls `ptr` with the target of the `GCHandle` `handle` as its first
+    /// argument, followed by up to five integer arguments.
+    pub fn call_on_handle(&self, ptr: usize, handle: isize, args: &[u64]) -> Result<u64> {
+        if args.len() > 5 {
+            return Err(Error::TooManyArguments {
+                given: args.len(),
+                max: 5,
+            });
+        }
+        let helper = self.helper_for_thread(|l| l.invoke_on_handle, |c| c.invoke_on_handle)?;
+        let mut slots = vec![handle as u64];
+        slots.extend_from_slice(args);
+        call_integers_helper(helper, ptr, &slots)
+    }
+
+    /// `Hao.Loader::FreeHandle`'s entry point, compiled on first use.
+    fn free_handle_entry(&self) -> Result<usize> {
+        if let Some(&entry) = self.free_handle.get() {
+            return Ok(entry);
+        }
+        let entry = self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", "FreeHandle")? as usize;
+        Ok(*self.free_handle.get_or_init(|| entry))
+    }
+
+    /// Frees a `GCHandle` from [`call_returning_handle`](Self::call_returning_handle).
+    pub fn free_handle(&self, handle: isize) -> Result<()> {
+        let entry = self.free_handle_entry()?;
+        self.try_call(entry, &[handle as u64]).map(drop)
     }
 
     /// As [`invoke`](Self::invoke), for a method returning `float`.
@@ -176,16 +242,25 @@ impl CoreClr {
         ptr: usize,
         args: &[u64],
     ) -> Result<R> {
-        let [a, b, c, d, e, f] = invoke_slots(args)?;
-        let helper = select(self.loader()?);
-        let mut result = R::default();
-        let mut thrown = std::ptr::null_mut();
-        check_invoke(
-            unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
-            thrown,
-        )?;
-        Ok(result)
+        call_integers_helper(select(self.loader()?), ptr, args)
     }
+}
+
+/// Calls `ptr` with up to six integer slots through `helper`, returning what
+/// it wrote.
+fn call_integers_helper<R: Default>(
+    helper: InvokeIntegers<R>,
+    ptr: usize,
+    args: &[u64],
+) -> Result<R> {
+    let [a, b, c, d, e, f] = invoke_slots(args)?;
+    let mut result = R::default();
+    let mut thrown = std::ptr::null_mut();
+    check_invoke(
+        unsafe { helper(ptr, a, b, c, d, e, f, &mut result, &mut thrown) },
+        thrown,
+    )?;
+    Ok(result)
 }
 
 /// The outcome of an `Invoke*` helper: its status is 0, or the `HResult` of the
