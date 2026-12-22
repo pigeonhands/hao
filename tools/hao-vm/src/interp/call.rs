@@ -28,7 +28,14 @@ pub(super) fn static_field_operand(
     };
     let type_args = match token {
         MemberToken::MemberRef(r) => r.get().parent_type_args(),
-        _ => {
+        // A field named by its definition (the other tokens name no field):
+        // of the frame's own type when that is generic.
+        MemberToken::Field(_)
+        | MemberToken::Method(_)
+        | MemberToken::MethodSpec(_)
+        | MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_) => {
             let generic = field
                 .get()
                 .declaring_type
@@ -50,7 +57,11 @@ pub(super) fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
     match token {
         MemberToken::Field(f) => Some(f.clone()),
         MemberToken::MemberRef(r) => r.get().resolve_field(),
-        _ => None,
+        MemberToken::Method(_)
+        | MemberToken::MethodSpec(_)
+        | MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_) => None,
     }
 }
 
@@ -133,7 +144,10 @@ pub fn callee_method(
             MethodDefOrRef::Method(m) => Some(m.clone()),
             MethodDefOrRef::MemberRef(r) => method_of_ref(r),
         },
-        _ => None,
+        MemberToken::Field(_)
+        | MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_) => None,
     }
 }
 

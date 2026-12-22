@@ -504,7 +504,7 @@ fn finish(suspended: Suspended, run: &mut RunCtx<'_, '_>) -> bool {
             frame.pc = to;
             matches!(drive(frame, run), Exit::Unwound)
         }
-        _ => false,
+        eh::Resume::Escape { .. } | eh::Resume::Bail => false,
     }
 }
 

@@ -217,7 +217,8 @@ impl FrameEh {
     ) -> Resume {
         match self.active.pop() {
             Some(Active::Finally { rest, .. }) => self.proceed(handlers, rest, emu),
-            _ => Resume::Bail,
+            // An `endfinally` outside a `finally` or `fault` block.
+            Some(Active::Caught { .. } | Active::Filter { .. }) | None => Resume::Bail,
         }
     }
 
@@ -304,7 +305,7 @@ impl FrameEh {
     ) -> Resume {
         let bound = match after {
             After::Catch(index, _) => index,
-            _ => handlers.len(),
+            After::Jump(_) | After::Unwound => handlers.len(),
         };
         let finallys = handlers[..bound.min(handlers.len())]
             .iter()

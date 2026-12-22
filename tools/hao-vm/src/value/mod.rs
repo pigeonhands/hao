@@ -271,7 +271,25 @@ impl Value {
         match self {
             Value::Unknown => false,
             Value::Boxed(b) => b.value.is_known(),
-            _ => true,
+            Value::Null
+            | Value::I32(_)
+            | Value::I64(_)
+            | Value::F64(..)
+            | Value::Str(_)
+            | Value::Array(_)
+            | Value::Encoding(_)
+            | Value::ElemRef(..)
+            | Value::Native(_)
+            | Value::Object(_)
+            | Value::FieldRef(..)
+            | Value::LocalRef(_)
+            | Value::ArgRef(_)
+            | Value::BoxRef(_)
+            | Value::BytePtr(..)
+            | Value::TypedRef(_)
+            | Value::StaticRef(_)
+            | Value::Bcl(_)
+            | Value::Type(_) => true,
         }
     }
 

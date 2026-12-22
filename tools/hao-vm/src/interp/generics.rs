@@ -98,7 +98,12 @@ impl Instantiation {
                     custom_attributes: Vec::new(),
                 })))
             }
-            _ => None,
+            // Definitions and plain references name nothing of the frame's
+            // parameters.
+            MemberToken::TypeDef(_)
+            | MemberToken::TypeRef(_)
+            | MemberToken::Field(_)
+            | MemberToken::Method(_) => None,
         }
     }
 
