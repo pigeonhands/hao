@@ -277,29 +277,17 @@ pub(super) fn clr_equals(a: &Value, b: &Value) -> Option<bool> {
 pub(super) fn identity_equality(
     ty: &hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>,
 ) -> bool {
-    use hao::dotnet::entries::TypeDefOrRef;
     use hao::dotnet::md::streams::tables_stream::MethodFlags;
-    let mut current = Some(ty.clone());
-    let mut first = true;
-    while let Some(t) = current {
-        let td = t.get();
-        if first && td.is_value_type() {
-            return false;
-        }
-        first = false;
-        let overrides = td.methods.iter().any(|m| {
+    if ty.get().is_value_type() {
+        return false;
+    }
+    let overrides_equals = |ty: hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>| {
+        ty.get().methods.iter().any(|m| {
             let m = m.get();
             m.name == "Equals"
                 && m.signature.params.len() == 1
                 && m.flags.contains(MethodFlags::Virtual)
-        });
-        if overrides {
-            return false;
-        }
-        current = td
-            .extends
-            .as_ref()
-            .and_then(TypeDefOrRef::resolve_definition);
-    }
-    true
+        })
+    };
+    !crate::hierarchy::with_bases(ty).any(overrides_equals)
 }

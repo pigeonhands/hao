@@ -140,15 +140,14 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
         _ => candidate.full_name() == target.full_name(),
     };
     let mut unresolved = false;
-    let mut level = Some(ty.clone());
     let mut interfaces: Vec<TypeDefOrRef> = Vec::new();
-    while let Some(def) = level {
+    for def in crate::hierarchy::with_bases(ty) {
         if wanted.as_ref() == Some(&def) {
             return Some(true);
         }
         let def = def.get();
         interfaces.extend(def.interfaces.iter().map(|i| i.interface.clone()));
-        level = match &def.extends {
+        match &def.extends {
             Some(base) if same(base) => return Some(true),
             Some(base) => {
                 // A generic base written with the type's own parameters
@@ -159,8 +158,8 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
                         unresolved = true;
                     }
                 }
-                let next = base.resolve_definition();
-                if next.is_none() && !base.is_system_type(SystemType::Object) {
+                let in_module = base.resolve_definition().is_some();
+                if !in_module && !base.is_system_type(SystemType::Object) {
                     match bcl_exception(base) {
                         // A BCL exception base: its ancestors are known.
                         Some(ty) => match exceptions::exception_instance_of(ty, target) {
@@ -172,12 +171,12 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
                         None => unresolved = true,
                     }
                 }
-                next
             }
-            None => None,
-        };
+            None => {}
+        }
     }
-    // Interfaces, including the ones they extend.
+    // Interfaces, including the ones they extend, each in-module one once.
+    let mut extended: Vec<Entry<TypeDef>> = Vec::new();
     let mut seen = 0;
     while seen < interfaces.len() {
         let interface = interfaces[seen].clone();
@@ -186,8 +185,10 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
             return Some(true);
         }
         match interface.resolve() {
+            Some(def) if extended.contains(&def) => {}
             Some(def) => {
                 interfaces.extend(def.get().interfaces.iter().map(|i| i.interface.clone()));
+                extended.push(def);
             }
             None => unresolved = true,
         }

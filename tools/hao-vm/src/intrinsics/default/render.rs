@@ -79,22 +79,13 @@ fn default_to_string(ty: &Entry<TypeDef>) -> Option<String> {
         }
         def.full_name().replace('/', "+")
     };
-    let mut next = Some(ty.clone());
-    while let Some(ty) = next {
-        let def = ty.get();
-        let overrides = def.methods.iter().any(|m| {
+    let declares_to_string = |ty: Entry<TypeDef>| {
+        ty.get().methods.iter().any(|m| {
             let m = m.get();
             !m.is_static() && m.name == "ToString" && m.signature.params.is_empty()
-        });
-        if overrides {
-            return None;
-        }
-        next = def
-            .extends
-            .as_ref()
-            .and_then(|base| base.resolve_definition());
-    }
-    Some(name)
+        })
+    };
+    (!crate::hierarchy::with_bases(ty).any(declares_to_string)).then_some(name)
 }
 
 /// A `float`/`double` as `ToString()` writes it, where that text is known (see

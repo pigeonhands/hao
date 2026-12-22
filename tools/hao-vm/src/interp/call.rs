@@ -27,13 +27,7 @@ pub(super) fn static_field_operand(
         return None;
     };
     let type_args = match token {
-        MemberToken::MemberRef(r) => match &r.get().parent {
-            hao::dotnet::entries::MemberRefParent::TypeSpec(spec) => match &spec.get().signature {
-                hao::dotnet::signature::TypeSig::GenericInst { args, .. } => args.clone(),
-                _ => Vec::new(),
-            },
-            _ => Vec::new(),
-        },
+        MemberToken::MemberRef(r) => r.get().parent_type_args(),
         _ => {
             let generic = field
                 .get()

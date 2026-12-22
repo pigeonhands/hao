@@ -190,14 +190,8 @@ fn member_parent_args(member: &MemberToken) -> Option<Vec<TypeSig>> {
     let MemberToken::MemberRef(r) = member else {
         return None;
     };
-    let MemberRefParent::TypeSpec(spec) = &r.get().parent else {
-        return None;
-    };
-    let args = match &spec.get().signature {
-        TypeSig::GenericInst { args, .. } => Some(args.clone()),
-        _ => None,
-    };
-    args
+    let args = r.get().parent_type_args();
+    (!args.is_empty()).then_some(args)
 }
 
 /// The type arguments `declaring` has in `object`'s type: the object's own
@@ -208,39 +202,13 @@ pub(crate) fn type_args_on(
     declaring: &Entry<TypeDef>,
     object: &ObjectState,
 ) -> Option<Vec<TypeSig>> {
-    let mut ty = object.ty.clone();
-    let mut args = object.type_args.clone();
-    for _ in 0..64 {
-        if &ty == declaring {
-            return Some(args);
-        }
-        let base = ty.get().extends.clone()?;
-        match base {
-            TypeDefOrRef::TypeDef(def) => {
-                ty = def;
-                args = Vec::new();
-            }
-            TypeDefOrRef::TypeSpec(spec) => {
-                let TypeSig::GenericInst {
-                    generic,
-                    args: base_args,
-                } = spec.get().signature.clone()
-                else {
-                    return None;
-                };
-                let TypeDefOrRef::TypeDef(def) = generic.type_def_or_ref()?.clone() else {
-                    return None;
-                };
-                args = base_args
-                    .iter()
-                    .map(|a| a.instantiate(&args, &[]))
-                    .collect();
-                ty = def;
-            }
-            TypeDefOrRef::TypeRef(_) => return None,
-        }
+    if &object.ty == declaring {
+        return Some(object.type_args.clone());
     }
-    None
+    object
+        .ty
+        .base_types_of_instance(&object.type_args)
+        .find_map(|(base, type_args)| (&base == declaring).then_some(type_args))
 }
 
 /// A token for the type `sig` names (see [`Instantiation::resolve_type`]):

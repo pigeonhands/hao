@@ -2,9 +2,7 @@
 //! receiver's own type, found through its base types, not the method the
 //! token names.
 
-use hao::dotnet::entries::{
-    Entry, MemberRef, MemberRefParent, Method, MethodDefOrRef, TypeDef, TypeDefOrRef,
-};
+use hao::dotnet::entries::{Entry, MemberRef, Method, MethodDefOrRef, TypeDef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::{MethodSig, SigComparer, TypeSig};
 use hao::prelude::MethodFlags;
@@ -61,7 +59,7 @@ impl Named {
                     def,
                     owner,
                     reference: Some(r.clone()),
-                    type_args: parent_type_args(&r.get().parent),
+                    type_args: r.get().parent_type_args(),
                 })
             }
             _ => None,
@@ -97,7 +95,7 @@ impl Named {
                 };
                 declared.name == self.name
                     && same_override_sig(
-                        &instantiate_sig(&sig, &parent_type_args(&declared.parent)),
+                        &instantiate_sig(&sig, &declared.parent_type_args()),
                         named,
                     )
             }
@@ -126,18 +124,6 @@ fn instantiate_sig(sig: &MethodSig, type_args: &[TypeSig]) -> MethodSig {
     sig
 }
 
-/// The type arguments a member reference's parent instantiates its type
-/// with (`int` of `Base<int>`); empty for a type that isn't an instance.
-fn parent_type_args(parent: &MemberRefParent) -> Vec<TypeSig> {
-    match parent {
-        MemberRefParent::TypeSpec(spec) => match &spec.get().signature {
-            TypeSig::GenericInst { args, .. } => args.clone(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
-}
-
 /// One type of a receiver's chain: the type, and the type arguments it is
 /// instantiated with there (`[int]` for `Mid<T>` under `class Leaf : Mid<int>`).
 struct Level {
@@ -149,36 +135,13 @@ struct Level {
 /// generic bases (`class NetInt : NetField<int>`) included, each with the
 /// type arguments the receiver instantiates it with.
 fn chain(ty: Entry<TypeDef>, type_args: Vec<TypeSig>) -> Vec<Level> {
-    let mut chain = vec![Level { ty, type_args }];
-    loop {
-        let last = chain
-            .last()
-            .expect("the chain starts with the receiver's type");
-        let Some(extends) = last.ty.get().extends.clone() else {
-            break;
-        };
-        let Some(base) = extends.resolve_definition() else {
-            break;
-        };
-        if chain.iter().any(|level| level.ty == base) {
-            break;
-        }
-        let base_args = match &extends {
-            TypeDefOrRef::TypeSpec(spec) => match &spec.get().signature {
-                TypeSig::GenericInst { args, .. } => args
-                    .iter()
-                    .map(|arg| arg.instantiate(&last.type_args, &[]))
-                    .collect(),
-                _ => Vec::new(),
-            },
-            TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => Vec::new(),
-        };
-        chain.push(Level {
-            ty: base,
-            type_args: base_args,
-        });
-    }
-    chain
+    let bases: Vec<Level> = ty
+        .base_types_of_instance(&type_args)
+        .map(|(ty, type_args)| Level { ty, type_args })
+        .collect();
+    std::iter::once(Level { ty, type_args })
+        .chain(bases)
+        .collect()
 }
 
 /// The virtual method of `level` with the named method's name and

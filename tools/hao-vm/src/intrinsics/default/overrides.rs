@@ -28,18 +28,8 @@ pub(super) fn implements(ty: &Entry<TypeDef>, interface: SystemType) -> bool {
         },
         other => other.full_name_is(interface),
     };
-    let mut current = Some(ty.clone());
-    while let Some(t) = current {
-        let td = t.get();
-        if td.interfaces.iter().any(|i| named(&i.interface)) {
-            return true;
-        }
-        current = td
-            .extends
-            .as_ref()
-            .and_then(TypeDefOrRef::resolve_definition);
-    }
-    false
+    crate::hierarchy::with_bases(ty)
+        .any(|level| level.get().interfaces.iter().any(|i| named(&i.interface)))
 }
 
 /// The in-module class of `value` when it overrides `Equals(object)`: its

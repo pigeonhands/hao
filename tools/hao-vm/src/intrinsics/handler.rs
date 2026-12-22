@@ -5,7 +5,6 @@
 //! built-in handler, and a custom one can handle some members and pass the
 //! rest to it.
 
-use hao::dotnet::entries::MemberRefParent;
 use hao::dotnet::il::{Instruction, MemberToken};
 use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::well_known::{WellKnownField, WellKnownMethod};
@@ -273,14 +272,7 @@ pub(crate) fn type_arg(callee: &MemberToken, index: usize) -> Option<TypeSig> {
     let MemberToken::MemberRef(r) = callee else {
         return None;
     };
-    let r = r.get();
-    let MemberRefParent::TypeSpec(spec) = &r.parent else {
-        return None;
-    };
-    let arg = match &spec.get().signature {
-        TypeSig::GenericInst { args, .. } => args.get(index).cloned(),
-        _ => None,
-    };
+    let arg = r.get().parent_type_args().get(index).cloned();
     arg
 }
 

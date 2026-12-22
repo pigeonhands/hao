@@ -148,6 +148,7 @@ pub mod vm;
 
 mod bcl_value;
 mod enums;
+mod hierarchy;
 mod intrinsics;
 mod opcodes;
 mod provenance;
