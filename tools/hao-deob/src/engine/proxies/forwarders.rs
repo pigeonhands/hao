@@ -6,19 +6,15 @@ use std::collections::HashMap;
 use super::field_accessors::field_accessor_target;
 use crate::engine::access::accessible_from;
 use crate::engine::blocks::{Block, Blocks};
-use hao::dotnet::entries::{Entry, Method};
+use crate::engine::type_init;
+use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
-use hao::dotnet::md::streams::tables_stream::MethodFlags;
-use hao::Module;
+use hao::dotnet::md::streams::tables_stream::{MethodFlags, MethodImplFlags};
 
 /// Rewrites calls to thin forwarders (static or non-virtual instance) back to the
 /// direct call they forward to. Returns how many call sites were redirected.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity, so interior mutability is irrelevant here.
-pub(super) fn inline_thin_forwarders(module: &Module) -> usize {
-    // The method set is walked twice below (to find forwarders, then to redirect
-    // their callers); build it once rather than rebuilding the whole Vec each time.
-    let methods = module.all_methods();
-
+pub(super) fn inline_thin_forwarders(methods: &[Entry<Method>]) -> usize {
     // Pointer-keyed map (`Entry` hashes/compares by identity): forwarder method ->
     // the (opcode, target) it forwards to. Lookup at each call site is then O(1),
     // not a linear scan over every forwarder.
@@ -38,7 +34,7 @@ pub(super) fn inline_thin_forwarders(module: &Module) -> usize {
     }
 
     let mut inlined = 0usize;
-    for method in &methods {
+    for method in methods {
         let Some(caller_type) = method.get().declaring_type.upgrade() else {
             continue;
         };
@@ -59,7 +55,13 @@ pub(super) fn inline_thin_forwarders(module: &Module) -> usize {
                 if !accessible_from(target, &caller_type) {
                     continue;
                 }
-                let Some(opcode) = redirected_opcode(insn.opcode, *inner, target) else {
+                if skips_observable_initializer(callee, target, &caller_type) {
+                    continue;
+                }
+                let instance_forwarder = !callee.get().is_static();
+                let Some(opcode) =
+                    redirected_opcode(insn.opcode, instance_forwarder, *inner, target)
+                else {
                     continue;
                 };
                 insn.opcode = opcode;
@@ -71,24 +73,69 @@ pub(super) fn inline_thin_forwarders(module: &Module) -> usize {
     inlined
 }
 
+/// Whether a caller in `caller_type` redirected past `forwarder` to `target`
+/// would no longer run a type initializer that can be observed: calling the
+/// forwarder may be the first use of its type, and the redirected instruction
+/// uses the target's type instead.
+fn skips_observable_initializer(
+    forwarder: &Entry<Method>,
+    target: &MemberToken,
+    caller_type: &Entry<TypeDef>,
+) -> bool {
+    let Some(owner) = forwarder.get().declaring_type.upgrade() else {
+        return false;
+    };
+    // Code of the type itself runs after (or within) its initialization, and
+    // a use of a member of the same type runs the same initializer.
+    if owner == *caller_type || member_owner(target).as_ref() == Some(&owner) {
+        return false;
+    }
+    type_init::runs_initializer_when_called(&owner.get())
+        && !type_init::initializes_silently(&owner)
+}
+
+/// The in-module type declaring the method or field `token` names.
+fn member_owner(token: &MemberToken) -> Option<Entry<TypeDef>> {
+    match token {
+        MemberToken::Method(method) => method.get().declaring_type.upgrade(),
+        MemberToken::Field(field) => field.get().declaring_type.upgrade(),
+        MemberToken::MemberRef(_)
+        | MemberToken::MethodSpec(_)
+        | MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_) => None,
+    }
+}
+
 /// The opcode a call site `site` (`call`/`callvirt` of a forwarder) becomes
 /// when redirected to the forwarder's inner instruction `inner` on `target`,
 /// or `None` when no single instruction keeps the call's behaviour.
 ///
-/// A `callvirt` site null-checks the receiver before the forwarder runs; a
-/// forwarder that reaches its target with `call` doesn't, so the site keeps
-/// `callvirt` — which is only the same call when the target can't be
-/// overridden (an in-module non-virtual method); otherwise it is left alone.
-fn redirected_opcode(site: OpCode, inner: OpCode, target: &MemberToken) -> Option<OpCode> {
+/// A `callvirt` of an instance forwarder null-checks the receiver before the
+/// forwarder runs, so what replaces it must too: a `callvirt` of an instance
+/// target does. A forwarder that reaches an instance target with `call`
+/// doesn't check, so the site keeps `callvirt`, which is only the same call
+/// when the target can't be overridden (an in-module non-virtual method). A
+/// static target takes the receiver as an ordinary argument and never checks
+/// it; such a site is left alone.
+fn redirected_opcode(
+    site: OpCode,
+    instance_forwarder: bool,
+    inner: OpCode,
+    target: &MemberToken,
+) -> Option<OpCode> {
     let instance_target = target.method_sig().is_some_and(|sig| sig.has_this());
-    match (site, inner) {
-        (OpCode::Callvirt, OpCode::Call) if instance_target => match target {
+    let checks_receiver = site == OpCode::Callvirt && instance_forwarder;
+    match inner {
+        _ if !checks_receiver => Some(inner),
+        OpCode::Callvirt if instance_target => Some(OpCode::Callvirt),
+        OpCode::Call if instance_target => match target {
             MemberToken::Method(method) if !method.get().flags.contains(MethodFlags::Virtual) => {
                 Some(OpCode::Callvirt)
             }
             _ => None,
         },
-        (_, inner) => Some(inner),
+        _ => None,
     }
 }
 
@@ -100,7 +147,8 @@ fn redirected_opcode(site: OpCode, inner: OpCode, target: &MemberToken) -> Optio
 ///
 /// Static or non-virtual-instance only: redirecting a caller of a *virtual*
 /// forwarder could change dispatch, so those are left alone. Constructors and
-/// other special-name methods are never forwarders.
+/// other special-name methods are never forwarders, nor is a synchronized
+/// method.
 ///
 /// Leading empty unconditional-jump blocks are skipped first: a folded
 /// opaque-field guard leaves a `br`-chain in front of the real body (hao-obf
@@ -109,6 +157,10 @@ fn redirected_opcode(site: OpCode, inner: OpCode, target: &MemberToken) -> Optio
 pub(super) fn forwarder_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)> {
     let md = method.get();
     if md.special_name().is_some() {
+        return None;
+    }
+    // A synchronized method holds a lock around the call it forwards.
+    if md.impl_flags.contains(MethodImplFlags::Synchronized) {
         return None;
     }
     // Instance forwarders must be non-virtual to keep redirection sound; `this`

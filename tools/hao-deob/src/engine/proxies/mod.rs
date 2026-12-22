@@ -62,14 +62,16 @@ pub fn inline_forwarders(module: &Module) -> usize {
     // is a thin field access from the start, so this set is exactly the generated
     // proxies — never a user method that merely *becomes* thin once its own body
     // is inlined (that is the pitfall a post-inlining scan falls into).
-    let field_proxies: Vec<Entry<Method>> = module
-        .all_methods()
-        .into_iter()
+    // The method set is walked by each step; build it once.
+    let methods = module.all_methods();
+    let field_proxies: Vec<Entry<Method>> = methods
+        .iter()
         .filter(|m| field_accessor_target(m).is_some())
+        .cloned()
         .collect();
 
-    let mut redirected = inline_delegate_dispatch(module);
-    redirected += inline_thin_forwarders(module);
+    let mut redirected = inline_delegate_dispatch(&methods);
+    redirected += inline_thin_forwarders(&methods);
     // Sweep the field proxies now left dead by the inlining above. (Reference-proxy
     // forwarders live on injected types and are swept with those types by the
     // HaoObf protector's scaffolding removal, so they need no per-method pass.)

@@ -32,6 +32,7 @@ pub mod proxies;
 pub(crate) mod purity;
 pub mod rename;
 pub mod simplify_expr;
+pub(crate) mod type_init;
 pub mod vm;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and

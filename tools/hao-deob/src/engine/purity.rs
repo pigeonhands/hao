@@ -19,10 +19,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::{MemberToken, OpCode, Operand};
-use hao::dotnet::md::streams::tables_stream::TypeAttributes;
 
 use crate::engine::callees::Reachable;
 use crate::engine::interp::{self, StaticStore};
+use crate::engine::type_init;
 use crate::engine::value::Value;
 
 /// Whether every argument is a scalar: `null`, a 32- or 64-bit integer, a
@@ -162,13 +162,13 @@ fn leaves_statics_alone(method: &Entry<Method>, static_reads: &StaticReads<'_>) 
     // `.cctor`; the replacement would not.
     if let Some(owner) = method.declaring_type.upgrade() {
         let silent = match static_reads {
-            StaticReads::None => false,
+            StaticReads::None => type_init::initializes_silently(&owner),
             StaticReads::Initialized {
                 initializes_silently,
                 ..
             } => initializes_silently(&owner),
         };
-        if !silent && runs_initializer_when_called(&owner.get()) {
+        if !silent && type_init::runs_initializer_when_called(&owner.get()) {
             return false;
         }
     }
@@ -187,14 +187,6 @@ fn leaves_statics_alone(method: &Entry<Method>, static_reads: &StaticReads<'_>) 
             },
             _ => true,
         })
-}
-
-/// Whether calling a method of `owner` may run a type initializer: the type
-/// has a `.cctor`, and isn't marked to run it only on its first static field
-/// access.
-fn runs_initializer_when_called(owner: &TypeDef) -> bool {
-    !owner.flags.contains(TypeAttributes::BeforeFieldInit)
-        && owner.methods.iter().any(|method| method.get().is_cctor())
 }
 
 /// The static store changed during an evaluation that had to leave it alone.

@@ -332,14 +332,14 @@ fn inlines_static_delegate_dispatch() {
     // A static delegate field bound to a static Target in the cctor, invoked
     // via `ldsfld F; <arg>; callvirt Invoke` — restored to `call Target`.
     let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    let object = module.corlib_type(SystemType::Object).unwrap();
+    let delegate_base = module.corlib_type(SystemType::MulticastDelegate).unwrap();
 
-    // A stand-in delegate type with a 2-arg ctor and an Invoke(int)->int.
+    // A delegate type with a 2-arg ctor and an Invoke(int)->int.
     let del = module.add_type(TypeDef::new(
         TypeAttributes::Public,
         "App",
         "D",
-        Some(object.clone()),
+        Some(delegate_base),
     ));
     let del_ctor = del.add_method(Method::new_ctor(vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]));
     let invoke = del.add_method(Method::new(
