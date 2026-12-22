@@ -268,3 +268,41 @@ fn a_method_missing_before_its_assembly_loads_is_found_after() {
         .unwrap();
     assert!(missing().is_err());
 }
+
+/// Field offsets are read from the runtime's field descriptors; these corlib
+/// fields have a layout known independently (a string's length directly
+/// follows its header; a list holds its array, then its count).
+#[test]
+fn field_offset_matches_known_corlib_layouts() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    let corlib = "System.Private.CoreLib";
+    let pointer = std::mem::size_of::<usize>();
+
+    assert_eq!(
+        runtime
+            .field_offset(corlib, "System.String", "_stringLength")
+            .unwrap(),
+        pointer
+    );
+    let list = "System.Collections.Generic.List`1";
+    assert_eq!(
+        runtime.field_offset(corlib, list, "_items").unwrap(),
+        pointer
+    );
+    assert_eq!(
+        runtime.field_offset(corlib, list, "_size").unwrap(),
+        2 * pointer
+    );
+
+    // A static field has no place in an object; a missing one isn't found.
+    assert!(runtime
+        .field_offset(corlib, "System.String", "Empty")
+        .is_err());
+    assert!(runtime
+        .field_offset(corlib, "System.String", "_noSuchField")
+        .is_err());
+}

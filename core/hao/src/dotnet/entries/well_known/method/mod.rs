@@ -163,6 +163,7 @@ well_known_methods_aggregate! {
     ConstructorInfo(ConstructorInfoMethod) on SystemReflectionType::ConstructorInfo,
     FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
     ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo,
+    RuntimeFieldHandle(RuntimeFieldHandleMethod) on SystemType::RuntimeFieldHandle,
     RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle,
     RuntimeTypeHandle(RuntimeTypeHandleMethod) on SystemType::RuntimeTypeHandle,
     RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers,

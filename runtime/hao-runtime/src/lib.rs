@@ -648,7 +648,9 @@ impl Runtime {
 
     /// The byte offset of instance `field` within `type_name` (in a loaded
     /// `assembly`), for reading/writing the field at `object_address + offset`.
-    /// Mono only: CoreCLR field layout is not exposed this way.
+    ///
+    /// On CoreCLR the field is looked up on the named type itself, so name the
+    /// declaring class for an inherited field; a static field is an error.
     pub fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
         self.0.field_offset(assembly, type_name, field)
     }

@@ -20,6 +20,9 @@ pub(super) enum MethodLookup {
     /// `FindMethodFromLoaded`: by name, parameter count and leading parameter
     /// types.
     ByArity { param_count: i32 },
+    /// `GetFieldFromLoaded`: a field's descriptor (`method` holds the field
+    /// name), not a method entry point.
+    Field,
 }
 
 /// A method lookup, as its caller spells it: nothing is copied to ask the

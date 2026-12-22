@@ -11,11 +11,12 @@
 //! `Emitter` bodies added to the class afterwards.
 
 use hao::prelude::well_known::{
-    AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
-    IEnumerableMethod, IEnumeratorMethod, InterlockedMethod, ListTMethod, MarshalMethod,
-    MemberInfoMethod, MethodBaseMethod, ObjectMethod, ParameterInfoMethod, RuntimeHelpersMethod,
-    RuntimeMethodHandleMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
-    SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeMethod,
+    AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod,
+    FieldInfoMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, InterlockedMethod,
+    ListTMethod, MarshalMethod, MemberInfoMethod, MethodBaseMethod, ObjectMethod,
+    ParameterInfoMethod, RuntimeFieldHandleMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
+    StringMethod, SystemCollectionsGenericType, SystemCollectionsType, SystemReflectionType,
+    SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
 use hao::prelude::*;
 
@@ -527,11 +528,13 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     // Bare `Path;` imports a registry type or method; its
                     // class/valuetype and call kind are derived from the catalog.
                     SystemType::RuntimeMethodHandle;
+                    SystemType::RuntimeFieldHandle;
 
                     class SystemType::Type {
                         TypeMethod::GetTypeStatic,
                         TypeMethod::GetMethodBF,
                         TypeMethod::GetMethodsBF,
+                        TypeMethod::GetFieldBF,
                         TypeMethod::GetFullName,
                     }
                     class SystemReflectionType::Assembly {
@@ -557,6 +560,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     }
                     class SystemReflectionType::ParameterInfo {
                         ParameterInfoMethod::GetParameterType,
+                    }
+                    class SystemReflectionType::FieldInfo {
+                        FieldInfoMethod::GetFieldHandle,
                     }
                     class SystemRuntimeInteropServicesType::Marshal {
                         MarshalMethod::PtrToStringAuto,
@@ -588,6 +594,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     StringMethod::GetLength;
                     StringMethod::StartsWithComparison;
                     RuntimeMethodHandleMethod::GetFunctionPointer;
+                    RuntimeFieldHandleMethod::GetValue;
                     get_enumerator = IEnumerableMethod::GetEnumerator;
                     string_equals = StringMethod::OpEquality;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
@@ -650,6 +657,34 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             let handle: RuntimeMethodHandle = method.GetMethodHandle();
                             prepare(handle);
                             return handle.GetFunctionPointer();
+                        }
+                    },
+                };
+
+                // The runtime's field descriptor (`FieldInfo.FieldHandle.Value`)
+                // of a field declared on a type in a loaded assembly, found the
+                // same way as `GetMethodFromLoaded` finds a method. 0 when the
+                // assembly, type or field is missing.
+                #[unmanaged_callers_only]
+                fn GetFieldFromLoaded(type_name_ptr: nint, field_name_ptr: nint, asm_name_ptr: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    result: nint = 0,
+                    body {
+                        let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
+                        let field_name: string = Marshal.PtrToStringAuto(field_name_ptr);
+                        let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
+                        let domain: AppDomain = AppDomain.GetCurrentDomain();
+                        let assemblies: [Assembly] = domain.GetAssemblies();
+                        for current: Assembly in assemblies {
+                            let an: AssemblyName = current.GetName();
+                            let current_name: string = an.GetName();
+                            if !string_equals(current_name, asm_name) { continue; }
+                            let found: Type = current.GetTypeStr(type_name);
+                            if !found { continue; }
+                            let field: FieldInfo = found.GetFieldBF(field_name, const BINDING_FLAGS);
+                            if !field { continue; }
+                            let handle: RuntimeFieldHandle = field.GetFieldHandle();
+                            return handle.GetValue();
                         }
                     },
                 };

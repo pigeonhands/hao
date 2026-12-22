@@ -151,7 +151,7 @@ impl CoreClr {
 
     /// The entry point `query` names, from the cache or from `lookup` (null
     /// for a method that isn't there, which `missing` describes).
-    fn cached_method(
+    pub(super) fn cached_method(
         &self,
         query: MethodQuery<'_>,
         lookup: impl FnOnce() -> Result<*const c_void>,

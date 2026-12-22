@@ -84,6 +84,8 @@ pub enum FieldInfoMethod {
     SetValue,
     #[sig(virtual "get_FieldType" () -> { SystemType::Type })]
     GetFieldType,
+    #[sig(virtual "get_FieldHandle" () -> { SystemType::RuntimeFieldHandle })]
+    GetFieldHandle,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -93,6 +95,16 @@ pub enum FieldInfoMethod {
 pub enum ParameterInfoMethod {
     #[sig(instance "get_ParameterType" () -> { SystemType::Type })]
     GetParameterType,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::RuntimeFieldHandle, member_of = WellKnownMethod::RuntimeFieldHandle)]
+pub enum RuntimeFieldHandleMethod {
+    /// The runtime's internal field descriptor pointer.
+    #[sig(instance "get_Value" () -> nint)]
+    GetValue,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]

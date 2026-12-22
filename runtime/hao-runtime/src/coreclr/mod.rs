@@ -4,6 +4,7 @@
 //! out come straight from `ComponentActivator` in `System.Private.CoreLib`, so
 //! no `.runtimeconfig.json` is needed.
 
+mod fields;
 mod host;
 mod invoke;
 mod lookup;
@@ -58,6 +59,10 @@ type LoadAssemblyBytes =
 type LoadFrom = unsafe extern "system" fn(*const CharT) -> i32;
 type GetMethod = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut c_void;
 type GetMethodFromLoaded =
+    unsafe extern "system" fn(*const CharT, *const CharT, *const CharT) -> *mut c_void;
+/// `Hao.Loader::GetFieldFromLoaded`: type, field and assembly names in, the
+/// runtime's field descriptor (or null) out.
+type GetFieldFromLoaded =
     unsafe extern "system" fn(*const CharT, *const CharT, *const CharT) -> *mut c_void;
 type FindMethodFromLoaded = unsafe extern "system" fn(
     *const CharT,
@@ -124,6 +129,7 @@ struct Loader {
     get_method: GetMethod,
     get_method_from_loaded: GetMethodFromLoaded,
     find_method_from_loaded: FindMethodFromLoaded,
+    get_field_from_loaded: GetFieldFromLoaded,
     invoke_i64: InvokeIntegers<u64>,
     invoke_f64: InvokeIntegers<f64>,
     /// Writes a `GCHandle` to the returned object, 0 for `null`.
@@ -288,6 +294,7 @@ impl CoreClr {
                 find_method_from_loaded: std::mem::transmute::<*const c_void, FindMethodFromLoaded>(
                     find_method_from_loaded,
                 ),
+                get_field_from_loaded: std::mem::transmute_copy(&helper("GetFieldFromLoaded")?),
                 invoke_i64: std::mem::transmute_copy(&helper("InvokeI64")?),
                 invoke_f64: std::mem::transmute_copy(&helper("InvokeF64")?),
                 invoke_handle: std::mem::transmute_copy(&helper("InvokeHandle")?),
@@ -591,6 +598,10 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
         CoreClr::method_names(self, assembly, type_name)
+    }
+
+    fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
+        CoreClr::field_offset(self, assembly, type_name, field)
     }
 
     unsafe fn call_returning_handle(

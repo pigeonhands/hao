@@ -68,6 +68,8 @@ pub enum TypeMethod {
     GetMethodBF,
     #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
     GetMethodsBF,
+    #[sig(instance "GetField" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::FieldInfo })]
+    GetFieldBF,
     #[sig(static "op_Equality" ({ SystemType::Type }, { SystemType::Type }) -> bool)]
     op_Equality,
     #[sig(static "op_Inequality" ({ SystemType::Type }, { SystemType::Type }) -> bool)]

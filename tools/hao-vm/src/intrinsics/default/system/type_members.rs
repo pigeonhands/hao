@@ -201,6 +201,7 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         | T::GetMethodBF
         | T::GetMethodsBF
         | T::GetFieldsBF
+        | T::GetFieldBF
         | T::GetTypeStatic
         | T::GetAssembly
         | T::GetEnumUnderlyingType
@@ -315,6 +316,7 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         | T::GetMethodBF
         | T::GetMethodsBF
         | T::GetFieldsBF
+        | T::GetFieldBF
         | T::GetTypeStatic
         | T::GetAssembly
         | T::GetEnumUnderlyingType

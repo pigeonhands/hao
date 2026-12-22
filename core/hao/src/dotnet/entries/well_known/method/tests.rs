@@ -152,6 +152,10 @@ fn resolves_common_methods() {
         WellKnownMethod::RuntimeMethodHandle(RuntimeMethodHandleMethod::GetValue),
         WellKnownMethod::RuntimeTypeHandle(RuntimeTypeHandleMethod::GetValue),
         WellKnownMethod::Type(TypeMethod::GetFieldsBF),
+        // Field layout lookup: Type.GetField -> FieldInfo.FieldHandle -> Value.
+        WellKnownMethod::Type(TypeMethod::GetFieldBF),
+        WellKnownMethod::FieldInfo(FieldInfoMethod::GetFieldHandle),
+        WellKnownMethod::RuntimeFieldHandle(RuntimeFieldHandleMethod::GetValue),
         WellKnownMethod::Type(TypeMethod::GetEnumUnderlyingType),
         WellKnownMethod::Marshal(MarshalMethod::WriteIntPtr),
         WellKnownMethod::ExceptionDispatchInfo(ExceptionDispatchInfoMethod::Throw),
