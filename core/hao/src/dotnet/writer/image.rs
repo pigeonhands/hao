@@ -79,6 +79,7 @@ pub(crate) fn write_module_and_pdb(
     base: Option<PEImageDef>,
     mut options: WriterOptions,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    module.load_unread_bodies()?;
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
         return Err(err(
@@ -589,6 +590,10 @@ pub struct WriteOutput {
 
 impl Module {
     /// Writes the module to a new PE image based on the one it was loaded from.
+    ///
+    /// Method bodies skipped at load
+    /// ([`skip_method_bodies`](crate::dotnet::module::ModuleLoadOptions::skip_method_bodies))
+    /// and not read since are read first, so they are written back.
     pub fn write(&self) -> Result<Vec<u8>> {
         self.write_with_options(WriterOptions::default())
     }

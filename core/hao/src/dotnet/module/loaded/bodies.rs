@@ -34,6 +34,10 @@ impl Module {
     /// loaded from an image. Only methods still in the module that were loaded
     /// from its image are filled; the image is re-parsed with the options the
     /// module was loaded with.
+    ///
+    /// Writing the module calls this first when bodies were skipped and never
+    /// all read, so they are written back unchanged; to write a method without
+    /// its body, clear it after calling this.
     pub fn load_all_bodies(&self) -> Result<usize> {
         self.load_all_bodies_with_options(self.load_options)
     }
@@ -45,7 +49,20 @@ impl Module {
             return Ok(0);
         }
         let current_methods = self.iter_methods().map(|m| m.key()).collect();
-        self.with_body_loader(options, |loader| loader.reload_missing(&current_methods))
+        let filled =
+            self.with_body_loader(options, |loader| loader.reload_missing(&current_methods))?;
+        self.bodies_unread.set(false);
+        Ok(filled)
+    }
+
+    /// Reads the bodies loading skipped, unless
+    /// [`load_all_bodies`](Self::load_all_bodies) already did. A body removed
+    /// after that stays removed.
+    pub(crate) fn load_unread_bodies(&self) -> Result<()> {
+        if self.bodies_unread.get() {
+            self.load_all_bodies()?;
+        }
+        Ok(())
     }
 
     /// (Re)loads one method's body from the original image, overwriting the

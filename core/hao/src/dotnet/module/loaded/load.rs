@@ -39,7 +39,8 @@ pub struct ModuleLoadOptions {
     /// `None` while all other metadata (types, methods, signatures) is loaded.
     ///
     /// Default `false`: bodies are decoded eagerly. Set `true` to load faster
-    /// when only metadata is needed.
+    /// when only metadata is needed. Bodies still unread when the module is
+    /// written are read then, so writing never drops them.
     pub skip_method_bodies: bool,
     /// Reject any metadata table that declares more rows than this *before*
     /// allocating per-row storage, so a malformed or hostile row count can't
@@ -251,6 +252,7 @@ impl Module {
             kind: super::super::ModuleKind::of_image(&metadata.pe_image.pe),
             original_rows,
             load_options: options,
+            bodies_unread: BodiesUnread::new(options.skip_method_bodies),
             lookup: Default::default(),
         })
     }

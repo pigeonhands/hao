@@ -189,3 +189,39 @@ fn reload_reads_each_method_from_its_own_row_behind_a_method_ptr_table() {
     assert_eq!(first_opcode(&caller), OpCode::Call);
     assert!(call_target(&caller).ptr_eq(&target));
 }
+
+#[test]
+fn writing_keeps_bodies_that_were_never_read() {
+    let bytes = calls_module().write().unwrap();
+    let lazy = Module::from_bytes_with_options(
+        &bytes,
+        ModuleLoadOptions::default().with_skip_method_bodies(true),
+    )
+    .unwrap();
+    assert!(lazy.load_body(&method(&lazy, "Caller")).unwrap());
+
+    let rewritten = Module::from_bytes(&lazy.write().unwrap()).unwrap();
+    let first_opcode = |name: &str| {
+        let method = method(&rewritten, name);
+        let opcode = method.get().body.as_ref().unwrap().instructions[0].opcode;
+        opcode
+    };
+    assert_eq!(first_opcode("Target"), OpCode::Ldc_I4_1);
+    assert_eq!(first_opcode("Caller"), OpCode::Call);
+}
+
+#[test]
+fn writing_keeps_a_body_removed_after_all_bodies_were_read() {
+    let bytes = calls_module().write().unwrap();
+    let lazy = Module::from_bytes_with_options(
+        &bytes,
+        ModuleLoadOptions::default().with_skip_method_bodies(true),
+    )
+    .unwrap();
+    assert_eq!(lazy.load_all_bodies().unwrap(), 2);
+    method(&lazy, "Target").get_mut().body = None;
+
+    let rewritten = Module::from_bytes(&lazy.write().unwrap()).unwrap();
+    assert!(method(&rewritten, "Target").get().body.is_none());
+    assert!(method(&rewritten, "Caller").get().body.is_some());
+}

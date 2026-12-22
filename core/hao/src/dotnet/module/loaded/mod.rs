@@ -77,6 +77,10 @@ pub struct Module {
     /// The options the module was loaded with, reused when re-reading bodies.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) load_options: ModuleLoadOptions,
+    /// Whether loading skipped the method bodies and
+    /// [`load_all_bodies`](Self::load_all_bodies) hasn't read them since.
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) bodies_unread: BodiesUnread,
     /// Name and signature indexes over the lists above, built on first use.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) lookup: LookupIndexes,
@@ -92,6 +96,26 @@ impl std::fmt::Debug for Dependencies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let count = crate::sync::try_read(&self.0).map(|d| d.len());
         f.debug_tuple("Dependencies").field(&count).finish()
+    }
+}
+
+/// Whether a [`Module`]'s method bodies were skipped at load and not all read
+/// since.
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
+pub(crate) struct BodiesUnread(std::sync::atomic::AtomicBool);
+
+impl BodiesUnread {
+    pub(crate) fn new(unread: bool) -> Self {
+        Self(unread.into())
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn set(&self, unread: bool) {
+        self.0.store(unread, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
