@@ -1,6 +1,12 @@
 //! The up-front check of whether a method body is one the interpreter can run.
 
-use super::*;
+use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+
+use super::{callee_method, field_operand};
+#[cfg(doc)]
+use super::{eval, Run, StaticStore};
+use crate::external::ExternalModules;
+use crate::{intrinsics, opcodes};
 
 /// Whether `body` contains only opcodes the stateless interpreter can execute
 /// with no observable side effects: value computation, local arrays, control

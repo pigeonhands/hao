@@ -1,7 +1,14 @@
 //! Run configuration: execution limits, host capabilities and the options bundle.
 
-use super::*;
+#[cfg(doc)]
+use super::{eval, run_method, StaticStore, VmError};
+use super::{StaticField, MAX_CALL_DEPTH};
+use crate::debug::DebugHook;
+use crate::external::ExternalModules;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsics};
+use crate::pinvoke::ExternHandler;
 use crate::purity::Purity;
+use crate::vm::{OnMissing, Vm};
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;

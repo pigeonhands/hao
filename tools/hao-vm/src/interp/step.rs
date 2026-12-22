@@ -1,8 +1,17 @@
 //! One instruction's built-in semantics, and the branch/compare helpers it uses.
 
-use super::*;
+use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::prelude::well_known::SystemType;
+
+use super::{
+    boxing, casts, constrained, delegates, faults, field_receiver, indirect, route, static_fields,
+    Ctx, Limit, StaticStore, Step, VmReport,
+};
+use crate::emul::Emulator;
 use crate::emul::{compare, Comparison, Fault};
+use crate::value::Value;
 use crate::vm_string::VmString;
+use crate::{intrinsics, opcodes};
 
 /// Executes one instruction's default semantics over the machine state (`emu`)
 /// and the run context (`ctx`), returning the [`Step`] the driver takes next.

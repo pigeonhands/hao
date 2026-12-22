@@ -8,8 +8,15 @@
 use hao::prelude::well_known::{ObjectMethod, WellKnownMethod};
 use hao::prelude::TypeSig;
 
-use super::*;
+use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
+
+use super::{
+    collect_charges, delegates, dispatch, finish_all, route, CallEval, Ctx, Instantiation, RunCtx,
+    Step,
+};
+use crate::emul::Emulator;
 use crate::intrinsics::{Invoked, Thrown};
+use crate::value::Value;
 
 /// What a callback borrows from the run the intrinsic was called in.
 pub(crate) struct Reentry<'c> {

@@ -7,11 +7,11 @@ use hao::prelude::well_known::WellKnownMethod;
 
 use super::Limit;
 #[cfg(doc)]
-use super::{run_method_explained, Host, OnMissing, Run, VmLimits};
+use super::{run_method_explained, Host, Run, VmLimits};
 use crate::purity::Impurity;
 use crate::value::Value;
 #[cfg(doc)]
-use crate::{Intrinsic, Purity, Vm};
+use crate::{Intrinsic, OnMissing, Purity, Vm};
 
 /// What the interpreter collected about why a run produced no foldable value.
 #[derive(Debug, Default, Clone)]

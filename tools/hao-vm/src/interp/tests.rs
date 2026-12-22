@@ -1,4 +1,5 @@
 use super::*;
+use crate::intrinsics::DefaultIntrinsics;
 use crate::value::FloatWidth;
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::dotnet::signature::TypeSig;

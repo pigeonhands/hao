@@ -1,6 +1,19 @@
 //! Calls into in-module methods and constructors, and the field/method resolution they share.
 
-use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hao::dotnet::entries::{Entry, Field, Method};
+use hao::dotnet::il::{Instruction, MemberToken, Operand};
+
+use super::{
+    refuse_impure, run_frame_with, Exit, FrameSetup, Instantiation, Limit, RunCaches, RunCtx,
+    StaticField, Suspended,
+};
+use crate::emul::Emulator;
+use crate::external::ExternalModules;
+use crate::pinvoke::{ExternCall, ExternOutcome};
+use crate::value::{Object, ObjectState, Value};
 
 /// The field a field instruction's operand refers to: a FieldDef, or a
 /// MemberRef to a field of an in-module type, as the IL of a generic type

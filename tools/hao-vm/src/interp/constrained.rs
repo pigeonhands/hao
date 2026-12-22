@@ -14,7 +14,10 @@ use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::TypeName;
 
-use super::*;
+use super::{boxing, callee_method, dispatch, indirect, step, Ctx, StaticStore, Step};
+use crate::emul::Emulator;
+use crate::value::Value;
+use crate::vm::OpCodeHandle;
 
 /// Whether `ty` is a value type; `None` when that isn't known here (a
 /// generic parameter the frame has no argument for, or a type of an assembly

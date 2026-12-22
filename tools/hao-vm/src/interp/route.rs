@@ -1,9 +1,20 @@
 //! Where a call goes: the `call`, `callvirt` and `calli` routing shared by
 //! the step and by intrinsics that call back into the interpreter.
 
-use super::*;
+use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::prelude::well_known::{SystemType, WellKnown, WellKnownMethod};
+
+use super::{
+    base_constructor, construct, delegates, dispatch, invoke, reentry, refuse_impure,
+    unmodeled_callee, CallEval, CallSite, Ctx, StaticField, StaticStore, Step, Suspended, VmReport,
+    VmWarning,
+};
+use crate::emul::Emulator;
 use crate::intrinsics::Invoked;
+use crate::intrinsics::{self, Intrinsic, IntrinsicCall};
 use crate::purity::has_effect_or_reads_environment;
+use crate::purity::Impurity;
+use crate::value::Value;
 use reentry::Reentry;
 
 /// A `call`, `callvirt` or `calli`: through a delegate or function pointer
@@ -149,8 +160,8 @@ pub(super) fn dispatch_new(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx
             depth,
             generics,
         };
-        let ask = route::Ask::Construct;
-        let asked = route::ask_intrinsic(ask, method, insn, call, reentry, true);
+        let ask = Ask::Construct;
+        let asked = ask_intrinsic(ask, method, insn, call, reentry, true);
         if let Some(step) = asked.finish(emu, pending, run.report) {
             return step;
         }
@@ -249,9 +260,7 @@ pub(super) fn ask_intrinsic<'c>(
     let first_copied = base + usize::from(receiver);
     // A member of a modeled BCL base works on the instance's BCL part.
     // `System.Object`'s members are about the instance itself.
-    if receiver
-        && method.declaring() != hao::prelude::well_known::WellKnown::System(SystemType::Object)
-    {
+    if receiver && method.declaring() != WellKnown::System(SystemType::Object) {
         let bcl_part = match call.emu.stack.get(base) {
             Some(Value::Object(object)) => object.borrow().native_base.clone(),
             _ => None,

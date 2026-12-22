@@ -9,31 +9,20 @@
 //!
 //! [`VmOptions`] carries what a run may do: its limits, the [`Host`] that
 //! answers for the BCL, the environment, a debugger and native calls, the
-//! [`Vm`] of opcode handles, and its [`Purity`].
+//! [`Vm`](crate::Vm) of opcode handles, and its [`Purity`].
 //! [`VmReport`] is what a run did, and [`VmError`] why it gave no value.
 //!
 //! [`is_interpretable`] is a cheap check, made before a run, that a body
 //! uses no static field; [`Vm::can_run`](crate::Vm::can_run) is the check
 //! against a set of allowed opcodes.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use hao::dotnet::il::Instruction;
 
-use hao::dotnet::entries::{Entry, Field, Method};
-use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
-
-use crate::debug::DebugHook;
 use crate::emul::Emulator;
-use crate::external::ExternalModules;
-use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
-use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 use crate::purity::{Impurity, Purity};
 use crate::statics::TypeInit;
 pub use crate::statics::{StaticField, StaticStore};
-use crate::value::{Object, ObjectState, Value};
-use crate::vm::{OnMissing, OpCodeHandle, Vm};
-use crate::{intrinsics, opcodes};
-use hao::prelude::well_known::{SystemType, WellKnownMethod};
+use crate::value::Value;
 
 mod base_constructor;
 mod boxing;
