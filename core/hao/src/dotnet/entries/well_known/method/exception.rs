@@ -36,8 +36,13 @@ pub enum ExceptionDispatchInfoMethod {
 /// `(string, Exception)`. The single string is the message, except on
 /// `ArgumentNullException`, `ArgumentOutOfRangeException` and
 /// `ObjectDisposedException`, where it names the parameter or object.
+///
+/// A type with more constructors lists them in braces after its group; each
+/// is named as the [`ExceptionConstructorKind`] it is.
 macro_rules! exception_constructors {
-    ($($ty:ident => $group:ident),* $(,)?) => {$(
+    ($($ty:ident => $group:ident $({
+        $(#[sig($($extra_sig:tt)*)] $extra:ident),* $(,)?
+    })?),* $(,)?) => {$(
         #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
         #[allow(non_camel_case_types, missing_docs)]
@@ -49,6 +54,7 @@ macro_rules! exception_constructors {
             NewMessage,
             #[sig(ctor ".ctor" (string, { SystemType::Exception }) -> void)]
             NewInner,
+            $($(#[sig($($extra_sig)*)] $extra,)*)?
         }
 
         impl From<$group> for ExceptionConstructorKind {
@@ -57,6 +63,7 @@ macro_rules! exception_constructors {
                     $group::New => Self::New,
                     $group::NewMessage => Self::NewMessage,
                     $group::NewInner => Self::NewInner,
+                    $($($group::$extra => Self::$extra,)*)?
                 }
             }
         }
@@ -86,7 +93,9 @@ macro_rules! exception_constructors {
 
         impl ExceptionConstructor {
             /// The catalog method for this constructor, or `None` when the catalog
-            /// has no constructors for `exception`.
+            /// has no such constructor for `exception` (its type isn't cataloged,
+            /// or it lacks that overload, as `InvalidOperationException` has no
+            /// parameter-name constructor).
             pub fn method(self) -> Option<WellKnownMethod> {
                 use ExceptionConstructorKind as K;
                 Some(match self.exception {
@@ -94,12 +103,21 @@ macro_rules! exception_constructors {
                         K::New => ExceptionMethod::New,
                         K::NewMessage => ExceptionMethod::NewMessage,
                         K::NewInner => ExceptionMethod::NewInner,
+                        K::NewMessageParamName
+                        | K::NewMessageParamNameInner
+                        | K::NewParamNameMessage
+                        | K::NewParamNameValueMessage => return None,
                     }),
-                    $(SystemType::$ty => WellKnownMethod::$ty(match self.kind {
-                        K::New => $group::New,
-                        K::NewMessage => $group::NewMessage,
-                        K::NewInner => $group::NewInner,
-                    }),)*
+                    $(SystemType::$ty => WellKnownMethod::$ty(
+                        #[allow(unreachable_patterns)] // a type may have every overload
+                        match self.kind {
+                            K::New => $group::New,
+                            K::NewMessage => $group::NewMessage,
+                            K::NewInner => $group::NewInner,
+                            $($(K::$extra => $group::$extra,)*)?
+                            _ => return None,
+                        }
+                    ),)*
                     _ => return None,
                 })
             }
@@ -117,7 +135,8 @@ pub struct ExceptionConstructor {
     pub kind: ExceptionConstructorKind,
 }
 
-/// The constructors every BCL exception type has.
+/// The constructors of BCL exception types: the first three every type has,
+/// the rest only the argument exceptions (and `ObjectDisposedException`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ExceptionConstructorKind {
     /// `()`: the type's default message.
@@ -128,14 +147,38 @@ pub enum ExceptionConstructorKind {
     NewMessage,
     /// `(string message, Exception inner)`.
     NewInner,
+    /// `(string message, string paramName)`: `ArgumentException`.
+    NewMessageParamName,
+    /// `(string message, string paramName, Exception inner)`: `ArgumentException`.
+    NewMessageParamNameInner,
+    /// `(string paramName, string message)`: `ArgumentNullException` and
+    /// `ArgumentOutOfRangeException`; `(string objectName, string message)` on
+    /// `ObjectDisposedException`.
+    NewParamNameMessage,
+    /// `(string paramName, object actualValue, string message)`:
+    /// `ArgumentOutOfRangeException`.
+    NewParamNameValueMessage,
 }
 
 exception_constructors! {
     SystemException => SystemExceptionMethod,
     AggregateException => AggregateExceptionMethod,
-    ArgumentException => ArgumentExceptionMethod,
-    ArgumentNullException => ArgumentNullExceptionMethod,
-    ArgumentOutOfRangeException => ArgumentOutOfRangeExceptionMethod,
+    ArgumentException => ArgumentExceptionMethod {
+        #[sig(ctor ".ctor" (string, string) -> void)]
+        NewMessageParamName,
+        #[sig(ctor ".ctor" (string, string, { SystemType::Exception }) -> void)]
+        NewMessageParamNameInner,
+    },
+    ArgumentNullException => ArgumentNullExceptionMethod {
+        #[sig(ctor ".ctor" (string, string) -> void)]
+        NewParamNameMessage,
+    },
+    ArgumentOutOfRangeException => ArgumentOutOfRangeExceptionMethod {
+        #[sig(ctor ".ctor" (string, string) -> void)]
+        NewParamNameMessage,
+        #[sig(ctor ".ctor" (string, object, string) -> void)]
+        NewParamNameValueMessage,
+    },
     InvalidOperationException => InvalidOperationExceptionMethod,
     NotSupportedException => NotSupportedExceptionMethod,
     NotImplementedException => NotImplementedExceptionMethod,
@@ -147,5 +190,8 @@ exception_constructors! {
     OverflowException => OverflowExceptionMethod,
     DivideByZeroException => DivideByZeroExceptionMethod,
     TimeoutException => TimeoutExceptionMethod,
-    ObjectDisposedException => ObjectDisposedExceptionMethod,
+    ObjectDisposedException => ObjectDisposedExceptionMethod {
+        #[sig(ctor ".ctor" (string, string) -> void)]
+        NewParamNameMessage,
+    },
 }

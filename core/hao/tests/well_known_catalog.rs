@@ -236,6 +236,33 @@ fn every_modeled_exception_type_has_its_constructors() {
             FormatExceptionMethod::NewMessage
         ))
     );
+    // The argument exceptions' name-taking overloads: only on the types that
+    // have them.
+    use hao::dotnet::entries::well_known::ArgumentOutOfRangeExceptionMethod;
+    let out_of_range = module
+        .import_well_known_method(ArgumentOutOfRangeExceptionMethod::NewParamNameValueMessage)
+        .unwrap();
+    assert_eq!(out_of_range.method_sig().unwrap().params.len(), 3);
+    let ctor = ExceptionConstructor::try_from(out_of_range.well_known_method().unwrap()).unwrap();
+    assert_eq!(
+        ctor,
+        ExceptionConstructor {
+            exception: SystemType::ArgumentOutOfRangeException,
+            kind: ExceptionConstructorKind::NewParamNameValueMessage,
+        }
+    );
+    assert_eq!(
+        ctor.method(),
+        Some(WellKnownMethod::ArgumentOutOfRangeException(
+            ArgumentOutOfRangeExceptionMethod::NewParamNameValueMessage
+        ))
+    );
+    let missing = ExceptionConstructor {
+        exception: SystemType::InvalidOperationException,
+        kind: ExceptionConstructorKind::NewParamNameMessage,
+    };
+    assert_eq!(missing.method(), None);
+
     let base = ExceptionConstructor::try_from(WellKnownMethod::Exception(ExceptionMethod::New));
     assert_eq!(base.map(|c| c.exception), Ok(SystemType::Exception));
     assert!(ExceptionConstructor::try_from(WellKnownMethod::Exception(
