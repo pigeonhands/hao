@@ -2,6 +2,9 @@
 
 use std::io::ErrorKind;
 
+#[allow(dead_code)]
+pub mod program;
+
 /// Runs `assembly_bytes` under `dotnet` as `<name>.dll` and returns what it
 /// printed, or `None` when `dotnet` isn't installed (the caller skips).
 /// Panics when the program fails.
