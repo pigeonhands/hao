@@ -15,14 +15,20 @@
 //! | a class, `string`, `object`, an array, `T*`, `ref T`, a function pointer | `Pointer` |
 //! | an enum | its underlying integer |
 //! | a struct | a [`native::Struct`] of its instance fields, in order |
+//! | `Int128`, `UInt128` | a struct of two `U64`, aligned to 16 bytes |
 //!
 //! [`TypeSig::native_type`] gives one type's.
 //!
 //! # Struct layouts
 //!
-//! A struct is laid out as the runtime lays it out, which for a sequential
-//! struct of these types is how C does. What `StructLayout` and
-//! `FieldOffset` change is described too:
+//! A struct is described with its *managed* layout: the one the runtime
+//! gives it in memory, which is what compiled managed code takes and
+//! returns. It is not the layout a P/Invoke marshals the struct to, where
+//! `LayoutKind.Sequential` keeps the declared order whatever the fields are
+//! and a `bool` or `char` can change size. The two are the same for a
+//! sequential struct with no object reference in it, which is laid out as C
+//! lays out its fields (a `bool` one byte, a `char` two). What
+//! `StructLayout` and `FieldOffset` change is described too:
 //!
 //! | Declaration | Native struct |
 //! |---|---|
@@ -33,21 +39,58 @@
 //!
 //! A `Pack` that caps no field's alignment and offsets that are where the
 //! fields fall anyway add nothing: such a struct is the plain one of its
-//! fields. A sequential struct of object references and other pointer-sized
-//! fields is laid out by the runtime, which ignores its `Pack` and `Size`.
+//! fields.
 //!
-//! A layout the runtime chooses itself, or one a native struct can't
-//! express, fails with [`HaoError::NotNative`] rather than describing the
-//! struct wrongly:
+//! ## A struct holding an object reference
+//!
+//! The runtime chooses the field order of a struct that holds an object
+//! reference (a class, `string`, `object` or array field, its own or a
+//! nested struct's) and declares no explicit layout, and ignores its `Pack`
+//! and `Size`:
+//!
+//! 1. the object references, in declared order;
+//! 2. the other fields that aren't structs, from the largest to the smallest
+//!    and in declared order among those of one size: pointers and `ref`
+//!    fields with the 8-byte ones, an enum by its underlying integer;
+//! 3. the fields that are structs, in declared order, each at its own
+//!    alignment.
+//!
+//! The native struct keeps the fields in declared order and
+//! [places](native::StructBuilder::field_at) each where the runtime does:
+//!
+//! | Declaration | Offsets |
+//! |---|---|
+//! | `struct { long a; object o; }` | `o` 0, `a` 8 |
+//! | `struct { float f; string s; byte b; int i; short sh; }` | `s` 0, `f` 8, `i` 12, `sh` 16, `b` 18 |
+//! | `struct { byte b; Ints inner; object o; long l; }` | `o` 0, `l` 8, `b` 16, `inner` 20 |
+//!
+//! A `ref` field alone doesn't do this: a `ref struct` with no object
+//! reference is sequential, and its `Pack` and `Size` count.
+//!
+//! ## Layouts with no native struct
+//!
+//! A layout the runtime chooses in a way not described here, or one a
+//! native struct can't express, fails with [`HaoError::NotNative`] rather
+//! than describing the struct wrongly:
 //!
 //! - an auto-layout struct with more than one field;
-//! - a sequential struct that holds an object reference next to fields that
-//!   aren't pointer-sized (the runtime reorders such a struct's fields);
 //! - a `Size` that makes the struct larger than its fields, or that ends it
 //!   short of a multiple of its alignment (the runtime gives it exactly
 //!   `Size` bytes, and a native struct has only the size of its fields);
 //! - a `Pack` that isn't a power of two up to 128, or an explicit-layout
-//!   field with no offset, neither of which the runtime loads.
+//!   field with no offset, neither of which the runtime loads;
+//! - `Vector64<T>`, `Vector128<T>`, `Vector256<T>` and `Vector512<T>`, which
+//!   the runtime passes and returns in memory whatever their size, and
+//!   `System.Numerics.Vector<T>`, whose size is the processor's widest
+//!   vector; a struct with one as a field fails too.
+//!
+//! `System.Numerics`' `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Plane`
+//! and matrices are structs of `float`s to the runtime as well, and are
+//! described from their fields.
+//!
+//! `Int128` and `UInt128` are described without their definition being
+//! loaded, as the 64-bit runtime of .NET 8 and later lays them out; on a
+//! 32-bit target they fail.
 //!
 //! The sizes are this process's: a pointer's, and a `double`'s alignment,
 //! are the host's.
@@ -68,6 +111,52 @@
 //! register fails with [`HaoError::NotNative`], because a native signature
 //! returns it in the register. Elsewhere a member function is called as the
 //! C function with `this` as its first argument.
+//!
+//! Two more managed signatures fail, because the runtime calls them in a way
+//! no native signature says:
+//!
+//! - any managed method on 32-bit x86, where the runtime's own convention
+//!   passes the first two integer arguments in `ecx` and `edx` and pushes
+//!   the rest from left to right (an unmanaged signature there has the
+//!   convention it names: `cdecl`, `stdcall`, `thiscall` or `fastcall`);
+//! - on x86-64 System V, a method with an argument aligned to 16 bytes (an
+//!   `Int128`, or a struct holding one) that is passed on the stack after
+//!   another stack argument: the runtime puts it at the next 8 bytes, a
+//!   native signature at the next multiple of 16. In registers, or as the
+//!   first stack argument, it is described.
+//!
+//! ## Mono
+//!
+//! The layouts and signatures are CoreCLR's, and the struct layouts above
+//! are the ones it was measured to use; Mono's own choices (for a struct
+//! holding an object reference in particular) aren't described. One
+//! difference in how Mono calls a method is known and can't be told from a
+//! signature alone: a *static* method that returns a struct through a hidden
+//! pointer and whose first parameter is an object reference takes that
+//! first argument before the hidden pointer, as an instance method takes
+//! `this`. For such a method on Mono, build the signature again with the
+//! flag set:
+//!
+//! ```
+//! use native::{Signature, Struct, Type};
+//!
+//! /// `described` with its first argument before the hidden return pointer.
+//! fn first_argument_before_hidden_return(described: &Signature) -> native::Result<Signature> {
+//!     Signature::builder()
+//!         .conv(described.conv())
+//!         .args(described.args().iter().cloned())
+//!         .ret(described.ret().clone())
+//!         .this_before_hidden_return()
+//!         .build()
+//! }
+//!
+//! // `static Big Lookup(object key, int index)`, as `native_signature` describes it.
+//! let big = Struct::builder().fields(vec![Type::I64; 3]).build();
+//! let described = Signature::builder().args([Type::Pointer, Type::I32]).ret(big).build().unwrap();
+//! assert!(!described.this_before_hidden_return());
+//! let on_mono = first_argument_before_hidden_return(&described).unwrap();
+//! assert!(on_mono.this_before_hidden_return());
+//! ```
 //!
 //! A generic struct is laid out with its type arguments. A method of a
 //! generic type or a generic method, whose own signature uses type
@@ -108,7 +197,7 @@
 //! assert_eq!(native.ret(), &Type::Void);
 //! ```
 
-use native::abi::{CallPlan, Flavor, RetPlan};
+use native::abi::{CallPlan, Flavor, Loc, RetPlan};
 use native::{CallConv, DataModel, Signature, Struct, StructBuilder, Type};
 
 use crate::dotnet::entries::type_sig_name::type_sig_full_name;
@@ -180,13 +269,16 @@ impl MethodSig {
             args.push(param.native_type()?);
         }
         let conv = match self.calling_convention {
-            CallingConvention::Default | CallingConvention::C => {
-                if is_x86 && self.calling_convention == CallingConvention::C {
-                    CallConv::Cdecl
-                } else {
-                    platform_convention
-                }
+            // A managed method. On 32-bit x86 its arguments go in `ecx` and
+            // `edx` and then on the stack from left to right.
+            CallingConvention::Default if is_x86 => {
+                return Err(not_native(
+                    "a managed method on 32-bit x86 is called with the runtime's own convention, which a native signature can't name",
+                ));
             }
+            CallingConvention::Default => platform_convention,
+            CallingConvention::C if is_x86 => CallConv::Cdecl,
+            CallingConvention::C => platform_convention,
             CallingConvention::StdCall if is_x86 => CallConv::Stdcall,
             CallingConvention::ThisCall if is_x86 => CallConv::Thiscall,
             CallingConvention::FastCall if is_x86 => CallConv::Fastcall,
@@ -230,7 +322,56 @@ impl MethodSig {
                 _ => return Err(not_native("its return value has no known place")),
             }
         }
+        if self.calling_convention == CallingConvention::Default {
+            self.check_stack_arguments(&signature, flavor, has_this)?;
+        }
         Ok(signature)
+    }
+
+    /// Fails when `signature`, this managed method's, puts a stack argument
+    /// somewhere other than the next 8 bytes, which is where the runtime puts
+    /// every stack argument: a native signature moves one aligned to 16 bytes
+    /// up to a multiple of 16.
+    fn check_stack_arguments(
+        &self,
+        signature: &Signature,
+        flavor: Flavor,
+        has_this: bool,
+    ) -> Result<()> {
+        if signature.conv() != CallConv::SysV64 {
+            return Ok(());
+        }
+        let plan = CallPlan::new(signature, flavor);
+        let mut next_free = 0;
+        for (index, argument) in plan.args.iter().enumerate() {
+            let on_stack = argument
+                .pieces()
+                .iter()
+                .filter_map(|piece| match piece.loc {
+                    Loc::Stack(at) => Some((at, at + u32::from(piece.size))),
+                    Loc::Gpr(_) | Loc::Sse(_) => None,
+                    _ => None,
+                });
+            let Some((start, end)) = on_stack.reduce(|(start, end), (piece_start, piece_end)| {
+                (start.min(piece_start), end.max(piece_end))
+            }) else {
+                continue;
+            };
+            if start != next_free {
+                let type_name = index
+                    .checked_sub(usize::from(has_this))
+                    .and_then(|param| self.params.get(param))
+                    .map(|param| type_sig_full_name(param, &|named| named.full_name()))
+                    .unwrap_or_default();
+                return Err(HaoError::NotNative {
+                    type_name,
+                    reason: "it is aligned to 16 bytes and passed on the stack after another argument, where the runtime puts it at the next 8 bytes and a native signature at the next 16"
+                        .to_owned(),
+                });
+            }
+            next_free = end.next_multiple_of(8);
+        }
+        Ok(())
     }
 }
 
@@ -373,6 +514,9 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
     if depth > MAX_NESTING {
         return Err(not_native("its fields nest too deeply".to_owned()));
     }
+    if let Some(runtime_defined) = runtime_defined(&type_name) {
+        return runtime_defined.map_err(|reason| not_native(reason.to_owned()));
+    }
     let definition = value_type.resolve().ok_or_else(|| {
         not_native(
             "its definition isn't loaded (load its assembly with the module's dependencies)"
@@ -426,22 +570,26 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
     }
     let host = DataModel::host();
     let pointer_size = Type::Pointer.layout(host).size;
-    let holds_reference = fields
+    let holds_object_reference = fields
         .iter()
-        .any(|field| holds_reference(field, generic_args, depth + 1));
-    if holds_reference && !is_explicit {
+        .any(|field| holds_reference(field, generic_args, depth + 1, References::Objects));
+    if holds_object_reference && !is_explicit {
         // The runtime lays such a struct out itself, whatever `Pack` and
         // `Size` it declares.
-        let all_pointer_sized = field_types
+        let is_reference: Vec<bool> = fields
             .iter()
-            .all(|ty| !matches!(ty, Type::Struct(_)) && ty.layout(host).size == pointer_size);
-        if !all_pointer_sized {
-            return Err(not_native(
-                "it holds an object reference among other fields, so the runtime chooses its field order"
-                    .to_owned(),
-            ));
+            .map(|field| is_object_reference(field, generic_args))
+            .collect();
+        let offsets = reference_first_offsets(&is_reference, &field_types, host);
+        let in_declared_order = Struct::builder().fields(&field_types).build();
+        if in_declared_order.layout(host).offsets == offsets {
+            return Ok(in_declared_order.into());
         }
-        return Ok(Struct::builder().fields(field_types).build().into());
+        let mut builder = Struct::builder();
+        for (offset, ty) in offsets.into_iter().zip(&field_types) {
+            builder = builder.field_at(offset, ty);
+        }
+        return Ok(builder.build().into());
     }
 
     let field_layouts: Vec<_> = field_types.iter().map(|ty| ty.layout(host)).collect();
@@ -479,7 +627,12 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
         }
     }
     let mut native_struct = builder.clone().build();
-    // A struct holding a reference is aligned for it, whatever its pack.
+    // An explicit-layout struct holding a reference is aligned for it,
+    // whatever its pack.
+    let holds_reference = is_explicit
+        && fields.iter().any(|field| {
+            holds_reference(field, generic_args, depth + 1, References::ObjectsAndRefs)
+        });
     if holds_reference && native_struct.layout(host).align < pointer_size {
         native_struct = builder.align(pointer_size).build();
     }
@@ -506,9 +659,25 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
     Ok(native_struct.into())
 }
 
-/// Whether a field of type `ty` holds an object reference the garbage
-/// collector tracks, itself or in a struct's fields.
-fn holds_reference(ty: &TypeSig, generic_args: &[TypeSig], depth: usize) -> bool {
+/// Which fields count as references.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum References {
+    /// Object references: what makes the runtime choose a sequential struct's
+    /// field order.
+    Objects,
+    /// Object references and `ref` fields: everything the garbage collector
+    /// tracks.
+    ObjectsAndRefs,
+}
+
+/// Whether a field of type `ty` holds a reference of the kind `references`
+/// names, itself or in a struct's fields.
+fn holds_reference(
+    ty: &TypeSig,
+    generic_args: &[TypeSig],
+    depth: usize,
+    references: References,
+) -> bool {
     if depth > MAX_NESTING {
         return false;
     }
@@ -525,15 +694,15 @@ fn holds_reference(ty: &TypeSig, generic_args: &[TypeSig], depth: usize) -> bool
                             .flags
                             .intersects(FieldFlags::Static | FieldFlags::Literal)
                     })
-                    .any(|field| holds_reference(&field.signature.ty, args, depth + 1))
+                    .any(|field| holds_reference(&field.signature.ty, args, depth + 1, references))
         })
     };
     match ty {
         TypeSig::Primitive(PrimitiveType::String | PrimitiveType::Object)
         | TypeSig::Class(_)
         | TypeSig::SzArray(_)
-        | TypeSig::Array { .. }
-        | TypeSig::ByRef(_) => true,
+        | TypeSig::Array { .. } => true,
+        TypeSig::ByRef(_) => references == References::ObjectsAndRefs,
         TypeSig::ValueType(value_type) => struct_holds_reference(value_type, &[]),
         TypeSig::GenericInst { generic, args } => match &**generic {
             TypeSig::ValueType(value_type) => {
@@ -547,12 +716,99 @@ fn holds_reference(ty: &TypeSig, generic_args: &[TypeSig], depth: usize) -> bool
         },
         TypeSig::Var(index) => generic_args
             .get(*index as usize)
-            .is_some_and(|arg| holds_reference(arg, &[], depth + 1)),
+            .is_some_and(|arg| holds_reference(arg, &[], depth + 1, references)),
         TypeSig::Pinned(inner) | TypeSig::Modified { ty: inner, .. } => {
-            holds_reference(inner, generic_args, depth)
+            holds_reference(inner, generic_args, depth, references)
         }
         TypeSig::Primitive(_) | TypeSig::Ptr(_) | TypeSig::FnPtr(_) | TypeSig::MVar(_) => false,
     }
+}
+
+/// Whether a field of type `ty` is itself an object reference.
+fn is_object_reference(ty: &TypeSig, generic_args: &[TypeSig]) -> bool {
+    match ty {
+        TypeSig::Primitive(PrimitiveType::String | PrimitiveType::Object)
+        | TypeSig::Class(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. } => true,
+        TypeSig::GenericInst { generic, .. } => !matches!(&**generic, TypeSig::ValueType(_)),
+        TypeSig::Var(index) => generic_args
+            .get(*index as usize)
+            .is_some_and(|arg| is_object_reference(arg, &[])),
+        TypeSig::Pinned(inner) | TypeSig::Modified { ty: inner, .. } => {
+            is_object_reference(inner, generic_args)
+        }
+        TypeSig::Primitive(_)
+        | TypeSig::ValueType(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::FnPtr(_)
+        | TypeSig::MVar(_) => false,
+    }
+}
+
+/// Where the runtime puts each field of a struct that holds an object
+/// reference and has no explicit layout: the object references first, then
+/// the other fields that aren't structs from the largest to the smallest,
+/// then the fields that are structs, each group in declared order and each
+/// field at its own alignment. `is_reference` and `field_types` describe the
+/// fields in declared order, and so do the offsets returned.
+fn reference_first_offsets(
+    is_reference: &[bool],
+    field_types: &[Type],
+    model: DataModel,
+) -> Vec<usize> {
+    let layouts: Vec<_> = field_types.iter().map(|ty| ty.layout(model)).collect();
+    // The group a field is placed in, and its place within the group.
+    let placement = |index: usize| {
+        if is_reference[index] {
+            (0, std::cmp::Reverse(0))
+        } else if matches!(field_types[index], Type::Struct(_)) {
+            (2, std::cmp::Reverse(0))
+        } else {
+            (1, std::cmp::Reverse(layouts[index].size))
+        }
+    };
+    let mut order: Vec<usize> = (0..field_types.len()).collect();
+    order.sort_by_key(|&index| placement(index));
+    let mut offsets = vec![0; field_types.len()];
+    let mut end = 0usize;
+    for index in order {
+        let offset = end.next_multiple_of(layouts[index].align.max(1));
+        offsets[index] = offset;
+        end = offset + layouts[index].size;
+    }
+    offsets
+}
+
+/// The native type of a value type the runtime lays out or passes by rules
+/// of its own, whatever fields it declares, or why it has none. `None` for
+/// every other type.
+fn runtime_defined(type_name: &str) -> Option<std::result::Result<Type, &'static str>> {
+    Some(match type_name {
+        "System.Int128" | "System.UInt128" => {
+            if cfg!(target_pointer_width = "64") {
+                // Two 64-bit halves, the lower first, aligned to 16 bytes.
+                Ok(Struct::builder()
+                    .fields([Type::U64, Type::U64])
+                    .align(16)
+                    .build()
+                    .into())
+            } else {
+                Err("a 128-bit integer's alignment on a 32-bit target isn't known")
+            }
+        }
+        "System.Runtime.Intrinsics.Vector64`1"
+        | "System.Runtime.Intrinsics.Vector128`1"
+        | "System.Runtime.Intrinsics.Vector256`1"
+        | "System.Runtime.Intrinsics.Vector512`1" => Err(
+            "a hardware vector: the runtime passes and returns it in memory whatever its size, which a native struct of its fields isn't",
+        ),
+        "System.Numerics.Vector`1" => Err(
+            "its size is that of the widest vector the processor has, which the runtime finds when it starts",
+        ),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

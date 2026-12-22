@@ -22,10 +22,21 @@ fn value_type(
     flags: TypeAttributes,
     fields: &[TypeSig],
 ) -> Entry<TypeDef> {
+    value_type_in(module, "Game", name, flags, fields)
+}
+
+/// [`value_type`] in `namespace`.
+fn value_type_in(
+    module: &mut Module,
+    namespace: &str,
+    name: &str,
+    flags: TypeAttributes,
+    fields: &[TypeSig],
+) -> Entry<TypeDef> {
     let base = module.corlib_type(SystemType::ValueType).unwrap();
     let ty = module.add_type(TypeDef::new(
         TypeAttributes::Public | flags,
-        "Game",
+        namespace,
         name,
         Some(base),
     ));
@@ -425,25 +436,338 @@ fn layouts_a_native_struct_cant_express_are_refused() {
     assert!(why.contains("no offset"), "{why}");
 }
 
+// The offsets below are the ones the 64-bit runtime gives the same
+// declarations: object references first, then the other fields from the
+// largest to the smallest, then the fields that are structs.
+
 #[test]
-fn a_struct_holding_a_reference_among_other_fields_is_refused() {
+#[cfg(target_pointer_width = "64")]
+fn a_struct_holding_a_reference_has_the_runtimes_field_order() {
     let mut module = module();
-    // All pointer-sized: the runtime's order changes nothing about passing it.
-    let handle = sequential(&mut module, "Handle", &[TypeSig::STRING, TypeSig::INT64]);
-    let signature = static_method(TypeSig::VOID, vec![by_value(&handle)])
-        .native_signature()
+    let by_ref = || TypeSig::ByRef(Box::new(TypeSig::INT32));
+    let mut layout = |name: &str, fields: &[TypeSig]| {
+        let ty = sequential(&mut module, name, fields);
+        size_align_offsets(&ty)
+    };
+
+    // struct { long a; object o; }
+    let fields = [TypeSig::INT64, TypeSig::OBJECT];
+    assert_eq!(layout("LongObject", &fields), (16, 8, vec![8, 0]));
+    // struct { string s; float f; }
+    let fields = [TypeSig::STRING, TypeSig::FLOAT32];
+    assert_eq!(layout("Named", &fields), (16, 8, vec![0, 8]));
+    // struct { double d; string s; long l; object o; }
+    let fields = [
+        TypeSig::FLOAT64,
+        TypeSig::STRING,
+        TypeSig::INT64,
+        TypeSig::OBJECT,
+    ];
+    assert_eq!(layout("TwoOfEach", &fields), (32, 8, vec![16, 0, 24, 8]));
+    // struct { float f; string s; byte b; int i; short sh; }
+    let fields = [
+        TypeSig::FLOAT32,
+        TypeSig::STRING,
+        TypeSig::BYTE,
+        TypeSig::INT32,
+        TypeSig::INT16,
+    ];
+    assert_eq!(layout("Mixed", &fields), (24, 8, vec![8, 0, 18, 12, 16]));
+    // struct { float f; object o; double d; object o2; short sh; long l; byte b; int i; }
+    let fields = [
+        TypeSig::FLOAT32,
+        TypeSig::OBJECT,
+        TypeSig::FLOAT64,
+        TypeSig::OBJECT,
+        TypeSig::INT16,
+        TypeSig::INT64,
+        TypeSig::BYTE,
+        TypeSig::INT32,
+    ];
+    assert_eq!(
+        layout("EverySize", &fields),
+        (48, 8, vec![32, 0, 16, 8, 40, 24, 42, 36])
+    );
+    // struct { int* p; object o; nint n; byte b; delegate*<void> f; }
+    let fields = [
+        TypeSig::Ptr(Box::new(TypeSig::INT32)),
+        TypeSig::OBJECT,
+        TypeSig::NATIVE_INT,
+        TypeSig::BYTE,
+        TypeSig::FnPtr(Box::new(MethodSig::new_static(TypeSig::VOID, vec![]))),
+    ];
+    assert_eq!(layout("Pointers", &fields), (40, 8, vec![8, 0, 16, 32, 24]));
+    // ref struct { long a; ref int r; object o; int i; }: a `ref` field is
+    // placed as a pointer, not as an object reference.
+    let fields = [TypeSig::INT64, by_ref(), TypeSig::OBJECT, TypeSig::INT32];
+    assert_eq!(layout("RefAndObject", &fields), (32, 8, vec![8, 16, 0, 24]));
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn struct_fields_follow_the_others_around_a_reference() {
+    let mut module = module();
+    let ints = sequential(&mut module, "Ints", &[TypeSig::INT32, TypeSig::INT32]);
+    let bytes = sequential(
+        &mut module,
+        "Bytes3",
+        &[TypeSig::BYTE, TypeSig::BYTE, TypeSig::BYTE],
+    );
+    let holder = sequential(&mut module, "Holder", &[TypeSig::INT64, TypeSig::OBJECT]);
+    let pair = sequential(&mut module, "Pair`1", &[TypeSig::Var(0), TypeSig::INT64]);
+    let pair_of = |argument: TypeSig| TypeSig::GenericInst {
+        generic: Box::new(by_value(&pair)),
+        args: vec![argument],
+    };
+    let mut layout = |name: &str, fields: &[TypeSig]| {
+        let ty = sequential(&mut module, name, fields);
+        size_align_offsets(&ty)
+    };
+
+    // struct { byte b; Ints inner; object o; long l; }
+    let fields = [
+        TypeSig::BYTE,
+        by_value(&ints),
+        TypeSig::OBJECT,
+        TypeSig::INT64,
+    ];
+    assert_eq!(layout("IntsLast", &fields), (32, 8, vec![16, 20, 0, 8]));
+    // struct { Bytes3 t; object o; short s; byte x; }
+    let fields = [
+        by_value(&bytes),
+        TypeSig::OBJECT,
+        TypeSig::INT16,
+        TypeSig::BYTE,
+    ];
+    assert_eq!(layout("BytesLast", &fields), (16, 8, vec![11, 0, 8, 10]));
+    // A reference in a nested struct counts.
+    // struct { Holder h; long z; }
+    let fields = [by_value(&holder), TypeSig::INT64];
+    assert_eq!(layout("HolderLast", &fields), (24, 8, vec![8, 0]));
+    // struct { byte b; Holder h; byte c; }
+    let fields = [TypeSig::BYTE, by_value(&holder), TypeSig::BYTE];
+    assert_eq!(layout("BytesThenHolder", &fields), (24, 8, vec![0, 8, 1]));
+    // struct { Holder h; long z; object o; int i; }
+    let fields = [
+        by_value(&holder),
+        TypeSig::INT64,
+        TypeSig::OBJECT,
+        TypeSig::INT32,
+    ];
+    assert_eq!(
+        layout("HolderAndObject", &fields),
+        (40, 8, vec![24, 8, 0, 16])
+    );
+    // struct { Pair<object> p; int i; Pair<int> q; }
+    let fields = [
+        pair_of(TypeSig::OBJECT),
+        TypeSig::INT32,
+        pair_of(TypeSig::INT32),
+    ];
+    assert_eq!(layout("Pairs", &fields), (40, 8, vec![8, 0, 24]));
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_ref_field_alone_leaves_a_struct_sequential() {
+    let mut module = module();
+    let by_ref = || TypeSig::ByRef(Box::new(TypeSig::INT32));
+    // ref struct { int x; ref int r; long l; }
+    let fields = [TypeSig::INT32, by_ref(), TypeSig::INT64];
+    let plain = sequential(&mut module, "RefInOrder", &fields);
+    assert_eq!(size_align_offsets(&plain), (24, 8, vec![0, 8, 16]));
+    // [StructLayout(LayoutKind.Sequential, Pack = 1)] ref struct { byte b; ref int r; int i; }
+    let fields = in_order([TypeSig::BYTE, by_ref(), TypeSig::INT32]);
+    let layout = TypeAttributes::SequentialLayout;
+    let packed = declared(&mut module, "RefPack1", layout, 1, 0, &fields);
+    assert_eq!(size_align_offsets(&packed), (13, 1, vec![0, 1, 9]));
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn a_struct_holding_a_reference_is_passed_by_its_runtime_layout() {
+    let mut module = module();
+    // struct { double d; object o; }: the reference is the first 8 bytes.
+    let fields = [TypeSig::FLOAT64, TypeSig::OBJECT];
+    let double_object = sequential(&mut module, "DoubleObject", &fields);
+    let signature = static_method(TypeSig::VOID, vec![by_value(&double_object)])
+        .signature
+        .native_signature_for(CallConv::SysV64, Flavor::Unix)
         .unwrap();
-    let expected = Struct::builder().fields([Type::Pointer, Type::I64]).build();
-    assert_eq!(signature.args(), [Type::from(expected)]);
+    let plan = CallPlan::new(&signature, Flavor::Unix);
+    let pieces: Vec<(u32, Loc)> = plan.args[0]
+        .pieces()
+        .iter()
+        .map(|piece| (piece.offset, piece.loc))
+        .collect();
+    assert_eq!(pieces, [(0, Loc::Gpr(0)), (8, Loc::Sse(0))]);
+}
 
-    let named = sequential(&mut module, "Named", &[TypeSig::STRING, TypeSig::FLOAT32]);
-    let why = refusal(static_method(TypeSig::VOID, vec![by_value(&named)]).native_signature());
-    assert!(why.contains("object reference"), "{why}");
+/// `System.Int128`, as a reference to the core library's.
+fn int128(module: &mut Module) -> TypeSig {
+    TypeSig::ValueType(module.corlib_type("System.Int128").unwrap())
+}
 
-    // A reference in a nested struct counts too.
-    let outer = sequential(&mut module, "Outer", &[by_value(&named), TypeSig::FLOAT32]);
-    let why = refusal(static_method(TypeSig::VOID, vec![by_value(&outer)]).native_signature());
-    assert!(why.contains("object reference"), "{why}");
+// As the 64-bit runtime of .NET 8 and later has them: `Unsafe.SizeOf<T>()`,
+// and the offset of a field after a `byte`.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_128_bit_integer_is_aligned_to_16_bytes() {
+    let mut module = module();
+    for name in ["System.Int128", "System.UInt128"] {
+        // No definition is loaded: the layout is the runtime's own.
+        let ty = TypeSig::ValueType(module.corlib_type(name).unwrap());
+        let Type::Struct(native_struct) = ty.native_type().unwrap() else {
+            panic!("{name} is a struct");
+        };
+        let layout = native_struct.layout(DataModel::host());
+        assert_eq!((layout.size, layout.align), (16, 16), "{name}");
+        assert_eq!(native_struct.fields(), [Type::U64, Type::U64], "{name}");
+    }
+    let int128 = int128(&mut module);
+    // struct { byte b; Int128 v; }
+    let after_a_byte = sequential(&mut module, "ByteInt128", &[TypeSig::BYTE, int128.clone()]);
+    assert_eq!(size_align_offsets(&after_a_byte), (32, 16, vec![0, 16]));
+    // struct { long a; Int128 v; }
+    let after_a_long = sequential(&mut module, "LongInt128", &[TypeSig::INT64, int128.clone()]);
+    assert_eq!(size_align_offsets(&after_a_long), (32, 16, vec![0, 16]));
+    // struct { Int128 v; object o; byte b; }
+    let fields = [int128, TypeSig::OBJECT, TypeSig::BYTE];
+    let with_object = sequential(&mut module, "Int128Object", &fields);
+    assert_eq!(size_align_offsets(&with_object), (32, 16, vec![16, 0, 8]));
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn a_128_bit_integer_is_passed_in_two_registers_or_refused_on_the_stack() {
+    let mut module = module();
+    let int128 = int128(&mut module);
+    let sysv = |ret: TypeSig, params: Vec<TypeSig>| {
+        static_method(ret, params)
+            .signature
+            .native_signature_for(CallConv::SysV64, Flavor::Unix)
+    };
+
+    // (long, Int128): the second and third registers; returned in two.
+    let signature = sysv(int128.clone(), vec![TypeSig::INT64, int128.clone()]).unwrap();
+    let plan = CallPlan::new(&signature, Flavor::Unix);
+    let locations: Vec<Loc> = plan.args[1]
+        .pieces()
+        .iter()
+        .map(|piece| piece.loc)
+        .collect();
+    assert_eq!(locations, [Loc::Gpr(1), Loc::Gpr(2)]);
+    assert!(matches!(plan.ret, RetPlan::Regs(_)), "{:?}", plan.ret);
+
+    // With one register left it goes on the stack whole, where the first
+    // stack argument is aligned either way.
+    let mut params = vec![TypeSig::INT64; 5];
+    params.extend([int128.clone(), TypeSig::INT64]);
+    let signature = sysv(TypeSig::VOID, params).unwrap();
+    let plan = CallPlan::new(&signature, Flavor::Unix);
+    assert_eq!(first_location(&plan, 5), Loc::Stack(0));
+    assert_eq!(first_location(&plan, 6), Loc::Gpr(5));
+
+    // After a stack argument the runtime puts it at the next 8 bytes, where
+    // a native signature would skip to a multiple of 16.
+    let mut params = vec![TypeSig::INT64; 7];
+    params.push(int128.clone());
+    let why = refusal(sysv(TypeSig::VOID, params));
+    assert!(why.starts_with("System.Int128: "), "{why}");
+    assert!(why.contains("stack"), "{why}");
+}
+
+#[test]
+fn hardware_vectors_are_refused() {
+    let mut module = module();
+    let vector = |module: &mut Module, namespace: &str, name: &str| {
+        // Declared as the core library declares them: 64-bit integer fields.
+        let fields = [TypeSig::UINT64, TypeSig::UINT64];
+        let layout = TypeAttributes::SequentialLayout;
+        let ty = value_type_in(module, namespace, name, layout, &fields);
+        TypeSig::GenericInst {
+            generic: Box::new(by_value(&ty)),
+            args: vec![TypeSig::FLOAT32],
+        }
+    };
+    for name in ["Vector64`1", "Vector128`1", "Vector256`1", "Vector512`1"] {
+        let vector = vector(&mut module, "System.Runtime.Intrinsics", name);
+        let why = refusal(static_method(TypeSig::VOID, vec![vector.clone()]).native_signature());
+        assert!(why.contains("hardware vector"), "{why}");
+        let why = refusal(static_method(vector.clone(), vec![]).native_signature());
+        assert!(why.contains("hardware vector"), "{why}");
+        // As a field too.
+        let holder = sequential(&mut module, &format!("Holds{name}"), &[vector]);
+        let why = refusal(static_method(TypeSig::VOID, vec![by_value(&holder)]).native_signature());
+        assert!(why.contains("hardware vector"), "{why}");
+    }
+    let sized_by_the_processor = vector(&mut module, "System.Numerics", "Vector`1");
+    let why =
+        refusal(static_method(TypeSig::VOID, vec![sized_by_the_processor]).native_signature());
+    assert!(why.contains("processor"), "{why}");
+}
+
+// `System.Numerics`' fixed-size vectors are structs of floats to the runtime
+// too: it passes `Vector2` in one SSE register, `Vector3`, `Vector4` and
+// `Quaternion` in two, and returns them the same way.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn the_fixed_size_numerics_vectors_are_structs_of_floats() {
+    let mut module = module();
+    for (name, count, registers) in [("Vector2", 2, 1), ("Vector3", 3, 2), ("Vector4", 4, 2)] {
+        let fields = vec![TypeSig::FLOAT32; count];
+        let layout = TypeAttributes::SequentialLayout;
+        let ty = value_type_in(&mut module, "System.Numerics", name, layout, &fields);
+        let signature = static_method(by_value(&ty), vec![by_value(&ty)])
+            .signature
+            .native_signature_for(CallConv::SysV64, Flavor::Unix)
+            .unwrap();
+        assert_eq!(signature.args(), [floats(count)]);
+        let plan = CallPlan::new(&signature, Flavor::Unix);
+        let locations: Vec<Loc> = plan.args[0]
+            .pieces()
+            .iter()
+            .map(|piece| piece.loc)
+            .collect();
+        let expected: Vec<Loc> = (0..registers).map(Loc::Sse).collect();
+        assert_eq!(locations, expected, "{name}");
+        assert!(
+            matches!(plan.ret, RetPlan::Regs(_)),
+            "{name}: {:?}",
+            plan.ret
+        );
+    }
+}
+
+#[test]
+fn a_managed_method_on_32_bit_x86_is_refused() {
+    let managed = [
+        static_method(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        instance_method(TypeSig::VOID, vec![]),
+    ];
+    for method in managed {
+        for flavor in [Flavor::Msvc, Flavor::Windows, Flavor::Unix] {
+            let why = refusal(
+                method
+                    .signature
+                    .native_signature_for(CallConv::Cdecl, flavor),
+            );
+            assert!(why.contains("32-bit x86"), "{why}");
+        }
+    }
+    // An unmanaged signature names a convention a native signature has.
+    let mut unmanaged = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
+    for (named, expected) in [
+        (CallingConvention::C, CallConv::Cdecl),
+        (CallingConvention::StdCall, CallConv::Stdcall),
+        (CallingConvention::FastCall, CallConv::Fastcall),
+    ] {
+        unmanaged.calling_convention = named;
+        let signature = unmanaged
+            .native_signature_for(CallConv::Cdecl, Flavor::Msvc)
+            .unwrap();
+        assert_eq!(signature.conv(), expected);
+    }
 }
 
 #[test]

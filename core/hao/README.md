@@ -438,15 +438,18 @@ let teleport = player.get().find_method("Teleport").unwrap(); // void Teleport(V
 let signature = teleport.get().native_signature()?; // (Pointer, {F32, F32, F32}, I32) -> Void
 ```
 
-A struct is described as the runtime lays it out. `[StructLayout]` and `[FieldOffset]` carry over:
+A struct is described with its managed layout, the one compiled managed code takes and returns
+(not the layout a P/Invoke marshals it to). `[StructLayout]` and `[FieldOffset]` carry over:
 
 | Declaration | Native struct |
 |---|---|
-| `LayoutKind.Sequential` | the fields in order, as C lays them out |
+| `LayoutKind.Sequential`, no object reference | the fields in order, as C lays them out |
+| `LayoutKind.Sequential` holding an object reference | each field where the runtime puts it: references first, then the other fields from the largest to the smallest, then struct fields |
 | `Pack = 1` to `Pack = 128` | `StructBuilder::pack`: no field aligned beyond it |
 | `LayoutKind.Explicit` | each field at its `FieldOffset` (`StructBuilder::field_at`): unions, bytes no field describes, fields out of order |
 | `LayoutKind.Explicit` holding an object reference | its offsets, pointer-aligned whatever its `Pack` (`StructBuilder::align`) |
 | a `Size` the fields have anyway | the fields alone |
+| `Int128`, `UInt128` | two `U64`, aligned to 16 bytes |
 
 An instance method's signature carries `this_before_hidden_return`: `this` is the first argument,
 and a struct returned through a hidden pointer has that pointer second (C passes it first). An
@@ -455,10 +458,13 @@ same way and returns every struct through the pointer; elsewhere it is the C fun
 as its first argument.
 
 What can't be described fails with `HaoError::NotNative`, which says why, instead of describing
-the method wrongly: a layout the runtime chooses itself (an auto-layout struct, or a sequential
-one holding an object reference next to fields that aren't pointer-sized), a `Size` that makes a
-struct larger than its fields or ends it short of its alignment, a Windows member function
-returning a struct small enough for a register, vararg methods, and shared generic code.
+the method wrongly: an auto-layout struct, a `Size` that makes a struct larger than its fields or
+ends it short of its alignment, the hardware vectors (`Vector64<T>` to `Vector512<T>` and
+`System.Numerics.Vector<T>`), a managed method on 32-bit x86, a 16-byte-aligned argument that
+lands on the stack after another one, a Windows member function returning a struct small enough
+for a register, vararg methods, and shared generic code. The signatures are CoreCLR's; the
+[module docs](https://docs.rs/hao/latest/hao/dotnet/native_signature/index.html) say where Mono
+differs.
 
 ## Documentation
 
