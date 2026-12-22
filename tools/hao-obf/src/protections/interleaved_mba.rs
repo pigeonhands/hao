@@ -1,6 +1,6 @@
 //! Interleaved / procedural MBA substitution.
 //!
-//! Where [`mba`](super::mba)(super::mba) rewrites a single `a <op> b` site in place, this
+//! Where [`mba`](super::mba) rewrites a single `a <op> b` site in place, this
 //! pass takes *several* independent arithmetic sites in one basic block,
 //! MBA-expands each, and **interleaves** their computations so no single
 //! expression's obfuscation reads as a contiguous run of IL. Given
