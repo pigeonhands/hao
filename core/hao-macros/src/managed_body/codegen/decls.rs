@@ -182,8 +182,9 @@ pub(super) fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStre
     Ok(out)
 }
 
-/// Copy each argument into a named local: `this` (argument 0 of an instance
-/// method) first, then the params from the next argument on.
+/// Bind each argument to its name, read and written in place: `this`
+/// (argument 0 of an instance method) first, then the params from the next
+/// argument on.
 pub(super) fn emit_params(this: Option<&ThisParam>, params: &[(Ident, TypeToken)]) -> TokenStream {
     let mut out = TokenStream::new();
     if let Some(this) = this {
@@ -195,12 +196,8 @@ pub(super) fn emit_params(this: Option<&ThisParam>, params: &[(Ident, TypeToken)
         let name = this_ident();
         out.extend(quote! {
             #[allow(unused_variables)]
-            let #name: ::hao::dotnet::il::ManagedLocal = {
-                let __local = ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
-                __e.ldarg(0);
-                __local.store(__e);
-                __local
-            };
+            let #name: ::hao::dotnet::il::ManagedLocal =
+                ::hao::dotnet::il::ManagedLocal::argument(__e, 0, #sig);
         });
     }
     let first_param = u16::from(this.is_some());
@@ -215,15 +212,9 @@ pub(super) fn emit_params(this: Option<&ThisParam>, params: &[(Ident, TypeToken)
             ty.type_sig()
         };
         out.extend(quote! {
-            // A param may be loaded only via `ldarg` (e.g. by `boxed_params()`),
-            // leaving its named local binding unused; the slot is still declared.
             #[allow(unused_variables)]
-            let #name: ::hao::dotnet::il::ManagedLocal = {
-                let __local = ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
-                __e.ldarg(#idx);
-                __local.store(__e);
-                __local
-            };
+            let #name: ::hao::dotnet::il::ManagedLocal =
+                ::hao::dotnet::il::ManagedLocal::argument(__e, #idx, #sig);
         });
     }
     out
@@ -234,6 +225,7 @@ pub(super) fn emit_result_decl(mb: &ManagedBody) -> TokenStream {
         return quote! {
             let __result: ::hao::dotnet::il::ManagedLocal = ::hao::dotnet::il::ManagedLocal {
                 index: 0,
+                is_argument: false,
                 is_value_type: false,
                 elem: ::hao::dotnet::il::ElemKind::None,
             };

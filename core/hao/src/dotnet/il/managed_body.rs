@@ -176,13 +176,36 @@ fn element_token(e: &Emitter, index: u16) -> MemberToken {
     }
 }
 
-/// A typed IL local declared by [`managed_body!`](crate::managed_body):
-/// its slot index plus whether it holds a value type, which decides how it
-/// is loaded as a call receiver.
+/// A typed variable of a [`managed_body!`](crate::managed_body) body: a
+/// declared local or one of the method's arguments. It carries the slot index
+/// plus whether it holds a value type, which decides how it is loaded as a
+/// call receiver.
+///
+/// ```
+/// use hao::dotnet::il::{Emitter, ManagedLocal, OpCode};
+/// use hao::dotnet::signature::TypeSig;
+///
+/// // `static int Next(int n) { int sum = n; return sum; }`
+/// let body = Emitter::build(|e| {
+///     let n = ManagedLocal::argument(e, 0, TypeSig::INT32);
+///     let sum = ManagedLocal::declare(e, TypeSig::INT32);
+///     n.load(e);
+///     sum.store(e);
+///     sum.load(e);
+///     e.ret();
+/// });
+/// let opcodes: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+/// assert_eq!(opcodes, [OpCode::Ldarg_0, OpCode::Stloc_0, OpCode::Ldloc_0, OpCode::Ret]);
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct ManagedLocal {
-    /// The local's slot, as passed to `ldloc`/`stloc`.
+    /// The variable's slot: a local index as passed to `ldloc`/`stloc`, or an
+    /// argument index as passed to `ldarg`/`starg` when
+    /// [`is_argument`](Self::is_argument) is set.
     pub index: u16,
+    /// Whether [`index`](Self::index) names an argument of the method rather
+    /// than a local.
+    pub is_argument: bool,
     /// Whether the local is a value type, so it is loaded with `ldloca` as a receiver.
     pub is_value_type: bool,
     /// The element kind if this local is an sz-array, for `ldelem`/`stelem`
@@ -201,8 +224,31 @@ impl ManagedLocal {
         let elem = elem_kind(&sig);
         Self {
             index: e.declare_local(sig),
+            is_argument: false,
             is_value_type,
             elem,
+        }
+    }
+
+    /// Binds the method argument `argument_index`, of type `sig`, to be read
+    /// and written in place (`ldarg`/`starg`/`ldarga`).
+    ///
+    /// An array of struct, enum or generic-parameter elements is the
+    /// exception: indexing one needs its element type, which is looked up
+    /// from a local's declared type, so the argument is copied into a fresh
+    /// local (`ldarg; stloc`) and that local is returned.
+    pub fn argument(e: &mut Emitter, argument_index: u16, sig: TypeSig) -> Self {
+        if elem_kind(&sig) == ElemKind::Value {
+            let local = Self::declare(e, sig);
+            e.ldarg(argument_index);
+            local.store(e);
+            return local;
+        }
+        Self {
+            index: argument_index,
+            is_argument: true,
+            is_value_type: is_value_type(&sig),
+            elem: elem_kind(&sig),
         }
     }
 
@@ -254,24 +300,43 @@ impl ManagedLocal {
         e.op(opcode);
     }
 
-    /// Loads the local's value (`ldloc`).
+    /// Loads the variable's value (`ldloc`, or `ldarg` for an argument).
     pub fn load(&self, e: &mut Emitter) {
-        e.ldloc(self.index);
-    }
-
-    /// Loads the local as an instance-call receiver: `ldloca` for a value
-    /// type (the receiver is passed by reference), `ldloc` otherwise.
-    pub fn load_receiver(&self, e: &mut Emitter) {
-        if self.is_value_type {
-            e.ldloca(self.index);
+        if self.is_argument {
+            e.ldarg(self.index);
         } else {
             e.ldloc(self.index);
         }
     }
 
-    /// Stores the value on top of the stack into the local (`stloc`).
+    /// Loads the variable's address (`ldloca`, or `ldarga` for an argument),
+    /// to pass it by reference.
+    pub fn load_address(&self, e: &mut Emitter) {
+        if self.is_argument {
+            e.ldarga(self.index);
+        } else {
+            e.ldloca(self.index);
+        }
+    }
+
+    /// Loads the variable as an instance-call receiver: its address for a
+    /// value type (the receiver is passed by reference), its value otherwise.
+    pub fn load_receiver(&self, e: &mut Emitter) {
+        if self.is_value_type {
+            self.load_address(e);
+        } else {
+            self.load(e);
+        }
+    }
+
+    /// Stores the value on top of the stack into the variable (`stloc`, or
+    /// `starg` for an argument).
     pub fn store(&self, e: &mut Emitter) {
-        e.stloc(self.index);
+        if self.is_argument {
+            e.starg(self.index);
+        } else {
+            e.stloc(self.index);
+        }
     }
 }
 

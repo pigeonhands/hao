@@ -581,10 +581,18 @@ fn this_shifts_params_to_argument_one() {
             result = b;
         }
     });
-    assert!(s.contains("ldarg(0)"), "this from argument 0: {s}");
+    assert!(
+        s.contains("ManagedLocal::argument(__e,0,"),
+        "this from argument 0: {s}"
+    );
+    assert!(
+        s.contains("ManagedLocal::argument(__e,1u16,")
+            && s.contains("ManagedLocal::argument(__e,2u16,"),
+        "params bound to argument 1 on: {s}"
+    );
     assert!(
         s.contains("ldarg(1u16)") && s.contains("ldarg(2u16)"),
-        "params from argument 1 on: {s}"
+        "boxed params read from argument 1 on: {s}"
     );
     assert!(!s.contains("ldarg(0u16)"), "no param reads argument 0: {s}");
 }

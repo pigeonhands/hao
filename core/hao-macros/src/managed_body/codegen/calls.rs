@@ -19,7 +19,7 @@ pub(super) fn emit_args(args: &[Arg], ctx: &LowerCtx) -> TokenStream {
             Arg::Local(id) => quote!(#id.load(__e);),
             Arg::Const(e) => quote!(__e.ldc_i4(#e);),
             Arg::Str(e) => quote!(__e.ldstr(#e);),
-            Arg::Ref(id) => quote!(__e.ldloca(#id.index);),
+            Arg::Ref(id) => quote!(#id.load_address(__e);),
             Arg::Null => quote!(__e.ldnull();),
             // `box x`: load the local, and `box` it when it is a value type (a
             // reference-typed local is already an `object`, so load it as-is).
@@ -84,7 +84,7 @@ pub(super) fn emit_construct(
                 #dst.store(__e);
             }
             ::core::option::Option::None => {
-                __e.ldloca(#dst.index);
+                #dst.load_address(__e);
                 __e.initobj(::hao::dotnet::il::MemberToken::from(
                     ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#sig)
                         .expect("a bound value type has a type reference")

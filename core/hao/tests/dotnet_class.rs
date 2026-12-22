@@ -229,8 +229,7 @@ fn value_type_group_receiver_is_passed_by_address() {
 
 /// Class signatures accept the same primitive keywords as `managed_body!`
 /// (`f32`, `u8`, `char`, `u16`, `u64`, `i8`, `nuint`, …), and an `out`/`ref`
-/// parameter reaches an inline `managed {}` body as a byref local rather than
-/// being stripped to its element type.
+/// parameter keeps its byref type in the signature.
 #[test]
 fn signature_types_match_managed_body_keywords() {
     use hao::dotnet::signature::PrimitiveType;
@@ -274,9 +273,9 @@ fn signature_types_match_managed_body_keywords() {
     let pass = module.find_method("Prims.Types", "Pass").unwrap();
     let by_ref = TypeSig::ByRef(Box::new(TypeSig::INT32));
     assert_eq!(pass.get().signature.params, std::slice::from_ref(&by_ref));
-    // The body's copy of the parameter is typed `int&`, matching `ldarg.0`.
+    // The parameter is used in place: the body declares no copy of it.
     let body = pass.get().body.clone().unwrap();
-    assert_eq!(body.locals.first(), Some(&by_ref));
+    assert!(body.locals.is_empty(), "{:?}", body.locals);
 }
 
 /// A `bind class` method resolves by its declared signature, so each overload

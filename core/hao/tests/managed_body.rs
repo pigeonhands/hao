@@ -87,10 +87,6 @@ fn matches_hand_built_body() {
 
     let expected = Emitter::build(|e| {
         // params
-        let full_name = e.declare_local(TypeSig::NATIVE_INT);
-        e.ldarg(0).stloc(full_name);
-        let name = e.declare_local(TypeSig::NATIVE_INT);
-        e.ldarg(1).stloc(name);
         // result
         let result = e.declare_local(TypeSig::NATIVE_INT);
         e.ldc_i4(0).op(OpCode::Conv_I).stloc(result);
@@ -98,12 +94,12 @@ fn matches_hand_built_body() {
             exception,
             |e| {
                 let type_str = e.declare_local(TypeSig::STRING);
-                e.ldloc(full_name).call(&to_string).stloc(type_str);
+                e.ldarg(0).call(&to_string).stloc(type_str);
                 let found = e.declare_local(TypeSig::class(type_ty.clone()));
                 e.ldloc(type_str).call(&get_type).stloc(found);
                 e.ldloc(found).callvirt(&get_full_name).pop();
                 let name_str = e.declare_local(TypeSig::STRING);
-                e.ldloc(name).call(&to_string).stloc(name_str);
+                e.ldarg(1).call(&to_string).stloc(name_str);
                 let method = e.declare_local(TypeSig::class(method_info.clone()));
                 e.ldloc(found)
                     .ldloc(name_str)
@@ -151,20 +147,15 @@ fn while_call_condition() {
     }
     .unwrap();
 
-    let ienum = module
-        .corlib_type(SystemCollectionsType::IEnumerator)
-        .unwrap();
     let move_next = module
         .import_well_known_method(WellKnownMethod::IEnumerator(IEnumeratorMethod::MoveNext))
         .unwrap();
     let expected = Emitter::build(|e| {
-        let en = e.declare_local(TypeSig::class(ienum.clone()));
-        e.ldarg(0).stloc(en);
         let done = e.label();
         let cont = e.label();
         let end = e.label();
         e.mark(cont);
-        e.ldloc(en).callvirt(&move_next);
+        e.ldarg(0).callvirt(&move_next);
         e.branch(OpCode::Brfalse, end);
         e.branch(OpCode::Br, cont);
         e.mark(end);
@@ -397,14 +388,15 @@ fn generic_instance_local_type() {
     let body = hao::managed_body! {
         module: &mut module,
         import { type List = SystemCollectionsGenericType::List_1; }
-        params(_items: List<object>),
+        params(items: List<object>),
         result: (),
         body {
-            return;
+            let copy: List<object> = items;
+            _ = copy;
         },
     }
     .unwrap();
-    // The param local is typed as the generic instance List<object>.
+    // The local is typed as the generic instance List<object>.
     assert!(matches!(
         body.locals.first(),
         Some(TypeSig::GenericInst { .. })
@@ -923,8 +915,6 @@ fn control_flow_matches_hand_built_body() {
     };
 
     let expected = Emitter::build(|e| {
-        let k = e.declare_local(TypeSig::INT32);
-        e.ldarg(0).stloc(k);
         let result = e.declare_local(TypeSig::INT32);
         e.ldc_i4(0).stloc(result);
         let done = e.label();
@@ -953,7 +943,7 @@ fn control_flow_matches_hand_built_body() {
                     |e| {
                         e.ldloc(asms).ldloc(idx).op(OpCode::Ldelem_Ref).stloc(a);
                         // if n == k { result = 1; return; }
-                        e.ldloc(n).ldloc(k).op(OpCode::Ceq);
+                        e.ldloc(n).ldarg(0).op(OpCode::Ceq);
                         e.if_then(|e| {
                             e.ldc_i4(1).stloc(result);
                             e.branch(OpCode::Leave, done);
@@ -1009,12 +999,10 @@ fn void_body_and_custom_catch() {
     };
 
     let expected = Emitter::build(|e| {
-        let ptr = e.declare_local(TypeSig::NATIVE_INT);
-        e.ldarg(0).stloc(ptr);
         e.try_catch(
             exception,
             |e| {
-                e.ldloc(ptr).call(&free);
+                e.ldarg(0).call(&free);
             },
             |e| {
                 e.pop();
@@ -1083,12 +1071,10 @@ fn null_literal_matches_hand_built() {
     };
 
     let expected = Emitter::build(|e| {
-        let o = e.declare_local(TypeSig::OBJECT);
-        e.ldarg(0).stloc(o);
         let result = e.declare_local(TypeSig::OBJECT);
         let a = e.declare_local(TypeSig::OBJECT);
         e.ldnull().stloc(a); // let a: object = null;
-        e.ldloc(a).stloc(o); // o = a;
+        e.ldloc(a).starg(0); // o = a;
         let done = e.label();
         e.ldnull().stloc(result); // return null; (store the slot...)
         e.branch(OpCode::Br, done); // ...then exit to the epilogue
@@ -1128,13 +1114,11 @@ fn static_field_matches_hand_built() {
     .unwrap();
 
     let expected = Emitter::build(|e| {
-        let v = e.declare_local(TypeSig::INT32);
-        e.ldarg(0).stloc(v);
         let result = e.declare_local(TypeSig::INT32);
         e.ldc_i4(0).stloc(result);
         let cur = e.declare_local(TypeSig::INT32);
         e.ldsfld(count.clone()).stloc(cur); // let cur = Holder::Count;
-        e.ldloc(v).stsfld(count.clone()); // Holder::Count = v;
+        e.ldarg(0).stsfld(count.clone()); // Holder::Count = v;
         let done = e.label();
         e.ldloc(cur).stloc(result); // return cur; (store slot...)
         e.branch(OpCode::Br, done); // ...then exit
@@ -1167,15 +1151,13 @@ fn isinst_and_unbox_match_hand_built() {
 
     let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
     let expected = Emitter::build(|e| {
-        let o = e.declare_local(TypeSig::OBJECT);
-        e.ldarg(0).stloc(o);
         let result = e.declare_local(TypeSig::INT32);
         e.ldc_i4(0).stloc(result);
         let done = e.label();
-        e.ldloc(o).isinst(int32.clone());
+        e.ldarg(0).isinst(int32.clone());
         e.if_then(|e| {
             let v = e.declare_local(TypeSig::INT32);
-            e.ldloc(o).unbox_any(int32.clone()).stloc(v);
+            e.ldarg(0).unbox_any(int32.clone()).stloc(v);
             e.ldloc(v).stloc(result);
         });
         e.branch(OpCode::Br, done);
@@ -1207,13 +1189,11 @@ fn array_alloc_and_autobox_match_hand_built() {
     let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
     let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
     let expected = Emitter::build(|e| {
-        let n = e.declare_local(TypeSig::INT32);
-        e.ldarg(0).stloc(n);
         let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
         let done = e.label();
         let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
         e.ldc_i4(1).newarr(object).stloc(a); // array(1)
-        e.ldloc(a).ldc_i4(0).ldloc(n).box_(int32).stelem_ref(); // a[0] = n (auto-box)
+        e.ldloc(a).ldc_i4(0).ldarg(0).box_(int32).stelem_ref(); // a[0] = n (auto-box)
         e.ldloc(a).stloc(result); // return a;
         e.branch(OpCode::Br, done);
         e.mark(done);
@@ -1291,10 +1271,8 @@ fn init_array_matches_hand_built() {
         ))
         .unwrap();
     let expected = Emitter::build(|e| {
-        let buf = e.declare_local(TypeSig::byte_array());
-        e.ldarg(0).stloc(buf);
         let done = e.label();
-        e.ldloc(buf).ldtoken(data.clone()).call(init_array);
+        e.ldarg(0).ldtoken(data.clone()).call(init_array);
         e.branch(OpCode::Br, done);
         e.mark(done);
         e.ret();
@@ -1324,10 +1302,6 @@ fn boxed_params_matches_hand_built() {
     let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
     let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
     let expected = Emitter::build(|e| {
-        let x = e.declare_local(TypeSig::INT32);
-        e.ldarg(0).stloc(x);
-        let y = e.declare_local(TypeSig::INT32);
-        e.ldarg(1).stloc(y);
         let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
         let done = e.label();
         let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
@@ -1380,10 +1354,8 @@ fn field_addr_matches_hand_built() {
 
     let count = module.find_field("Game.Widget", "Count").unwrap();
     let expected = Emitter::build(|e| {
-        let w = e.declare_local(TypeSig::class(module.import_type("Game.Widget").unwrap()));
-        e.ldarg(0).stloc(w);
         let p = e.declare_local(TypeSig::ByRef(Box::new(TypeSig::INT32)));
-        e.ldloc(w).ldflda(count.clone()).stloc(p); // &w.Count
+        e.ldarg(0).ldflda(count.clone()).stloc(p); // &w.Count
         let done = e.label();
         e.branch(OpCode::Br, done);
         e.mark(done);
@@ -1408,13 +1380,13 @@ fn shadowing_let_reads_the_previous_binding() {
         },
     };
     let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
-    // x (local 0) + x -> first y (local 2); first y + x -> second y (local 3).
+    // x (argument 0) + x -> first y (local 1); first y + x -> second y (local 2).
     let second = [
-        OpCode::Stloc_2,
-        OpCode::Ldloc_2,
-        OpCode::Ldloc_0,
+        OpCode::Stloc_1,
+        OpCode::Ldloc_1,
+        OpCode::Ldarg_0,
         OpCode::Add,
-        OpCode::Stloc_3,
+        OpCode::Stloc_2,
     ];
     assert!(
         ops.windows(second.len()).any(|w| w == second),
@@ -1540,4 +1512,30 @@ fn a_local_named_like_an_import_does_not_hide_it() {
         .filter(|i| i.opcode == OpCode::Call)
         .count();
     assert_eq!(calls, 4);
+}
+
+/// Parameters are read and written in place (`ldarg`/`starg`/`ldarga`): the
+/// body declares no local copies of them.
+#[test]
+fn params_are_used_in_place() {
+    let body = hao::managed_body! {
+        params(a: i32, b: i32),
+        result: i32,
+        body {
+            a += b;
+            return a;
+        },
+    };
+    assert_eq!(body.locals, [TypeSig::INT32], "only the result slot");
+    let opcodes: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert_eq!(
+        opcodes[..5],
+        [
+            OpCode::Ldarg_0,
+            OpCode::Ldarg_1,
+            OpCode::Add,
+            OpCode::Starg_S,
+            OpCode::Ldarg_0,
+        ]
+    );
 }
