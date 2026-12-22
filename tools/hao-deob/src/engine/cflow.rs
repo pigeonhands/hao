@@ -9,6 +9,7 @@
 
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
+use crate::engine::address_taken::AddressTaken;
 use crate::engine::blocks::{Block, BlockId, Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::dataflow::{self, State};
 use crate::engine::emul::Emulator;
@@ -64,6 +65,7 @@ pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
         return false;
     }
     let analysis = dataflow::analyze(blocks, State::entry(0, blocks.locals.len()));
+    let address_taken = AddressTaken::of(blocks);
     let mut changed = false;
     for i in blocks.block_ids() {
         // Only fold a reachable block; an unreachable one (⊥ entry state) is left
@@ -71,7 +73,7 @@ pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
         let Some(entry) = analysis.entry(i) else {
             continue;
         };
-        if let Some(surviving) = resolve_block(blocks, i, Some(entry)) {
+        if let Some(surviving) = resolve_block(blocks, i, Some(entry), &address_taken) {
             make_unconditional(blocks, i, surviving);
             changed = true;
         }
@@ -84,6 +86,7 @@ pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
 pub fn resolve_branches(blocks: &mut Blocks) -> bool {
     let mut changed_any = false;
     let mut rounds = 0;
+    let address_taken = AddressTaken::of(blocks);
     loop {
         if rounds == FIXPOINT_ROUND_LIMIT {
             blocks.note_round_limit("resolve-branches");
@@ -92,7 +95,7 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
         rounds += 1;
         let mut changed = false;
         for i in blocks.block_ids() {
-            if let Some(surviving) = resolve_block(blocks, i, None) {
+            if let Some(surviving) = resolve_block(blocks, i, None, &address_taken) {
                 make_unconditional(blocks, i, surviving);
                 changed = true;
             }
@@ -120,7 +123,12 @@ fn ends_in_conditional_branch(block: &Block) -> bool {
 /// [`dataflow`] analysis; `None` falls back to the per-block view (empty stack,
 /// unknown args/locals), so this one routine serves both the per-block
 /// [`resolve_branches`] and the cross-block [`fold_constant_branches`].
-fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<BlockId> {
+fn resolve_block(
+    blocks: &Blocks,
+    i: BlockId,
+    entry: Option<&State>,
+    address_taken: &AddressTaken,
+) -> Option<BlockId> {
     let block = &blocks[i];
     if !ends_in_conditional_branch(block) {
         return None;
@@ -136,7 +144,7 @@ fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<B
         None => Emulator::new(0, blocks.locals.len()),
     };
     for insn in &block.instructions[..block.instructions.len() - 1] {
-        e.emulate(insn);
+        address_taken.emulate(&mut e, insn);
     }
     let fall_through = block.fall_through()?;
     let taken = *block.targets().first()?;

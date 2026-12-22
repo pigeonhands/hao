@@ -29,6 +29,8 @@ use std::collections::HashMap;
 
 use hao::dotnet::il::SlotAccess;
 
+use crate::engine::address_taken::AddressTaken;
+
 use crate::prelude::*;
 
 /// Unflattens every recognizable switch dispatcher in `blocks`. Returns whether
@@ -40,6 +42,7 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
     // of this method rather than freshly allocated per block: on a many-dispatcher
     // method the per-block/per-edge `Emulator::new` was O(D·N) heap churn.
     let mut emu = Emulator::new(0, blocks.locals.len());
+    let address_taken = AddressTaken::of(blocks);
     for disp in dispatchers {
         // Rewiring a predecessor straight to its case skips the dispatcher's
         // prefix, which is sound only when the prefix just computes the index.
@@ -62,13 +65,24 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
             if p == disp || ends_with_leave(&blocks[p]) {
                 continue;
             }
-            let unseeded = dispatch_index(blocks, p, disp, state_local, None, &mut emu);
+            let unseeded =
+                dispatch_index(blocks, p, disp, state_local, None, &mut emu, &address_taken);
             let index = unseeded.or_else(|| {
                 let state_local = state_local?;
                 let seed = *entry_state
-                    .get_or_insert_with(|| propagate_state(blocks, disp, state_local, &mut emu))
+                    .get_or_insert_with(|| {
+                        propagate_state(blocks, disp, state_local, &mut emu, &address_taken)
+                    })
                     .get(&p)?;
-                dispatch_index(blocks, p, disp, Some(state_local), Some(seed), &mut emu)
+                dispatch_index(
+                    blocks,
+                    p,
+                    disp,
+                    Some(state_local),
+                    Some(seed),
+                    &mut emu,
+                    &address_taken,
+                )
             });
             let Some(k) = index else {
                 continue;
@@ -119,15 +133,16 @@ fn dispatch_index(
     state_local: Option<u16>,
     seed: Option<i32>,
     e: &mut Emulator,
+    address_taken: &AddressTaken,
 ) -> Option<usize> {
     reset(e, blocks.locals.len());
     if let (Some(sl), Some(v)) = (state_local, seed) {
         e.set_local(sl as usize, Value::I32(v));
     }
     for insn in &blocks[p].instructions {
-        e.emulate(insn);
+        address_taken.emulate(e, insn);
     }
-    dispatch_selector(blocks, disp, e)
+    dispatch_selector(blocks, disp, e, address_taken)
 }
 
 /// Clears a reused [`Emulator`] to a clean start — empty model stack, every local
@@ -142,10 +157,15 @@ fn reset(e: &mut Emulator, num_locals: usize) {
 
 /// Emulates the dispatcher's prefix (everything up to its trailing `switch`) on
 /// `e`, returning the switch index it would feed, if statically known.
-fn dispatch_selector(blocks: &Blocks, disp: BlockId, e: &mut Emulator) -> Option<usize> {
+fn dispatch_selector(
+    blocks: &Blocks,
+    disp: BlockId,
+    e: &mut Emulator,
+    address_taken: &AddressTaken,
+) -> Option<usize> {
     let prefix = &blocks[disp].instructions;
     for insn in &prefix[..prefix.len() - 1] {
-        e.emulate(insn);
+        address_taken.emulate(e, insn);
     }
     usize::try_from(e.peek().as_i32()?).ok()
 }
@@ -243,6 +263,7 @@ fn propagate_state(
     disp: BlockId,
     state_local: u16,
     e: &mut Emulator,
+    address_taken: &AddressTaken,
 ) -> HashMap<BlockId, i32> {
     let n = blocks.len();
     let mut entry_of: HashMap<BlockId, EntryState> = HashMap::new();
@@ -274,7 +295,7 @@ fn propagate_state(
         reset(e, blocks.locals.len());
         e.set_local(state_local as usize, entry.value());
         for insn in &blocks[b].instructions {
-            e.emulate(insn);
+            address_taken.emulate(e, insn);
         }
         // What a `finally` run by a `leave` does to the state isn't followed.
         let exit = if ends_with_leave(&blocks[b]) {
@@ -296,7 +317,7 @@ fn propagate_state(
             let dispatcher = &blocks[disp];
             let selected = exit
                 .is_known()
-                .then(|| dispatch_selector(blocks, disp, e))
+                .then(|| dispatch_selector(blocks, disp, e, address_taken))
                 .flatten();
             match selected {
                 Some(sel) => {
@@ -576,7 +597,7 @@ mod tests {
         );
 
         let mut emu = Emulator::new(0, blocks.locals.len());
-        let state_of = propagate_state(&blocks, disp, 0, &mut emu);
+        let state_of = propagate_state(&blocks, disp, 0, &mut emu, &AddressTaken::of(&blocks));
         // The merge is reached with 10 and 20 -> poisoned.
         assert!(
             !state_of.contains_key(&m),

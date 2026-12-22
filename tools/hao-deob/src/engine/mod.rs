@@ -14,6 +14,7 @@
 //! [`crate::deobfuscators`] wrap and drive these algorithms.
 
 pub mod access;
+pub(crate) mod address_taken;
 pub mod blocks;
 pub(crate) mod callees;
 pub mod cflow;

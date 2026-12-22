@@ -119,6 +119,18 @@ impl Lin {
         Lin { constant: 0, terms }
     }
 
+    /// How many atoms the form holds, nested ones included: its size as an
+    /// expression tree.
+    fn atom_count(&self) -> usize {
+        self.terms
+            .keys()
+            .map(|atom| match atom {
+                Atom::Leaf(_) => 1,
+                Atom::Bit(_, a, b) | Atom::Mul(a, b) => 1 + a.atom_count() + b.atom_count(),
+            })
+            .sum()
+    }
+
     /// The constant value if this is a bare constant (no terms).
     fn as_const(&self) -> Option<i32> {
         self.terms.is_empty().then_some(self.constant)
@@ -527,8 +539,22 @@ fn emit_lin(lin: &Lin) -> Vec<Instruction> {
         }
     }
 
+    // A term that is added leads, so that each one subtracted is a `sub`
+    // rather than a negation followed by an `add`.
+    let leading = lin
+        .terms
+        .iter()
+        .position(|(_, &coeff)| coeff > 0)
+        .unwrap_or(0);
+    let ordered = lin
+        .terms
+        .iter()
+        .skip(leading)
+        .take(1)
+        .chain(lin.terms.iter().take(leading))
+        .chain(lin.terms.iter().skip(leading + 1));
     let mut started = false;
-    for (atom, &coeff) in &lin.terms {
+    for (atom, &coeff) in ordered {
         if coeff == 0 {
             continue;
         }
@@ -592,11 +618,13 @@ fn store_local_of(insn: &Instruction) -> Option<u16> {
     }
 }
 
-/// Locals safe to *symbolically forward*: stored exactly once in the whole method
-/// and never address-taken (`ldloca`). Single-def + non-aliased means the slot
-/// holds one value for its whole life after that store, which is what makes
-/// substituting its value at a later read sound. Def-before-use and block-locality
-/// are enforced separately by the forward walk in [`simplify`].
+/// Locals safe to *symbolically forward*: stored exactly once in the whole method,
+/// never address-taken (`ldloca`), and as wide as the value stored. Single-def +
+/// non-aliased means the slot holds one value for its whole life after that
+/// store, and a 32-bit slot holds exactly the `int32` it was given (a `bool`,
+/// `char`, 8- or 16-bit local truncates on the store), which together make
+/// substituting its value at a later read sound. Def-before-use and
+/// block-locality are enforced separately by the forward walk in [`simplify`].
 fn forwardable_locals(blocks: &Blocks) -> BTreeSet<u16> {
     let mut store_count: BTreeMap<u16, u32> = BTreeMap::new();
     let mut aliased: BTreeSet<u16> = BTreeSet::new();
@@ -613,10 +641,30 @@ fn forwardable_locals(blocks: &Blocks) -> BTreeSet<u16> {
     }
     store_count
         .into_iter()
-        .filter(|&(t, n)| n == 1 && !aliased.contains(&t))
+        .filter(|&(t, n)| {
+            n == 1
+                && !aliased.contains(&t)
+                && blocks.locals.get(t as usize).is_some_and(holds_whole_int32)
+        })
         .map(|(t, _)| t)
         .collect()
 }
+
+/// Whether a slot of type `ty` keeps every bit of an `int32` stored in it.
+fn holds_whole_int32(ty: &TypeSig) -> bool {
+    use hao::dotnet::signature::PrimitiveType as P;
+    match ty {
+        TypeSig::Primitive(p) => matches!(p, P::I4 | P::U4),
+        TypeSig::Modified { ty, .. } => holds_whole_int32(ty),
+        _ => false,
+    }
+}
+
+/// The largest expression a temporary is bound to, in atoms
+/// ([`Lin::atom_count`]). Temporaries defined in terms of one another can
+/// spell out an expression exponentially larger than the code that computes
+/// it; past this size the temporary stays a temporary.
+const FORWARDED_ATOM_LIMIT: usize = 64;
 
 /// Args whose value is *not* stable across the method — written with `starg` or
 /// address-taken with `ldarga`. An `Arg` leaf of such an arg must not be frozen
@@ -705,15 +753,20 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
             // If this complete window feeds a store to a forwardable slot, bind it
             // — but only when every leaf is stable from here on, so a later
             // substitution is sound.
+            let small = lin.atom_count() <= FORWARDED_ATOM_LIMIT;
             if let Some(t) = code.get(i + len).and_then(store_local_of) {
-                if forwardable.contains(&t)
+                if small
+                    && forwardable.contains(&t)
                     && leaves_stable(&lin, &unstable_args, &forwardable, &frozen)
                 {
                     env.insert(t, lin.clone());
                 }
             }
-            let normalized = emit_lin(&lin);
-            if normalized != code[i..i + len] {
+            // The window is replaced only by something strictly shorter: a
+            // form that is merely different gains nothing, and one that is
+            // longer (a forwarded temporary spelled out) undoes itself.
+            let normalized = if small { emit_lin(&lin) } else { Vec::new() };
+            if small && normalized.len() < len {
                 code.splice(i..i + len, normalized.iter().cloned());
                 changed = true;
                 i += normalized.len(); // the emitted form is already normal
@@ -856,21 +909,23 @@ mod tests {
             }),
             ["c0"]
         );
-        // x + x = 2*x
+        // x + x + x = 3*x
         assert_eq!(
             simp(|e| {
                 e.ldloc(0);
                 e.ldloc(0);
                 e.op(OpCode::Add);
+                e.ldloc(0);
+                e.op(OpCode::Add);
                 e.ret();
             }),
-            ["loc0", "c2", "Mul"]
+            ["loc0", "c3", "Mul"]
         );
     }
 
     #[test]
-    fn canonicalizes_operand_order() {
-        // b + a normalizes to the same shape as a + b.
+    fn leaves_an_expression_that_would_not_shrink() {
+        // b + a has a canonical form a + b of the same length.
         assert_eq!(
             simp(|e| {
                 e.ldarg(1);
@@ -878,7 +933,58 @@ mod tests {
                 e.op(OpCode::Add);
                 e.ret();
             }),
-            ["arg0", "arg1", "Add"]
+            ["arg1", "arg0", "Add"]
+        );
+    }
+
+    #[test]
+    fn subtracts_rather_than_adding_a_negation() {
+        // (a + b) - (b + b) = a - b, with the added term leading.
+        assert_eq!(
+            simp(|e| {
+                e.ldarg(1);
+                e.ldarg(0);
+                e.op(OpCode::Add);
+                e.ldarg(1);
+                e.ldarg(1);
+                e.op(OpCode::Add);
+                e.op(OpCode::Sub);
+                e.ret();
+            }),
+            ["arg0", "arg1", "Sub"]
+        );
+        // (b - a) - b + b = b - a: the first term in canonical order is the
+        // subtracted one.
+        assert_eq!(
+            simp(|e| {
+                e.ldarg(1);
+                e.ldarg(0);
+                e.op(OpCode::Sub);
+                e.ldarg(1);
+                e.op(OpCode::Sub);
+                e.ldarg(1);
+                e.op(OpCode::Add);
+                e.ret();
+            }),
+            ["arg1", "arg0", "Sub"]
+        );
+    }
+
+    #[test]
+    fn canonicalizes_operand_order() {
+        // (b + a) - (a + b) cancels whatever the order of the operands.
+        assert_eq!(
+            simp(|e| {
+                e.ldarg(1);
+                e.ldarg(0);
+                e.op(OpCode::Add);
+                e.ldarg(0);
+                e.ldarg(1);
+                e.op(OpCode::Add);
+                e.op(OpCode::Sub);
+                e.ret();
+            }),
+            ["c0"]
         );
     }
 
@@ -972,7 +1078,7 @@ mod tests {
         let body = Emitter::build(|e| {
             e.ldarg(0);
             e.ldarg(0);
-            e.op(OpCode::Add);
+            e.op(OpCode::Sub);
             e.ret();
         });
         for arg in [

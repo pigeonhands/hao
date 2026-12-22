@@ -44,6 +44,7 @@
 
 use std::collections::VecDeque;
 
+use crate::engine::address_taken::AddressTaken;
 use crate::engine::blocks::{Block, BlockId, Blocks, HandlerEntryStack, Terminator};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
@@ -307,6 +308,7 @@ impl Analysis {
 /// does not split on the branch condition) — a sound over-approximation.
 pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
     let n = blocks.len();
+    let address_taken = AddressTaken::of(blocks);
     let mut entry_states: Vec<Option<State>> = vec![None; n];
     let mut queued = vec![false; n];
     let mut work: VecDeque<BlockId> = VecDeque::new();
@@ -347,7 +349,7 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
         let state = entry_states[b.index()]
             .clone()
             .expect("a queued block has an entry state");
-        let mut exit = transfer(&blocks[b], &state);
+        let mut exit = transfer(&blocks[b], &state, &address_taken);
         if blocks[b].terminator() == Terminator::Leave {
             exit = exit.after_leave();
         }
@@ -374,10 +376,10 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
 /// The straight-line transfer function for one block: seed the emulator from the
 /// block's entry state, emulate every instruction (the terminator included, so the
 /// exit stack reflects a popped branch condition), and read the result back.
-fn transfer(block: &Block, entry: &State) -> State {
+fn transfer(block: &Block, entry: &State, address_taken: &AddressTaken) -> State {
     let mut e = entry.to_emulator();
     for insn in &block.instructions {
-        e.emulate(insn);
+        address_taken.emulate(&mut e, insn);
     }
     State::from_emulator(&e)
 }

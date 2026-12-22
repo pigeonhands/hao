@@ -11,6 +11,7 @@ use std::cell::RefCell;
 
 use hao::dotnet::il::{FlowControl, Instruction, MemberToken, OpCode, Operand};
 
+use crate::engine::address_taken::AddressTaken;
 use crate::engine::blocks::Blocks;
 use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
@@ -42,6 +43,7 @@ pub fn inline_calls(blocks: &mut Blocks, resolver: &dyn CallResolver) -> bool {
 /// [`inline_calls`], returning how many calls were replaced.
 pub(crate) fn inline_calls_counting(blocks: &mut Blocks, resolver: &dyn CallResolver) -> usize {
     let num_locals = blocks.locals.len();
+    let address_taken = AddressTaken::of(blocks);
     let mut inlined = 0;
     for id in blocks.block_ids() {
         // Values are tracked from the block's start up to the last call that
@@ -79,7 +81,7 @@ pub(crate) fn inline_calls_counting(blocks: &mut Blocks, resolver: &dyn CallReso
                     continue;
                 }
             }
-            e.emulate(insn);
+            address_taken.emulate(&mut e, insn);
             out.push(insn.clone());
         }
         if inlined_in_block > 0 {
