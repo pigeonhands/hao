@@ -57,7 +57,8 @@ impl<'a> MetadataStreams<'a> {
     /// The tables stream (`#~`/`#-`) is always required. A missing `#Strings`,
     /// `#GUID` or `#Blob` heap becomes an empty heap unless
     /// [`MetadataLoadOptions::strict_missing_heaps`] is set. Unknown streams,
-    /// such as `#Pdb`, are ignored.
+    /// such as `#Pdb`, are ignored, except `#JTD`: it marks an Edit and
+    /// Continue delta, which is rejected.
     pub fn from_headers(
         pe_image: &PEImage<'a>,
         streams: &[StreamHeader],
@@ -71,6 +72,13 @@ impl<'a> MetadataStreams<'a> {
         let mut user_strings_stream = None;
 
         for stream_header in streams {
+            // Marks an Edit and Continue delta, whose tables use 4-byte
+            // columns throughout and only patch a base image.
+            if stream_header.name == "#JTD" {
+                return Err(HaoError::BadImageFormat(
+                    "Edit and Continue delta metadata (a #JTD stream) is not supported",
+                ));
+            }
             // `offset` is untrusted, so a plain `u32 + u32` could wrap and point
             // the reader at an unrelated, in-bounds RVA.
             let stream_rva = metadata_virtual_address

@@ -346,3 +346,14 @@ fn an_unreadable_embedded_resource_is_left_empty_unless_strict() {
     let strict = ModuleLoadOptions::default().with_strict_resources(true);
     assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
 }
+
+#[test]
+fn an_edit_and_continue_delta_is_rejected_by_name() {
+    let module = Module::new("Delta", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let bytes = write_with(&module, |md| {
+        md.append_stream("#JTD", Vec::new());
+        Ok(())
+    });
+    let error = Module::from_bytes(&bytes).unwrap_err().to_string();
+    assert!(error.contains("#JTD"), "{error}");
+}

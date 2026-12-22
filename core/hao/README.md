@@ -11,7 +11,7 @@ A library for reading, editing and writing .NET assemblies in Rust.
 - Writes modules back out by rebuilding the metadata from scratch.
   ReadyToRun images are converted back to IL only images.
 - Writes C#-like declarations (optionally with IL listings) through `CSharpWriter`.
-- Supports compressed (`#~`) and uncompressed (`#-`) metadata.
+- Supports compressed (`#~`) and uncompressed (`#-`) metadata; an Edit and Continue delta (a `#JTD` stream) is rejected.
 
 ## Loading
 
