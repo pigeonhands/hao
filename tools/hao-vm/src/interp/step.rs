@@ -1,7 +1,7 @@
 //! One instruction's built-in semantics, and the branch/compare helpers it uses.
 
 use super::*;
-use crate::emul::Fault;
+use crate::emul::{compare, Comparison, Fault};
 use crate::vm_string::VmString;
 
 /// Executes one instruction's default semantics over the machine state (`emu`)
@@ -81,16 +81,16 @@ pub(super) fn builtin_step_inner(
                 target(insn)?
             }
         }
-        OpCode::Beq | OpCode::Beq_S => branch_if(emu, insn, pc, Cmp::Eq, false)?,
-        OpCode::Bne_Un | OpCode::Bne_Un_S => branch_if(emu, insn, pc, Cmp::Ne, true)?,
-        OpCode::Bge | OpCode::Bge_S => branch_if(emu, insn, pc, Cmp::Ge, false)?,
-        OpCode::Bge_Un | OpCode::Bge_Un_S => branch_if(emu, insn, pc, Cmp::Ge, true)?,
-        OpCode::Bgt | OpCode::Bgt_S => branch_if(emu, insn, pc, Cmp::Gt, false)?,
-        OpCode::Bgt_Un | OpCode::Bgt_Un_S => branch_if(emu, insn, pc, Cmp::Gt, true)?,
-        OpCode::Ble | OpCode::Ble_S => branch_if(emu, insn, pc, Cmp::Le, false)?,
-        OpCode::Ble_Un | OpCode::Ble_Un_S => branch_if(emu, insn, pc, Cmp::Le, true)?,
-        OpCode::Blt | OpCode::Blt_S => branch_if(emu, insn, pc, Cmp::Lt, false)?,
-        OpCode::Blt_Un | OpCode::Blt_Un_S => branch_if(emu, insn, pc, Cmp::Lt, true)?,
+        OpCode::Beq | OpCode::Beq_S => branch_if(emu, insn, pc, Comparison::Eq, false)?,
+        OpCode::Bne_Un | OpCode::Bne_Un_S => branch_if(emu, insn, pc, Comparison::Ne, true)?,
+        OpCode::Bge | OpCode::Bge_S => branch_if(emu, insn, pc, Comparison::Ge, false)?,
+        OpCode::Bge_Un | OpCode::Bge_Un_S => branch_if(emu, insn, pc, Comparison::Ge, true)?,
+        OpCode::Bgt | OpCode::Bgt_S => branch_if(emu, insn, pc, Comparison::Gt, false)?,
+        OpCode::Bgt_Un | OpCode::Bgt_Un_S => branch_if(emu, insn, pc, Comparison::Gt, true)?,
+        OpCode::Ble | OpCode::Ble_S => branch_if(emu, insn, pc, Comparison::Le, false)?,
+        OpCode::Ble_Un | OpCode::Ble_Un_S => branch_if(emu, insn, pc, Comparison::Le, true)?,
+        OpCode::Blt | OpCode::Blt_S => branch_if(emu, insn, pc, Comparison::Lt, false)?,
+        OpCode::Blt_Un | OpCode::Blt_Un_S => branch_if(emu, insn, pc, Comparison::Lt, true)?,
         OpCode::Switch => {
             let index = emu.pop().as_i32()?;
             let labels = match &insn.operand {
@@ -539,98 +539,21 @@ pub(super) fn builtin_step_inner(
     })
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Cmp {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
-
 /// Evaluates a two-operand comparison branch and returns the next pc.
 pub(super) fn branch_if(
     emu: &mut Emulator,
     insn: &Instruction,
     pc: usize,
-    cmp: Cmp,
+    comparison: Comparison,
     unsigned: bool,
 ) -> Option<usize> {
     let b = emu.pop();
     let a = emu.pop();
-    Some(if compare(&a, &b, cmp, unsigned)? {
+    Some(if compare(&a, &b, comparison, unsigned)? {
         target(insn)?
     } else {
         pc + 1
     })
-}
-
-pub(super) fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<bool> {
-    match (a, b) {
-        (Value::I32(x), Value::I32(y)) => Some(cmp_int(*x as i64, *y as i64, cmp, unsigned, 32)),
-        (Value::I64(x), Value::I64(y)) => Some(cmp_int(*x, *y, cmp, unsigned, 64)),
-        // An `int32` against a native or 64-bit integer widens first: zero-
-        // extended for the unsigned comparisons, sign-extended otherwise.
-        (Value::I32(x), Value::I64(y)) => Some(cmp_int(widen(*x, unsigned), *y, cmp, unsigned, 64)),
-        (Value::I64(x), Value::I32(y)) => Some(cmp_int(*x, widen(*y, unsigned), cmp, unsigned, 64)),
-        // Float branches: the `.un` forms (`bge.un`/`bgt.un`/`ble.un`/`blt.un`)
-        // are *unordered*, so a NaN operand makes them branch; the ordered forms
-        // stay false on NaN (Rust's comparisons already give that). `beq`/`bne.un`
-        // need no special-casing — Rust's `==`/`!=` already treat NaN as unequal.
-        (Value::F64(x, _), Value::F64(y, _)) => {
-            let unordered = unsigned && (x.is_nan() || y.is_nan());
-            Some(match cmp {
-                Cmp::Eq => x == y,
-                Cmp::Ne => x != y,
-                Cmp::Lt => x < y || unordered,
-                Cmp::Le => x <= y || unordered,
-                Cmp::Gt => x > y || unordered,
-                Cmp::Ge => x >= y || unordered,
-            })
-        }
-        // `beq`/`bne.un` on references compare by identity.
-        _ => match cmp {
-            Cmp::Eq => a.same_reference(b),
-            Cmp::Ne => a.same_reference(b).map(|same| !same),
-            _ => None,
-        },
-    }
-}
-
-fn widen(value: i32, unsigned: bool) -> i64 {
-    if unsigned {
-        value as u32 as i64
-    } else {
-        value as i64
-    }
-}
-
-pub(super) fn cmp_int(a: i64, b: i64, cmp: Cmp, unsigned: bool, bits: u32) -> bool {
-    if unsigned {
-        let (ua, ub) = if bits == 32 {
-            (a as u32 as u64, b as u32 as u64)
-        } else {
-            (a as u64, b as u64)
-        };
-        match cmp {
-            Cmp::Eq => ua == ub,
-            Cmp::Ne => ua != ub,
-            Cmp::Lt => ua < ub,
-            Cmp::Le => ua <= ub,
-            Cmp::Gt => ua > ub,
-            Cmp::Ge => ua >= ub,
-        }
-    } else {
-        match cmp {
-            Cmp::Eq => a == b,
-            Cmp::Ne => a != b,
-            Cmp::Lt => a < b,
-            Cmp::Le => a <= b,
-            Cmp::Gt => a > b,
-            Cmp::Ge => a >= b,
-        }
-    }
 }
 
 /// Whether the run may read static `field`: any run but a

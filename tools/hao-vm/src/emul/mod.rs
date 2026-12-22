@@ -18,14 +18,16 @@ use crate::value::{FloatWidth, Value};
 mod arith;
 mod array;
 mod budget;
+mod compare;
 mod escape;
 mod pointers;
 #[cfg(test)]
 mod tests;
 
 pub use arith::Fault;
-use arith::{Cmp, Conv, Widen};
+use arith::{Conv, Widen};
 pub(crate) use budget::Budget;
+pub(crate) use compare::{compare, Comparison};
 
 /// The largest `newarr` length the emulator will actually allocate. The length
 /// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
@@ -451,11 +453,11 @@ impl Emulator {
             O::Conv_R4 => self.conv(Conv::R4)?,
             O::Conv_R8 => self.conv(Conv::R8)?,
             O::Conv_R_Un => self.conv(Conv::RUn)?,
-            O::Ceq => self.compare(Cmp::Eq, false),
-            O::Cgt => self.compare(Cmp::Gt, false),
-            O::Cgt_Un => self.compare(Cmp::Gt, true),
-            O::Clt => self.compare(Cmp::Lt, false),
-            O::Clt_Un => self.compare(Cmp::Lt, true),
+            O::Ceq => self.compare(Comparison::Eq, false),
+            O::Cgt => self.compare(Comparison::Gt, false),
+            O::Cgt_Un => self.compare(Comparison::Gt, true),
+            O::Clt => self.compare(Comparison::Lt, false),
+            O::Clt_Un => self.compare(Comparison::Lt, true),
             O::Newarr => self.newarr(insn),
             O::Ldlen => self.ldlen(),
             O::Ldelem_I1

@@ -11,6 +11,7 @@
 //! (sign-extended, or zero-extended for the unsigned `.un` operations), as
 //! the JIT widens an `int32` combined with a `native int`.
 
+use super::compare::{compare, Comparison};
 use super::Emulator;
 use crate::value::{FloatWidth, Value};
 
@@ -131,43 +132,13 @@ impl Emulator {
         self.push(r);
     }
 
-    pub(super) fn compare(&mut self, op: Cmp, unsigned: bool) {
+    /// A comparison opcode: `1` or `0`, or `Unknown` when the operands
+    /// don't decide it.
+    pub(super) fn compare(&mut self, comparison: Comparison, unsigned: bool) {
         let b = self.pop();
         let a = self.pop();
-        let how = if unsigned {
-            Widen::Unsigned
-        } else {
-            Widen::Signed
-        };
-        let r = match (&a, &b) {
-            // Float compares: the `.un` forms (`cgt.un`/`clt.un`) are *unordered*,
-            // so a NaN operand makes them true; the ordered forms stay false on NaN
-            // (Rust's `>`/`<` already give that). `ceq` has no unordered form.
-            (Value::F64(x, _), Value::F64(y, _)) => {
-                let unordered = unsigned && (x.is_nan() || y.is_nan());
-                Some(match op {
-                    Cmp::Eq => x == y,
-                    Cmp::Gt => x > y || unordered,
-                    Cmp::Lt => x < y || unordered,
-                })
-            }
-            _ => match int_pair(&a, &b, how) {
-                Some(IntPair::I32(x, y)) => Some(cmp_ints(x as i64, y as i64, op, unsigned, 32)),
-                Some(IntPair::I64(x, y)) => Some(cmp_ints(x, y, op, unsigned, 64)),
-                // References compare by identity. `cgt.un` against `null` is how
-                // C# writes `x != null`.
-                None => match op {
-                    Cmp::Eq => a.same_reference(&b),
-                    Cmp::Gt if unsigned && b == Value::Null => match &a {
-                        Value::Null => Some(false),
-                        a => a.is_reference().then_some(true),
-                    },
-                    _ => None,
-                },
-            },
-        };
-        self.push(match r {
-            Some(b) => Value::I32(b as i32),
+        self.push(match compare(&a, &b, comparison, unsigned) {
+            Some(holds) => Value::I32(holds as i32),
             None => Value::Unknown,
         });
     }
@@ -296,13 +267,6 @@ fn convert(v: &Value, kind: Conv) -> Result<Value, Fault> {
     .unwrap_or(Value::Unknown))
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Cmp {
-    Eq,
-    Gt,
-    Lt,
-}
-
 /// A conversion's target. The native integers convert as the 64-bit ones:
 /// `conv.i` as [`I8`](Conv::I8), `conv.u` as [`U8`](Conv::U8).
 #[derive(Clone, Copy)]
@@ -353,24 +317,4 @@ fn conv_float_src_interval(kind: Conv) -> Option<(f64, f64)> {
         Conv::U8 => (0.0, two(64)),
         Conv::R4 | Conv::R8 | Conv::RUn => return None,
     })
-}
-
-fn cmp_ints(a: i64, b: i64, op: Cmp, unsigned: bool, bits: u32) -> bool {
-    match op {
-        Cmp::Eq => a == b,
-        Cmp::Gt | Cmp::Lt if unsigned => {
-            let (ua, ub) = if bits == 32 {
-                (a as u32 as u64, b as u32 as u64)
-            } else {
-                (a as u64, b as u64)
-            };
-            match op {
-                Cmp::Gt => ua > ub,
-                Cmp::Lt => ua < ub,
-                Cmp::Eq => unreachable!(),
-            }
-        }
-        Cmp::Gt => a > b,
-        Cmp::Lt => a < b,
-    }
 }
