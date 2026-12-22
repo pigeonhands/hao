@@ -64,7 +64,7 @@ impl<'a> Run<'a> {
     }
 
     /// A run of a body on its own. Without a [store](Self::statics) it may
-    /// not touch static fields (see [`is_interpretable`]), and gives no value
+    /// not touch static fields (see [`is_interpretable`](super::is_interpretable)), and gives no value
     /// when a method it calls writes one
     /// ([`Impurity::StaticWrite`](crate::Impurity::StaticWrite)): the value
     /// it computes then replaces a call without dropping a write.
@@ -224,7 +224,7 @@ fn failure(report: VmReport, on_missing: OnMissing) -> VmError {
 }
 
 /// Interprets `body` with concrete `args`, returning the value it returns, if
-/// the method [is interpretable](is_interpretable), terminates within
+/// the method [is interpretable](super::is_interpretable), terminates within
 /// [`DEFAULT_BUDGET`](crate::interp::DEFAULT_BUDGET) steps, and returns a known value.
 pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
     Run::body(body).args(args).value()
