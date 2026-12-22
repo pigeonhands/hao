@@ -62,9 +62,18 @@ mod scene;
 mod values;
 
 pub use hao_il2cpp_runtime as runtime;
-pub use hao_il2cpp_runtime::on_init;
 use hao_il2cpp_runtime::{Error, Il2Cpp, Il2CppString, Object, Result};
 pub use lifecycle::{is_shutting_down, on_render, on_update, shutdown};
+
+/// Runs `callback` once the game's Il2Cpp runtime has started, or straight
+/// away if it already has: [`hao_il2cpp_runtime::on_init`], which also tells
+/// [`dispatch`] that the thread starting the runtime is Unity's main thread.
+pub fn on_init(callback: impl FnOnce(&'static Il2Cpp) -> Result<()> + Send + 'static) {
+    hao_il2cpp_runtime::on_init(|il2cpp| {
+        dispatch::adopt_init_thread();
+        callback(il2cpp)
+    });
+}
 pub use objects::{
     find_object_of_type, find_objects_of_type, Camera, Canvas, Component, ComponentType,
     GameObject, Material, RawImage, RectTransform, RenderTexture, Shader, TextMeshPro, Texture2D,

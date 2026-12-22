@@ -19,14 +19,39 @@ use hao_il2cpp_runtime::{Original, Result};
 
 use crate::Camera;
 
-type Callback = Arc<dyn Fn() + Send + Sync>;
-type RenderCallback = Arc<dyn Fn(Camera) + Send + Sync>;
+type Callback = dyn Fn() + Send + Sync;
+type RenderCallback = dyn Fn(Camera) + Send + Sync;
 
-static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
+/// Callbacks that run every frame and are registered rarely: a frame takes
+/// the list by its reference count, and registering builds a new list.
+struct CallbackList<F: ?Sized>(Mutex<Option<Arc<[Arc<F>]>>>);
+
+impl<F: ?Sized> CallbackList<F> {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn push(&self, callback: Arc<F>) {
+        let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let longer: Vec<Arc<F>> = list
+            .iter()
+            .flat_map(|callbacks| callbacks.iter().cloned())
+            .chain([callback])
+            .collect();
+        *list = Some(longer.into());
+    }
+
+    /// The callbacks as they are now; `None` when there are none.
+    fn snapshot(&self) -> Option<Arc<[Arc<F>]>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+static CALLBACKS: CallbackList<Callback> = CallbackList::new();
 static HOOKED: Mutex<bool> = Mutex::new(false);
 static LAST_FRAME: AtomicI32 = AtomicI32::new(-1);
 
-static RENDER_CALLBACKS: Mutex<Vec<RenderCallback>> = Mutex::new(Vec::new());
+static RENDER_CALLBACKS: CallbackList<RenderCallback> = CallbackList::new();
 static RENDER_HOOKED: Mutex<bool> = Mutex::new(false);
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -48,11 +73,14 @@ pub fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::Relaxed)
 }
 
-/// Signals all lifecycle hooks to stop firing. Call from an
+/// Signals all lifecycle hooks to stop firing, and stops the
+/// [`dispatch`](crate::dispatch) queue: nothing more is accepted, and no
+/// [`dispatch::call`](crate::dispatch::call) is left waiting. Call from an
 /// `Application.quitting` handler or a `dtor` to prevent crashes
 /// during engine teardown.
 pub fn shutdown() {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    crate::dispatch::shut_down();
 }
 
 /// Runs `callback` once per frame on Unity's main thread, a good place to update
@@ -64,10 +92,7 @@ pub fn shutdown() {
 /// every frame, and firing when the frame number changes. A frame where nothing
 /// reads `Time.frameCount` is skipped, which in an active game does not happen.
 pub fn on_update(callback: impl Fn() + Send + Sync + 'static) -> Result<()> {
-    CALLBACKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Arc::new(callback));
+    CALLBACKS.push(Arc::new(callback));
     let mut hooked = HOOKED.lock().unwrap_or_else(|e| e.into_inner());
     if !*hooked {
         let frame_count = crate::il2cpp()?
@@ -79,8 +104,7 @@ pub fn on_update(callback: impl Fn() + Send + Sync + 'static) -> Result<()> {
                 return frame;
             }
             if LAST_FRAME.swap(frame, Ordering::Relaxed) != frame {
-                let callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                for callback in callbacks {
+                for callback in CALLBACKS.snapshot().iter().flat_map(|list| list.iter()) {
                     run_guarded("update callback", || callback());
                 }
             }
@@ -103,10 +127,7 @@ pub fn on_update(callback: impl Fn() + Send + Sync + 'static) -> Result<()> {
 /// want one. Panics are caught and logged; as with [`on_update`], a managed
 /// exception escaping `callback` aborts the game.
 pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()> {
-    RENDER_CALLBACKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Arc::new(callback));
+    RENDER_CALLBACKS.push(Arc::new(callback));
     let mut hooked = RENDER_HOOKED.lock().unwrap_or_else(|e| e.into_inner());
     if !*hooked {
         Camera::fire_on_post_render()?.hook(|camera: Camera, original: Original<_, ()>| {
@@ -114,11 +135,11 @@ pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()
             if SHUTTING_DOWN.load(Ordering::Relaxed) {
                 return;
             }
-            let callbacks = RENDER_CALLBACKS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            for callback in callbacks {
+            for callback in RENDER_CALLBACKS
+                .snapshot()
+                .iter()
+                .flat_map(|list| list.iter())
+            {
                 run_guarded("render callback", || callback(camera));
             }
         })?;
@@ -126,4 +147,34 @@ pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()
         tracing::debug!("watching for camera renders");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn frames_share_one_list_until_a_callback_is_added() {
+        let list: CallbackList<Callback> = CallbackList::new();
+        assert!(list.snapshot().is_none());
+        let runs = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let runs = runs.clone();
+            list.push(Arc::new(move || {
+                runs.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+        let (first_frame, second_frame) = (list.snapshot().unwrap(), list.snapshot().unwrap());
+        assert!(Arc::ptr_eq(&first_frame, &second_frame));
+        for callback in first_frame.iter() {
+            callback();
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        // A callback added during a frame leaves the list that frame runs alone.
+        list.push(Arc::new(|| {}));
+        assert_eq!(first_frame.len(), 2);
+        assert_eq!(list.snapshot().unwrap().len(), 3);
+    }
 }

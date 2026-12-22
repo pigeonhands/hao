@@ -9,16 +9,27 @@
 //! also be drained explicitly with [`drain_pending`] from any code that
 //! holds the main thread (e.g. the egui bridge's wait loop).
 //!
-//! [`call`] made on the main thread itself (from a queued job, or a hook the
-//! game runs there) runs its closure inline: queuing it would wait for a drain
-//! that can't start until the caller returns. A caller can therefore batch many
-//! main-thread operations into one round trip by `call`ing a closure that makes
-//! them, even when each operation goes through `call` on its own.
+//! This is one [`MainThreadQueue`] for the process; see
+//! [`hao_runtime::dispatch`] for what it guarantees. In short:
 //!
-//! A panic in a queued job is caught and logged and the remaining jobs still
-//! run; a [`call`] whose closure panicked returns an error. As with
-//! [`on_update`](crate::on_update) callbacks, a managed exception escaping a
-//! job aborts the process.
+//! - [`call`] made on the main thread itself (from an
+//!   [`on_init`](crate::on_init) callback, a queued job, or a hook the game
+//!   runs there) runs its closure inline: queuing it would wait for a drain
+//!   that can't start until the caller returns. A caller can therefore batch
+//!   many main-thread operations into one round trip by `call`ing a closure
+//!   that makes them, even when each operation goes through `call` on its own.
+//! - The main thread is the one that started the runtime, known from
+//!   [`on_init`](crate::on_init) on; in a game the mod was injected into
+//!   after that, it is known once a frame has been pumped, and a [`call`]
+//!   from another thread is refused until then.
+//! - After [`shutdown`](crate::shutdown) nothing is accepted, and no [`call`]
+//!   is left waiting.
+//! - A panic in a queued job is caught and logged and the remaining jobs
+//!   still run; a [`call`] whose closure panicked returns an error. As with
+//!   [`on_update`](crate::on_update) callbacks, a managed exception escaping
+//!   a job aborts the process.
+//!
+//! Work that wasn't run is an [`Error::Dispatch`] with the reason.
 //!
 //! A waker ([`set_waker`]) lets the dispatch module notify sleeping main-
 //! thread code (like a condvar wait) that work has been queued, so it can
@@ -40,54 +51,61 @@
 //! });
 //! ```
 
-use std::sync::{Mutex, OnceLock};
-use std::thread::ThreadId;
+use std::sync::OnceLock;
 
 use hao_il2cpp_runtime::{Error, Result};
+use hao_runtime::{DispatchError, MainThreadQueue};
 
-type Job = Box<dyn FnOnce() + Send>;
-type Waker = Box<dyn Fn() + Send + Sync>;
-
-static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+static QUEUE: MainThreadQueue = MainThreadQueue::new();
 static PUMP_ERR: OnceLock<Option<String>> = OnceLock::new();
-static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
-/// Unity's main thread, recorded by the first per-frame pump.
-static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
-/// Whether the calling thread is Unity's main thread. Known once the per-frame
-/// pump has run (it is installed by the first [`queue`] or [`call`]); `false`
-/// before then.
+/// Stops the queue: what is queued is dropped (or run, on the main thread),
+/// which ends every waiting [`call`].
+pub(crate) fn shut_down() {
+    QUEUE.shut_down();
+}
+
+/// Records the calling thread as Unity's main thread when it is the one that
+/// started the runtime.
+pub(crate) fn adopt_init_thread() {
+    if hao_il2cpp_runtime::init_thread() == Some(std::thread::current().id()) {
+        QUEUE.set_main_thread();
+    }
+}
+
+/// Whether the calling thread is Unity's main thread: the one that started
+/// the runtime or, when that wasn't seen, the one the per-frame pump runs on
+/// (known once a frame has been pumped; `false` before then).
 pub fn is_main_thread() -> bool {
-    MAIN_THREAD.get() == Some(&std::thread::current().id())
+    adopt_init_thread();
+    QUEUE.is_main_thread()
+}
+
+fn dispatch_error(error: DispatchError) -> Error {
+    Error::Dispatch(error.to_string())
 }
 
 /// The per-frame pump: runs on Unity's main thread, which it records.
 fn pump() {
-    MAIN_THREAD.get_or_init(|| std::thread::current().id());
-    drain();
+    QUEUE.pump();
 }
 
 fn ensure_pump() -> Result<()> {
+    if QUEUE.is_shut_down() {
+        return Err(dispatch_error(DispatchError::ShutDown));
+    }
     let err = PUMP_ERR.get_or_init(|| match super::lifecycle::on_update(pump) {
-        Ok(()) => None,
+        Ok(()) => {
+            QUEUE.mark_pump_installed();
+            None
+        }
         Err(e) => Some(e.to_string()),
     });
     match err {
         None => Ok(()),
-        Some(msg) => Err(Error::Exception(msg.clone())),
-    }
-}
-
-fn drain() {
-    let jobs: Vec<Job> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
-    for job in jobs {
-        super::lifecycle::run_guarded("dispatch job", job);
-    }
-}
-
-fn wake() {
-    if let Some(w) = &*WAKER.lock().unwrap_or_else(|e| e.into_inner()) {
-        w();
+        Some(msg) => Err(Error::Dispatch(format!(
+            "the per-frame pump could not be installed: {msg}"
+        ))),
     }
 }
 
@@ -95,50 +113,39 @@ fn wake() {
 /// new job is pushed. Use this to wake a condvar or similar so the main
 /// thread can call [`drain_pending`] promptly instead of polling.
 pub fn set_waker(f: impl Fn() + Send + Sync + 'static) {
-    *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    QUEUE.set_waker(f);
 }
 
 /// Runs all pending jobs on the current thread, then returns. Safe to call
 /// from any thread, but only useful on the main thread — the jobs expect
 /// to run there.
 pub fn drain_pending() {
-    drain();
+    QUEUE.run_pending();
 }
 
 /// Queues `f` to run on Unity's main thread on the next frame. Returns
 /// immediately without waiting for `f` to execute.
+///
+/// # Errors
+/// [`Error::Dispatch`] when the per-frame pump can't be installed, and after
+/// [`shutdown`](crate::shutdown).
 pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
     ensure_pump()?;
-    QUEUE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Box::new(f));
-    wake();
-    Ok(())
+    QUEUE.queue(f).map_err(dispatch_error)
 }
 
 /// Runs `f` on Unity's main thread and blocks the caller until the result
 /// is ready. On the main thread itself, runs `f` right away.
+///
+/// # Errors
+/// [`Error::Dispatch`] with the reason: the per-frame pump can't be
+/// installed, the main thread isn't known yet, the lifecycle is shut down
+/// (also for a call that was waiting when it was), or `f` panicked.
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
-    if is_main_thread() {
-        return Ok(f());
+    if !is_main_thread() {
+        ensure_pump()?;
     }
-    ensure_pump()?;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    tracing::trace!("dispatch::call: queuing job");
-    QUEUE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Box::new(move || {
-            tracing::trace!("dispatch: running job on main thread");
-            let _ = tx.send(f());
-        }));
-    wake();
-    let result = rx
-        .recv()
-        .map_err(|_| Error::Exception("main-thread dispatch: job panicked or was dropped".into()));
-    tracing::trace!("dispatch::call: job completed");
-    result
+    QUEUE.call(f).map_err(dispatch_error)
 }
 
 #[cfg(test)]
@@ -153,12 +160,20 @@ mod tests {
     fn a_panicking_job_does_not_stop_the_drain() {
         let ran_after_panic = Arc::new(AtomicBool::new(false));
         let flag = ran_after_panic.clone();
-        {
-            let mut queue = QUEUE.lock().unwrap();
-            queue.push(Box::new(|| panic!("job panics")));
-            queue.push(Box::new(move || flag.store(true, Ordering::SeqCst)));
-        }
+        QUEUE.mark_pump_installed();
+        QUEUE.queue(|| panic!("job panics")).unwrap();
+        QUEUE
+            .queue(move || flag.store(true, Ordering::SeqCst))
+            .unwrap();
         drain_pending();
         assert!(ran_after_panic.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn work_that_cannot_run_is_a_dispatch_error() {
+        // No runtime is loaded here, so no pump can be installed.
+        assert!(matches!(queue(|| {}), Err(Error::Dispatch(_))));
+        let called = std::thread::spawn(|| call(|| 1)).join().unwrap();
+        assert!(matches!(called, Err(Error::Dispatch(_))), "{called:?}");
     }
 }

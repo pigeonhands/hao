@@ -15,6 +15,7 @@ hao-il2cpp-runtime = { version = "0.0.10", path = "../hao-il2cpp-runtime" }
 tracing = "0.1"
 egui = { version = "0.38", optional = true }
 facet = { version = "0.50.0-rc.7", optional = true }
+hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime", default-features = false }
 
 [features]
 egui = ["dep:egui"]

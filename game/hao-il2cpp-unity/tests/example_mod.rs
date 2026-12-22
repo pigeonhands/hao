@@ -16,14 +16,15 @@ fn heal_mod_hooks_the_game() {
         eprintln!("skipping: the heal_mod example is for Megabonk");
         return;
     }
-    let examples = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples");
-    let mod_path = examples.join("libheal_mod.so");
+    // The examples are built beside the tests, some folders up from this one.
+    let test_binary = std::env::current_exe().unwrap();
+    let Some(mod_path) = test_binary
+        .ancestors()
+        .map(|folder| folder.join("examples/libheal_mod.so"))
+        .find(|path| path.exists())
+    else {
+        panic!("libheal_mod.so was not built beside {test_binary:?}");
+    };
 
     // The mod prints to stderr, so capture file descriptor 2 for the duration.
     let mut captured = tempfile();

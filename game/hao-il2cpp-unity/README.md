@@ -116,7 +116,7 @@ types; the modules are:
 | [`time`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/time/index.html), [`screen`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/screen/index.html), [`input`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/input/index.html), [`application`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/application/index.html) | Unity's static classes |
 | [`gl`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/gl/index.html) | immediate-mode drawing with `UnityEngine.GL` |
 | [`egui`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/egui/index.html) | an egui overlay (the `egui` feature) |
-| [`dispatch`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/dispatch/index.html) | run code on the main thread |
+| [`dispatch`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/dispatch/index.html) | run code on the main thread: `queue` it, or `call` and wait (inline when already there); `shutdown` ends every wait |
 
 | Feature | |
 | --- | --- |
@@ -126,5 +126,6 @@ types; the modules are:
 ## Tests
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-unity` starts the game's Il2Cpp runtime
-without Unity and checks every wrapped method exists with the expected signature, and (for
-Megabonk) that the `heal_mod` example installs its hook. Without the variable the tests skip.
+without Unity and checks every wrapped method exists with the expected signature, that
+`dispatch::call` from an `on_init` callback runs inline, and (for Megabonk) that the `heal_mod`
+example installs its hook. Without the variable those tests skip.
