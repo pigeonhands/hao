@@ -191,25 +191,42 @@ pub(super) fn emit_preamble(
     }
 
     // Static field tokens for every `Type::Field`, resolved on the bound type's
-    // `TypeSig` (a `types`/`import` name): its `TypeDefOrRef` → full name →
-    // `find_field` (an in-module type defines the field).
+    // `TypeSig` (a `types`/`import` name): a field the module defines, or else
+    // the catalog's field of that name on an imported type, as a member
+    // reference.
     for (token, type_name, field) in &needs.static_fields {
         let field_str = field.to_string();
         let type_str = type_name.to_string();
         out.extend(quote! {
             #[allow(non_snake_case)]
-            let #token: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field> = {
-                let __full = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#type_name)
+            let #token: ::hao::dotnet::il::MemberToken = {
+                let __owner = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#type_name)
                     .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
                         "`{}` is not a class/value type, so it has no static field `{}`",
                         #type_str, #field_str,
                     )))?
-                    .full_name();
-                __module.find_field(&__full, #field_str).ok_or_else(|| {
-                    ::hao::error::HaoError::NotFound(::std::format!(
-                        "static field `{}` on `{}`", #field_str, __full,
-                    ))
-                })?
+                    .clone();
+                let __full = __owner.full_name();
+                match __module.find_field(&__full, #field_str) {
+                    ::core::option::Option::Some(__field) => {
+                        ::hao::dotnet::il::MemberToken::from(__field)
+                    }
+                    ::core::option::Option::None => {
+                        let __known = <::hao::dotnet::entries::well_known::WellKnown
+                            as ::hao::dotnet::entries::well_known::TypeRegistry>::from_type(&__owner)
+                            .and_then(|__declaring| {
+                                ::hao::dotnet::entries::well_known::WellKnownField::from_declaring_and_name(
+                                    __declaring, #field_str,
+                                )
+                            })
+                            .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
+                                "static field `{}` on `{}`: the module does not define it \
+                                 and the well-known fields do not list it",
+                                #field_str, __full,
+                            )))?;
+                        __module.import_well_known_field(__known)?
+                    }
+                }
             };
         });
     }

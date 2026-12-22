@@ -193,8 +193,8 @@ impl LowerCtx {
             None => {
                 self.error(
                     span,
-                    "this type has no resolvable type token here (arrays, generics and \
-                     `bind(T)` are not supported as a box/cast/`typeof`/`newarr` element)",
+                    "this type has no type token (`bind(T)`, a managed reference and `()` \
+                     cannot be boxed, cast to, tested for, allocated or named by `typeof`)",
                 );
                 quote!(::core::unreachable!())
             }

@@ -8,7 +8,7 @@ use crate::dotnet::{
         Entry, Field, MemberRef, MemberRefParent, Method, MethodDefOrRef, MethodSpec, TypeDef,
         TypeDefOrRef, TypeRef, TypeSpec, WeakEntry,
     },
-    signature::{MemberRefSig, MethodSig},
+    signature::{MemberRefSig, MethodSig, TypeSig},
 };
 
 /// A metadata token operand, resolved to its entry: the type, field or method
@@ -71,6 +71,39 @@ impl From<MethodDefOrRef> for MemberToken {
 }
 
 impl MemberToken {
+    /// The type token naming `signature`, as `ldtoken`, `box`, `newarr`,
+    /// `castclass` and the other type-operand instructions take it: the class
+    /// or value type itself, or a type specification for any constructed type
+    /// (an array, a generic instance, a pointer, a primitive).
+    ///
+    /// ```
+    /// use hao::dotnet::il::MemberToken;
+    /// use hao::dotnet::signature::TypeSig;
+    ///
+    /// let int_array = MemberToken::for_type(&TypeSig::sz_array(TypeSig::INT32));
+    /// assert!(matches!(int_array, MemberToken::TypeSpec(_)));
+    /// assert_eq!(int_array.display_name(), "System.Int32[]");
+    /// ```
+    pub fn for_type(signature: &TypeSig) -> Self {
+        match signature {
+            TypeSig::ValueType(ty) | TypeSig::Class(ty) => ty.clone().into(),
+            TypeSig::Primitive(_)
+            | TypeSig::Ptr(_)
+            | TypeSig::ByRef(_)
+            | TypeSig::Pinned(_)
+            | TypeSig::SzArray(_)
+            | TypeSig::Array { .. }
+            | TypeSig::GenericInst { .. }
+            | TypeSig::Var(_)
+            | TypeSig::MVar(_)
+            | TypeSig::FnPtr(_)
+            | TypeSig::Modified { .. } => Self::TypeSpec(Entry::new(TypeSpec {
+                signature: signature.clone(),
+                custom_attributes: Vec::new(),
+            })),
+        }
+    }
+
     /// The well-known BCL method this token refers to, if any, resolved by the
     /// referenced method's declaring type and name — e.g. a `call` to
     /// `System.Text.Encoding::GetString` returns

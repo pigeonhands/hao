@@ -1,7 +1,7 @@
 //! Names of generated bindings and keys for the types the preamble resolves.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, ToTokens};
 use syn::{Ident, Type};
 
 use crate::type_token::TypeToken;
@@ -53,27 +53,40 @@ pub(crate) fn group_method_ident(type_name: &str, m: &str) -> Ident {
     mangled("g", &[type_name, m])
 }
 
-/// A stable key for a [`TypeToken`] usable as a type-token preamble binding name;
-/// `None` for the shapes whose token this macro does not resolve (arrays,
-/// generics, `bind(T)`, verbatim `{ .. }`).
+/// A stable key for a [`TypeToken`] usable as a type-token preamble binding
+/// name; `None` for the shapes that have no type token (`bind(T)`, a managed
+/// reference, `()`).
 pub(super) fn type_token_key(ty: &TypeToken) -> Option<String> {
     Some(match ty {
         TypeToken::Primitive(p) => p.keyword().into(),
         TypeToken::Named(id) => format!("named_{id}"),
+        // A constructed type is keyed by its spelling, each character outside
+        // identifiers written as its code point.
         TypeToken::Array(_)
         | TypeToken::Ptr(_)
-        | TypeToken::ByRef(_)
         | TypeToken::Expr(_)
-        | TypeToken::Generic { .. }
-        | TypeToken::Bind(_)
-        | TypeToken::Register(_)
-        | TypeToken::Void => return None,
+        | TypeToken::Generic { .. } => {
+            let mut key = String::from("sig_");
+            for c in ty.to_token_stream().to_string().chars() {
+                match c {
+                    c if c.is_ascii_alphanumeric() => key.push(c),
+                    ' ' => {}
+                    other => key.push_str(&format!("_{:x}_", other as u32)),
+                }
+            }
+            key
+        }
+        TypeToken::ByRef(_) | TypeToken::Bind(_) | TypeToken::Register(_) | TypeToken::Void => {
+            return None
+        }
     })
 }
 
-/// The fallible preamble expression resolving `ty` to a [`MemberToken`] type token:
-/// a corlib type for a primitive, or the `TypeDefOrRef` of a `types`/`import`-bound
-/// `TypeSig` for a `Named` one. `None` for unsupported shapes.
+/// The fallible preamble expression resolving `ty` to a [`MemberToken`] type
+/// token: a corlib type for a primitive, the `TypeDefOrRef` of a
+/// `types`/`import`-bound `TypeSig` for a `Named` one, and a type
+/// specification of its signature for a constructed type. `None` for the
+/// shapes [`type_token_key`] has no key for.
 pub(super) fn type_token_resolve(ty: &TypeToken) -> Option<TokenStream> {
     Some(match ty {
         TypeToken::Primitive(p) => {
@@ -91,12 +104,14 @@ pub(super) fn type_token_resolve(ty: &TypeToken) -> Option<TokenStream> {
         )),
         TypeToken::Array(_)
         | TypeToken::Ptr(_)
-        | TypeToken::ByRef(_)
         | TypeToken::Expr(_)
-        | TypeToken::Generic { .. }
-        | TypeToken::Bind(_)
-        | TypeToken::Register(_)
-        | TypeToken::Void => return None,
+        | TypeToken::Generic { .. } => {
+            let signature = ty.type_sig();
+            quote!(::hao::dotnet::il::MemberToken::for_type(&#signature))
+        }
+        TypeToken::ByRef(_) | TypeToken::Bind(_) | TypeToken::Register(_) | TypeToken::Void => {
+            return None
+        }
     })
 }
 

@@ -37,13 +37,16 @@
 //!   the `obj.Field` read);
 //! - **static fields** — `let v: Ty = Type::Field;` (`ldsfld`) and
 //!   `Type::Field = v;` / `Type::Field = a <op> b;` (`stsfld`), where `Type` is a
-//!   `types`/`import`-bound type whose static field is resolved from the module;
+//!   `types`/`import`-bound type: a field the module defines, or one of the
+//!   [well-known fields](crate::dotnet::entries::well_known::WellKnownField)
+//!   of an imported type (`String::Empty`), referenced from its assembly;
 //! - **allocation, boxing and casts** — `let a: [T] = array(n);` (`newarr`); `box x`
 //!   as an argument or a `let` source (boxing a value-type local), with an
 //!   `[object]` element store auto-boxing a value; `let v: T = x as T;`
 //!   (`unbox.any`), `let v: T = x as! T;` (`castclass`), and `x is T` as an
-//!   `if`/`while` leaf (`isinst`). The type tokens resolve against the module, so
-//!   these need a `module:`;
+//!   `if`/`while` leaf (`isinst`). `T` is any type the body can spell,
+//!   constructed ones included (`[[i32]]`, `List<i32>`). The type tokens
+//!   resolve against the module, so these need a `module:`;
 //! - **data-init tokens** — `typeof(T)` (`ldtoken T; call Type.GetTypeFromHandle`)
 //!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
 //!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
@@ -120,7 +123,6 @@
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape
 //! hatch, which hands back the [`Emitter`] for direct use.
 
-use crate::dotnet::entries::{Entry, TypeDefOrRef, TypeSpec};
 use crate::dotnet::il::{Emitter, MemberToken, OpCode};
 use crate::dotnet::signature::{PrimitiveType, TypeSig};
 
@@ -213,14 +215,7 @@ fn element_token(e: &Emitter, index: u16) -> MemberToken {
         .and_then(sz_array_element)
         .expect("value-element array local has an sz-array type")
         .unmodified();
-    match element {
-        TypeSig::ValueType(ty) | TypeSig::Class(ty) => ty.clone().into(),
-        other => TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
-            signature: other.clone(),
-            custom_attributes: Vec::new(),
-        }))
-        .into(),
-    }
+    MemberToken::for_type(element)
 }
 
 /// A typed variable of a [`managed_body!`](crate::managed_body) body: a

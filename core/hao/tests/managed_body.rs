@@ -1539,3 +1539,72 @@ fn params_are_used_in_place() {
         ]
     );
 }
+
+/// `Type::Field` on an imported BCL type reads the catalog's static field
+/// through a member reference.
+#[test]
+fn static_field_of_an_imported_type() {
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { class SystemType::String; }
+        result: string,
+        body {
+            return String::Empty;
+        },
+    }
+    .unwrap();
+    let load = body
+        .instructions
+        .iter()
+        .find(|i| i.opcode == OpCode::Ldsfld)
+        .expect("an ldsfld");
+    let Operand::Token(field) = &load.operand else {
+        panic!("ldsfld without a token: {load:?}");
+    };
+    assert_eq!(field.display_name(), "System.String::Empty");
+}
+
+/// Arrays and generic instances are type tokens too: `array(n)` of arrays,
+/// casts, `is` and `typeof` name them through a type specification.
+#[test]
+fn constructed_types_are_type_tokens() {
+    use hao::prelude::well_known::SystemCollectionsGenericType;
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { type List = SystemCollectionsGenericType::List_1; }
+        params(o: object, n: i32),
+        result: object,
+        body {
+            let jagged: [[i32]] = array(n);
+            _ = jagged;
+            if o is [i32] {
+                let ints: [i32] = o as! [i32];
+                _ = ints;
+            }
+            let ty: object = typeof(List<i32>);
+            _ = ty;
+            let list: List<i32> = o as! List<i32>;
+            return list;
+        },
+    }
+    .unwrap();
+    let token_of = |opcode: OpCode| {
+        let instruction = body
+            .instructions
+            .iter()
+            .find(|i| i.opcode == opcode)
+            .unwrap_or_else(|| panic!("no {opcode:?}"));
+        match &instruction.operand {
+            Operand::Token(token) => token.display_name(),
+            other => panic!("{opcode:?} without a token: {other:?}"),
+        }
+    };
+    assert_eq!(token_of(OpCode::Newarr), "System.Int32[]");
+    assert_eq!(token_of(OpCode::Isinst), "System.Int32[]");
+    assert_eq!(
+        token_of(OpCode::Ldtoken),
+        "System.Collections.Generic.List`1<System.Int32>"
+    );
+}

@@ -486,3 +486,49 @@ fn arms_scope_their_locals() {
         assert_eq!(code, 21);
     }
 }
+
+/// An array of arrays is allocated, tested for and cast to through its type
+/// specification, and a BCL static field is read through the catalog.
+#[test]
+fn constructed_type_tokens_and_catalog_fields() {
+    use hao::prelude::well_known::{StringMethod, SystemType};
+
+    let mut module = console("ConstructedTypes");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                import {
+                    class SystemType::String;
+                    instance length_of = StringMethod::GetLength;
+                }
+                body {
+                    let acc: i32 = 0;
+                    let jagged: [[i32]] = array(2);
+                    let row: [i32] = array(3);
+                    row[1] = 40;
+                    jagged[0] = row;
+                    let untyped: object = jagged;
+                    if untyped is [[i32]] {
+                        let back: [[i32]] = untyped as! [[i32]];
+                        let first: [i32] = back[0];
+                        let value: i32 = first[1];
+                        acc += value;
+                    }
+                    if untyped is [i32] {
+                        acc += 100;
+                    }
+                    let empty: string = String::Empty;
+                    let length: i32 = empty.length_of();
+                    if length == 0 {
+                        acc += 2;
+                    }
+                    return acc;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "ConstructedTypes") {
+        assert_eq!(code, 42);
+    }
+}
