@@ -37,6 +37,7 @@ pub mod callchain;
 pub mod cfg;
 mod constant;
 pub mod debug;
+mod disassemble;
 mod emit;
 mod emitter;
 mod instruction;
@@ -65,6 +66,7 @@ pub use debug::{
     CustomDebugInformationKind, Document, DocumentHash, DocumentLanguage, HashAlgorithm,
     LocalScope, LocalVariable, MethodDebug, SequencePoint, SourceSpan,
 };
+pub(crate) use disassemble::escape_utf16;
 pub use emit::{EmitCall, EmitType};
 pub use emitter::{EmitLabel, Emitter};
 pub use instruction::{instruction_offsets, Instruction, Label, Operand};

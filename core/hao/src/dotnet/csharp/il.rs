@@ -3,7 +3,7 @@ use std::fmt::{self, Write};
 use super::{CSharpWriter, ToCSharpWith, WriteCSharp};
 use crate::dotnet::{
     entries::MemberRefParent,
-    il::{instruction_offsets, MemberToken, MethodBody, Operand},
+    il::{escape_utf16, instruction_offsets, MemberToken, MethodBody, Operand},
 };
 
 /// Lists the instructions as `// IL_0000: opcode operand` comment lines.
@@ -58,19 +58,6 @@ fn write_il<W: Write>(w: &mut CSharpWriter<'_, W>, body: &MethodBody) -> fmt::Re
         w.newline()?;
     }
     Ok(())
-}
-
-/// Escapes UTF-16 `units` like a Rust debug string, writing each unpaired
-/// surrogate as `\u{XXXX}`.
-fn escape_utf16(units: &[u16]) -> String {
-    let mut out = String::new();
-    for decoded in char::decode_utf16(units.iter().copied()) {
-        match decoded {
-            Ok(c) => out.extend(c.escape_debug()),
-            Err(e) => out.push_str(&format!("\\u{{{:04X}}}", e.unpaired_surrogate())),
-        }
-    }
-    out
 }
 
 fn token_name<W: Write>(w: &CSharpWriter<'_, W>, token: &MemberToken) -> String {
