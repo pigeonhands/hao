@@ -41,7 +41,7 @@ impl CoreClr {
     ///   `CoopInvokeI64` twin, whose managed `try`/`catch` still turns a throw
     ///   into the error. Warm it first with
     ///   [`warm_try_call`](Self::warm_try_call); unwarmed, it falls back to an
-    ///   uncaught direct call (the legacy behaviour).
+    ///   uncaught direct call.
     ///
     /// Keying this off the same flag as `Binding`'s `call*` keeps every managed
     /// call on a given thread on one path, so direct and UCO calls never mix —
