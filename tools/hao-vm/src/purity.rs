@@ -70,9 +70,21 @@ pub enum Purity {
     /// - writes an array, object or modeled BCL object that the run didn't
     ///   allocate, whether it came in as an argument or through a static
     ///   ([`Impurity::HeapWrite`]);
-    /// - reads a static field that isn't `initonly` or `const` and that
-    ///   [`VmOptions::invariant_statics`](crate::VmOptions::invariant_statics)
-    ///   doesn't vouch for ([`Impurity::StaticRead`]).
+    /// - reads a static field whose value isn't known to be the same at
+    ///   every call ([`Impurity::StaticRead`]), by name (`ldsfld`,
+    ///   `ldsflda`) or through an address of it the run was handed.
+    ///
+    /// Which statics read the same at every call is the caller's to say,
+    /// through
+    /// [`VmOptions::invariant_statics`](crate::VmOptions::invariant_statics):
+    /// when it is set, the run reads the statics it answers `true` for and
+    /// no other. With none set the run reads only what it can tell for
+    /// itself: an `initonly` field of a type that is immutable data (a
+    /// number, `bool`, `char`, string, enum, or a struct made of those)
+    /// whose type's initializer wasn't abandoned part-way. `initonly` fixes
+    /// the slot only, so an `initonly` array or object, whose contents other
+    /// code may write, is not read on the run's own word. A `const`
+    /// (`literal`) field is always read.
     ///
     /// A type initializer the run triggers
     /// ([`VmOptions::init_types`](crate::VmOptions::init_types)) sets up its
@@ -123,8 +135,9 @@ pub enum Impurity {
     /// A write to a static field, as `Namespace.Type::Name`, outside the
     /// initializer of the type that declares it.
     StaticWrite(String),
-    /// A read of a static field, as `Namespace.Type::Name`, that other code
-    /// may write.
+    /// A read of a static field, as `Namespace.Type::Name`, whose value (or
+    /// the contents of the array or object it holds) isn't known to be the
+    /// same at every call.
     StaticRead(String),
     /// A write to an array, object or modeled BCL object the run didn't
     /// allocate.

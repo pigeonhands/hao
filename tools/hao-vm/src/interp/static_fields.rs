@@ -1,14 +1,13 @@
 //! Static fields: `ldsfld`, `ldsflda` and `stsfld`, a read or write
-//! through a static field's address, and which statics a pure run may read.
+//! through a static field's address.
 
-use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 use super::call::static_field_operand;
-use super::{init_owner, Ctx, StaticField, StaticStore, Step, VmOptions, VmReport};
+use super::{init_owner, static_reads, Ctx, RunCtx, Step};
 use crate::emul::Emulator;
 use crate::intrinsics::{self, Intrinsic};
 use crate::opcodes;
-use crate::purity::{Impurity, Purity};
 use crate::statics::TypeInit;
 use crate::value::Value;
 
@@ -46,10 +45,7 @@ pub(super) fn load(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Opt
         TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
         TypeInit::Stopped => return None,
     }
-    if !may_read_static(&field, opts, run.report) {
-        return None;
-    }
-    let value = run.statics.get_field(&field).value_copy();
+    let value = static_reads::read(&field, run)?.value_copy();
     emu.push(value);
     Some(Step::Advance)
 }
@@ -59,14 +55,15 @@ pub(super) fn address(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> 
     let depth = ctx.depth;
     let generics = ctx.generics;
     let run = &mut ctx.run;
-    let opts = run.opts;
     let field = static_field_operand(insn, generics, run.caches, run.opts.host.external)?;
     match init_owner(&field, run, depth) {
         TypeInit::Ready => {}
         TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
         TypeInit::Stopped => return None,
     }
-    if !may_read_static(&field, opts, run.report) {
+    // The address is good for reading the field, so taking it is held to
+    // what a read is.
+    if !static_reads::may_read(&field, run) {
         return None;
     }
     emu.push(Value::StaticRef(Box::new(field)));
@@ -89,56 +86,32 @@ pub(super) fn store(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Op
     Some(Step::Advance)
 }
 
-/// Whether the run may read static `field`: any run but a
-/// [`Purity::ArgumentsOnly`] one, which reads a field nothing writes once
-/// its type is initialized (`initonly`, `const`, or one the caller vouches
-/// for) and the statics of a type it is initializing. A refusal is recorded.
-fn may_read_static(field: &StaticField, opts: VmOptions<'_>, report: &mut VmReport) -> bool {
-    match opts.purity {
-        Purity::Permissive | Purity::Strict => return true,
-        Purity::ArgumentsOnly => {}
-    }
-    let fixed = {
-        use hao::prelude::FieldFlags;
-        let flags = field.field.get().flags;
-        flags.intersects(FieldFlags::InitOnly | FieldFlags::Literal)
-    };
-    if fixed
-        || opts.invariant_statics.is_some_and(|vouch| vouch(field))
-        || crate::provenance::initializing_owner_of(&field.field)
-    {
-        return true;
-    }
-    report.impurity.get_or_insert_with(|| {
-        let name = MemberToken::Field(field.field.clone()).display_name();
-        Box::new(Impurity::StaticRead(name))
-    });
-    false
-}
-
 /// `ldind`/`stind` through a static field's address ([`Value::StaticRef`]),
-/// done against the static store. `false` when the instruction isn't one.
+/// done against the static store as `ldsfld`/`stsfld` of the field would
+/// be. `Some(false)` when the instruction isn't one, `None` when the run
+/// may not read the field.
 pub(super) fn pointer_access(
     traits: opcodes::StepTraits,
     op: OpCode,
     emu: &mut Emulator,
-    statics: &mut StaticStore,
-) -> bool {
+    run: &mut RunCtx<'_, '_>,
+) -> Option<bool> {
     let reads = traits.reads_through_pointer();
     let writes = traits.writes_through_pointer();
     if reads {
         if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
+            let value = static_reads::read(&field, run)?;
             emu.pop();
-            emu.push(crate::storage::loaded_by(op, statics.get_field(&field)));
-            return true;
+            emu.push(crate::storage::loaded_by(op, value));
+            return Some(true);
         }
     } else if writes {
         if let Some(Value::StaticRef(field)) = emu.stack.iter().rev().nth(1).cloned() {
             let value = emu.pop();
             emu.pop();
-            statics.set_field(&field, value);
-            return true;
+            run.statics.set_field(&field, value);
+            return Some(true);
         }
     }
-    false
+    Some(false)
 }

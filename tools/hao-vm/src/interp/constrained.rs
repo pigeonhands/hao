@@ -14,7 +14,7 @@ use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::TypeName;
 
-use super::{boxing, callee_method, dispatch, indirect, step, Ctx, StaticStore, Step};
+use super::{boxing, callee_method, dispatch, indirect, step, Ctx, RunCtx, Step};
 use crate::emul::Emulator;
 use crate::value::Value;
 use crate::vm::OpCodeHandle;
@@ -49,7 +49,7 @@ fn rewrite(
     prefix: &Instruction,
     next: &Instruction,
     emu: &mut Emulator,
-    statics: &StaticStore,
+    run: &mut RunCtx<'_, '_>,
 ) -> Option<Instruction> {
     let Operand::Token(constraint) = &prefix.operand else {
         return None;
@@ -64,7 +64,7 @@ fn rewrite(
     let params = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.len().checked_sub(params + 1)?;
     let pointer = emu.stack[receiver].clone();
-    let value = indirect::load(&pointer, emu, statics)?;
+    let value = indirect::load(&pointer, emu, run)?;
     if !is_value_type(&ty)? {
         emu.stack[receiver] = value;
         return Some(next.clone());
@@ -100,7 +100,7 @@ pub(super) fn step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Opt
             return None;
         }
     }
-    let call = rewrite(insn, next, emu, ctx.run.statics)?;
+    let call = rewrite(insn, next, emu, &mut ctx.run)?;
     ctx.pc = pc + 1;
     let step = match ctx.run.opts.vm.map(|vm| vm.handle(call.opcode)) {
         None | Some(OpCodeHandle::Default) => step::builtin_step_inner(&call, emu, ctx),

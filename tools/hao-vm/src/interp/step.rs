@@ -5,7 +5,7 @@ use hao::prelude::well_known::SystemType;
 
 use super::{
     boxing, casts, constrained, delegates, faults, field_receiver, indirect, route, static_fields,
-    Ctx, Limit, StaticStore, Step, VmReport,
+    Ctx, Limit, RunCtx, Step,
 };
 use crate::emul::Emulator;
 use crate::emul::{compare, Comparison, Fault};
@@ -228,7 +228,7 @@ pub(super) fn builtin_step_inner(
         OpCode::Constrained => return constrained::step(insn, emu, ctx),
         // A typed read or write through a pointer.
         OpCode::Ldobj | OpCode::Stobj | OpCode::Cpobj => {
-            indirect::typed(insn, emu, run.statics)?;
+            indirect::typed(insn, emu, run)?;
             pc + 1
         }
         // Prefixes that change nothing in a single-threaded run. A breakpoint
@@ -252,7 +252,7 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Jmp => return route::dispatch_jump(insn, emu, ctx),
         // Everything left goes to the emulator.
-        _ => return emulated(insn, traits, emu, run.statics, run.report),
+        _ => return emulated(insn, traits, emu, run),
     };
     // Fall-through to the next instruction is the common case; distinguish it
     // from a real jump so the driver (and overrides) can treat it cheaply.
@@ -295,15 +295,14 @@ fn emulated(
     insn: &Instruction,
     traits: opcodes::StepTraits,
     emu: &mut Emulator,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
+    run: &mut RunCtx<'_, '_>,
 ) -> Option<Step> {
     // Everything left goes to the emulator, which models the value,
     // array and pointer ops. An opcode left over isn't modeled and stops
     // the run. An operation that faults on known operands throws
     // instead.
     if !traits.is_emulated() {
-        report.not_modeled = Some(insn.opcode);
+        run.report.not_modeled = Some(insn.opcode);
         return None;
     }
     // Through a pointer into bytes, at the access's width.
@@ -315,7 +314,7 @@ fn emulated(
     }
     // Through a static field's address: the static store.
     if (traits.reads_through_pointer() || traits.writes_through_pointer())
-        && static_fields::pointer_access(traits, insn.opcode, emu, statics)
+        && static_fields::pointer_access(traits, insn.opcode, emu, run)?
     {
         return Some(Step::Advance);
     }
@@ -341,7 +340,7 @@ fn emulated(
     // the emulator; surface it as a hard limit here so a huge-alloc
     // input is reported, not silently folded away.
     if emu.hit_array_cap {
-        report.limit_hit = Some(Limit::ArrayLen);
+        run.report.limit_hit = Some(Limit::ArrayLen);
         return None;
     }
     Some(Step::Advance)

@@ -7,8 +7,8 @@ use hao::dotnet::entries::{Entry, Field, Method};
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 
 use super::{
-    refuse_impure, run_frame_with, Exit, FrameSetup, Instantiation, Limit, RunCaches, RunCtx,
-    StaticField, Suspended,
+    refuse_impure, run_frame_with, static_reads, Exit, FrameSetup, Instantiation, Limit, RunCaches,
+    RunCtx, StaticField, Suspended,
 };
 use crate::emul::Emulator;
 use crate::external::ExternalModules;
@@ -336,8 +336,10 @@ pub(super) fn invoke(
             for arg in &mut call_args {
                 if let Value::StaticRef(field) = arg {
                     let field = (**field).clone();
-                    let cell: crate::value::Array =
-                        Rc::new(RefCell::new(vec![run.statics.get_field(&field)].into()));
+                    let Some(held) = static_reads::read(&field, run) else {
+                        return CallEval::Unevaluable;
+                    };
+                    let cell: crate::value::Array = Rc::new(RefCell::new(vec![held].into()));
                     *arg = Value::ElemRef(cell.clone(), 0);
                     static_cells.push((field, cell));
                 }

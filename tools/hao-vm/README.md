@@ -249,7 +249,17 @@ override) does one of these:
 |---|---|
 | writes a static field | `Impurity::StaticWrite("Ns.Type::Field")` |
 | writes an array, object or modeled BCL object it didn't allocate (an argument, or something reached through a static) | `Impurity::HeapWrite` |
-| reads a static field that isn't `initonly` or `const`, unless `VmOptions::invariant_statics` vouches for it | `Impurity::StaticRead("Ns.Type::Field")` |
+| reads a static field whose value isn't known to be the same at every call, by name or through an address of it the run was handed | `Impurity::StaticRead("Ns.Type::Field")` |
+
+Which statics read the same at every call is the caller's to say. Set
+`VmOptions::invariant_statics` and the run reads the statics the function answers `true` for,
+and no other: it is asked about every static, `initonly` ones included, so it can turn down one
+whose type initializer hasn't completed where the call stands. With none set, the run reads
+only what it can tell for itself: an `initonly` field of a type that is immutable data (a
+number, `bool`, `char`, string, enum, or a struct made of those) whose type's initializer wasn't
+abandoned part-way. `initonly` fixes the slot, not what an array or object in it holds, so an
+`initonly` array is not read on the run's own word. A `const` field is always read, and so are
+the statics of a type the run is itself initializing.
 
 A type initializer the run triggers (`VmOptions::init_types`) may set up the statics of the
 types being initialized and write what it allocates; once it has finished, what it left in

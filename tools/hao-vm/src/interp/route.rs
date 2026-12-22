@@ -5,8 +5,8 @@ use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::prelude::well_known::{SystemType, WellKnown, WellKnownMethod};
 
 use super::{
-    base_constructor, construct, delegates, dispatch, invoke, reentry, refuse_impure,
-    unmodeled_callee, CallEval, CallSite, Ctx, StaticField, StaticStore, Step, Suspended, VmReport,
+    base_constructor, construct, delegates, dispatch, invoke, reentry, refuse_impure, static_reads,
+    unmodeled_callee, CallEval, CallSite, Ctx, RunCtx, StaticField, Step, Suspended, VmReport,
     VmWarning,
 };
 use crate::emul::Emulator;
@@ -86,7 +86,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
                 return step;
             }
         }
-        let cells = static_cells(emu, insn, run.statics);
+        let cells = static_cells(emu, insn, run)?;
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
             run: run.reborrow(),
@@ -386,22 +386,23 @@ pub(super) fn called(
 pub(super) fn static_cells(
     emu: &mut Emulator,
     insn: &Instruction,
-    statics: &StaticStore,
-) -> Vec<(StaticField, crate::value::Array)> {
+    run: &mut RunCtx<'_, '_>,
+) -> Option<Vec<(StaticField, crate::value::Array)>> {
     let count = insn.arg_count().unwrap_or(0).min(emu.stack.len());
     let start = emu.stack.len() - count;
     let mut cells = Vec::new();
     for slot in &mut emu.stack[start..] {
         if let Value::StaticRef(field) = slot {
             let field = (**field).clone();
-            let Value::Array(cell) = Value::array(None, vec![statics.get_field(&field)]) else {
+            let held = static_reads::read(&field, run)?;
+            let Value::Array(cell) = Value::array(None, vec![held]) else {
                 unreachable!("Value::array builds an array");
             };
             *slot = Value::ElemRef(cell.clone(), 0);
             cells.push((field, cell));
         }
     }
-    cells
+    Some(cells)
 }
 
 /// Records a [`VmWarning::IntrinsicStackDepth`] when an intrinsics handler's

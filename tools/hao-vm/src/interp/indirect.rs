@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use hao::prelude::well_known::SystemType;
 
-use super::{Limit, Step, VmLimits, VmReport};
+use super::{static_reads, Limit, RunCtx, Step, VmLimits, VmReport};
 use crate::emul::Emulator;
 use crate::intrinsics::exceptions;
 use crate::raw::{self, Width};
@@ -25,9 +25,11 @@ use crate::statics::StaticStore;
 use crate::value::{TypedReference, Value};
 
 /// The value `pointer` refers to, a static field's address included.
-pub(super) fn load(pointer: &Value, emu: &Emulator, statics: &StaticStore) -> Option<Value> {
+/// `None` when the pointer can't be followed, or names a static the run
+/// may not read.
+pub(super) fn load(pointer: &Value, emu: &Emulator, run: &mut RunCtx<'_, '_>) -> Option<Value> {
     match pointer {
-        Value::StaticRef(field) => Some(statics.get_field(field)),
+        Value::StaticRef(field) => static_reads::read(field, run),
         pointer => emu.load_through(pointer),
     }
 }
@@ -71,7 +73,7 @@ fn as_read(value: Value, ty: &TypeDefOrRef) -> Value {
 pub(super) fn typed(
     insn: &Instruction,
     emu: &mut Emulator,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
 ) -> Option<()> {
     let ty = operand_type(insn)?;
     if let Some(done) = typed_bytes(insn, &ty, emu) {
@@ -80,19 +82,19 @@ pub(super) fn typed(
     match insn.opcode {
         OpCode::Ldobj => {
             let pointer = emu.pop();
-            let value = load(&pointer, emu, statics)?;
+            let value = load(&pointer, emu, run)?;
             emu.push(as_read(value, &ty));
         }
         OpCode::Stobj => {
             let value = emu.pop().value_copy();
             let pointer = emu.pop();
-            store(&pointer, value, emu, statics)?;
+            store(&pointer, value, emu, run.statics)?;
         }
         OpCode::Cpobj => {
             let source = emu.pop();
             let destination = emu.pop();
-            let value = as_read(load(&source, emu, statics)?, &ty);
-            store(&destination, value, emu, statics)?;
+            let value = as_read(load(&source, emu, run)?, &ty);
+            store(&destination, value, emu, run.statics)?;
         }
         _ => return None,
     }

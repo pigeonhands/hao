@@ -44,6 +44,7 @@ mod report;
 mod route;
 mod run;
 mod static_fields;
+mod static_reads;
 mod step;
 #[cfg(test)]
 mod tests;

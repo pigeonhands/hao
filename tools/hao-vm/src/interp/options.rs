@@ -247,11 +247,57 @@ pub struct VmOptions<'a> {
     /// arguments and the module, or also on any use of state that outlives
     /// it ([`Purity::ArgumentsOnly`]). See [`purity`](crate::purity).
     pub purity: Purity,
-    /// The static fields a [`Purity::ArgumentsOnly`] run may read besides
-    /// the `initonly` and `const` ones: those the function answers `true`
-    /// for, because the caller knows nothing writes them once their type is
-    /// initialized. `None` (the default) vouches for no field. Other runs
-    /// read every static.
+    /// Which static fields a [`Purity::ArgumentsOnly`] run may read: those
+    /// the function answers `true` for, and no other. Answer `true` for a
+    /// field whose value is the same at every call the run stands in for:
+    /// its type's initializer has completed, nothing writes it afterwards,
+    /// and nothing writes the contents of an array or object it holds.
+    ///
+    /// The function is asked about every static the run reads, `initonly`
+    /// ones included, except a `const` (`literal`) field and the statics of
+    /// a type the run is itself initializing, which are always read.
+    ///
+    /// `None` (the default) leaves it to the run, which reads only an
+    /// `initonly` field of a type that is immutable data (a number, `bool`,
+    /// `char`, string, enum, or a struct made of those) whose type's
+    /// initializer wasn't abandoned part-way.
+    ///
+    /// Other runs read every static.
+    ///
+    /// ```
+    /// use hao::dotnet::il::Emitter;
+    /// use hao::prelude::*;
+    /// use hao_vm::{Impurity, Purity, Run, StaticField, StaticStore, Value, VmError, VmOptions};
+    ///
+    /// // static readonly int[] Table;   static int First() => Table[0];
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let holder = module.add_static_class("Demo", "Holder").unwrap();
+    /// let table = holder.add_field(Field::new(
+    ///     FieldFlags::Public | FieldFlags::Static | FieldFlags::InitOnly,
+    ///     "Table",
+    ///     FieldSig::new(TypeSig::sz_array(TypeSig::INT32)),
+    /// ));
+    /// let read = table.clone();
+    /// let first = holder.add_method(
+    ///     Method::public_static("First", MethodSig::new_static(TypeSig::INT32, vec![]))
+    ///         .with_body(Emitter::build(move |e| {
+    ///             e.ldsfld(read).ldc_i4(0).op(hao::dotnet::il::OpCode::Ldelem_I4).ret();
+    ///         })),
+    /// );
+    /// let mut statics = StaticStore::new();
+    /// statics.set(&table, Value::array(Some(TypeSig::INT32), vec![Value::I32(7)]));
+    ///
+    /// // The slot is `initonly`, but other code may write the array's cells.
+    /// let options = VmOptions { purity: Purity::ArgumentsOnly, ..VmOptions::default() };
+    /// let run = Run::method(&first).statics(&mut statics).options(options);
+    /// assert!(matches!(run.explained(), Err(VmError::Impure(Impurity::StaticRead(_)))));
+    ///
+    /// // The caller knows nothing does.
+    /// let invariant = |field: &StaticField| field.field == table;
+    /// let options = VmOptions { invariant_statics: Some(&invariant), ..options };
+    /// let run = Run::method(&first).statics(&mut statics).options(options);
+    /// assert_eq!(run.explained().ok(), Some(Value::I32(7)));
+    /// ```
     pub invariant_statics: Option<&'a dyn Fn(&StaticField) -> bool>,
 }
 
