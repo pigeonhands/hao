@@ -197,6 +197,34 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("call_on_handle"))
     }
 
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning an
+    /// object: returns a GC handle to the result, 0 for `null`.
+    ///
+    /// # Safety
+    /// As for [`call_on_handle`](Self::call_on_handle).
+    unsafe fn call_on_handle_returning_handle(
+        &self,
+        _method_pointer: usize,
+        _receiver: isize,
+        _arguments: &[u64],
+    ) -> Result<isize> {
+        Err(self.unsupported("call_on_handle_returning_handle"))
+    }
+
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning a
+    /// string: returns a copy of the result.
+    ///
+    /// # Safety
+    /// As for [`call_on_handle`](Self::call_on_handle).
+    unsafe fn call_on_handle_returning_string(
+        &self,
+        _method_pointer: usize,
+        _receiver: isize,
+        _arguments: &[u64],
+    ) -> Result<Option<String>> {
+        Err(self.unsupported("call_on_handle_returning_string"))
+    }
+
     /// Frees a GC handle [`call_returning_handle`](Self::call_returning_handle)
     /// returned.
     fn free_object_handle(&self, _handle: isize) -> Result<()> {

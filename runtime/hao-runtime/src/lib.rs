@@ -17,7 +17,8 @@
 //! | [`Runtime::method_pointer`], [`Runtime::find_method_from_loaded`] | any static method's compiled code, by name, parameter count or parameter types |
 //! | [`Runtime::call`] | a typed call over such a pointer, floats included |
 //! | [`Runtime::invoke`], [`Runtime::invoke_float`] | an untyped call with integer-sized arguments, reporting exceptions |
-//! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`], [`Runtime::call_on_handle`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) |
+//! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) or copied |
+//! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
 //!
 //! Nothing can check that a raw pointer is a method with the signature a call

@@ -34,28 +34,34 @@ pub fn get_name(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_NAME.call_ptr(rt, &[instance as u64])
 }
 
-/// The node's name as a Rust `String`, or `None` when it has none: `get_Name`
-/// and the `StringName`'s `ToString` run in one managed call, and the text is
-/// copied out before the thread leaves managed code, so no object address is
-/// held where the collector could move it.
+/// The node's name as a Rust `String`, or `None` when it has none. The
+/// `StringName` that `get_Name` returns is rooted in a GC handle as it comes
+/// back, and its text is copied out before the thread leaves managed code, so
+/// the name's address is never held where the collector could move it.
 ///
-/// The first call builds and loads the helper that does this, which a thread
-/// in cooperative GC mode can't do; see [`warm_name_string`].
+/// The first call resolves the two methods, which a thread in cooperative GC
+/// mode can't do; see [`warm_name_string`].
 pub fn get_name_string(rt: &Runtime, instance: usize) -> Result<Option<String>> {
     if instance == 0 {
         return Ok(None);
     }
-    let node_name = super::name_interop::node_name_entry(rt)?;
-    // SAFETY: `string NodeName(object node)`, called with a `Godot.Node`.
-    unsafe { rt.call_returning_string(node_name, &[instance as u64]) }
+    let get_name = GET_NAME.resolve(rt)?;
+    let to_string = super::string_name::TO_STRING.resolve(rt)?;
+    // SAFETY: `StringName Node.get_Name()`, called on a `Godot.Node`.
+    let name = unsafe { rt.call_returning_handle(get_name, &[instance as u64]) }?;
+    if name.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: `string StringName.ToString()`, called on the name.
+    unsafe { rt.call_on_handle_returning_string(to_string, &name, &[]) }
 }
 
-/// Builds and loads the helper behind [`get_name_string`] now. Needed before
-/// the first [`get_name_string`] made from a callback of
+/// Resolves the methods behind [`get_name_string`]. Needed before the first
+/// [`get_name_string`] made from a callback of
 /// [`start_pump`](crate::lifecycle::start_pump), together with
 /// [`Runtime::warm_try_call`](hao_runtime::Runtime::warm_try_call).
 pub fn warm_name_string(rt: &Runtime) -> Result<()> {
-    super::name_interop::node_name_entry(rt).map(drop)
+    rt.resolve_all(&[&GET_NAME, &super::string_name::TO_STRING])
 }
 
 /// The parent node, or null for the root or a node outside the tree.

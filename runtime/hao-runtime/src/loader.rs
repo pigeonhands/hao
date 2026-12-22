@@ -422,8 +422,11 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         result,
         cooperative_twin: true,
     };
-    let mut handle_then_integers = integers();
-    handle_then_integers[0] = CallArg::HandleTarget;
+    let handle_then_integers = || {
+        let mut args = integers();
+        args[0] = CallArg::HandleTarget;
+        args
+    };
     Ok(vec![
         with_twin("InvokeI64", integers(), CallResult::Value(TypeSig::INT64)),
         with_twin("InvokeF64", integers(), CallResult::Value(TypeSig::FLOAT64)),
@@ -431,8 +434,18 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         with_twin("InvokeString", integers(), CallResult::String),
         with_twin(
             "InvokeOnHandle",
-            handle_then_integers,
+            handle_then_integers(),
             CallResult::Value(TypeSig::INT64),
+        ),
+        with_twin(
+            "InvokeOnHandleReturningHandle",
+            handle_then_integers(),
+            CallResult::Handle,
+        ),
+        with_twin(
+            "InvokeOnHandleReturningString",
+            handle_then_integers(),
+            CallResult::String,
         ),
         helper(
             "InvokeF32",
@@ -501,7 +514,9 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
 ///   JIT-compiled method from a thread outside managed code (see
 ///   [`InvokeHelper`]). `InvokeHandle` and `InvokeString` hand an object result
 ///   back as a `GCHandle` or a copied string, `InvokeOnHandle` passes the
-///   target of a `GCHandle` as the first argument.
+///   target of a `GCHandle` as the first argument, and
+///   `InvokeOnHandleReturningHandle` and `InvokeOnHandleReturningString` do
+///   both.
 /// - `void FreeHandle(IntPtr handle)` — frees such a `GCHandle`.
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {

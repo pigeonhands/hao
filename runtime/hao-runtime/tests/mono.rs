@@ -65,9 +65,37 @@ fn exports_assembly(name: &str) -> Vec<u8> {
         MethodSig::new_static(TypeSig::INT32, vec![TypeSig::OBJECT, TypeSig::INT32]),
         vec![
             Instruction::ldarg(0),
-            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.into())),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
             Instruction::ldarg(1),
             Instruction::simple(OpCode::Add),
+            Instruction::ret(),
+        ],
+    );
+    add_static(
+        "Reboxed",
+        MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::OBJECT, TypeSig::INT32]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
+            Instruction::ldarg(1),
+            Instruction::simple(OpCode::Add),
+            Instruction::new(OpCode::Box, Operand::Token(int32.into())),
+            Instruction::ret(),
+        ],
+    );
+    let to_string = module
+        .import_corlib_method(
+            SystemType::Object,
+            "ToString",
+            MethodSig::new_instance(TypeSig::STRING, vec![]),
+        )
+        .unwrap();
+    add_static(
+        "TextOf",
+        MethodSig::new_static(TypeSig::STRING, vec![TypeSig::OBJECT]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Callvirt, Operand::Token(to_string)),
             Instruction::ret(),
         ],
     );
@@ -232,6 +260,16 @@ fn object_and_string_results_are_handed_over_rooted() {
         assert_eq!(sum.unwrap() as i32, 42);
         let name = runtime.call_returning_string(entry("Name"), &[]).unwrap();
         assert_eq!(name.as_deref(), Some("exports"));
+        let reboxed = runtime
+            .call_on_handle_returning_handle(entry("Reboxed"), &boxed, &[2])
+            .unwrap();
+        assert!(!reboxed.is_null());
+        let text = runtime.call_on_handle_returning_string(entry("TextOf"), &reboxed, &[]);
+        assert_eq!(text.unwrap().as_deref(), Some("43"));
+        assert!(matches!(
+            runtime.call_on_handle_returning_handle(entry("Reboxed"), &boxed, &[0; 6]),
+            Err(hao_runtime::Error::TooManyArguments { given: 6, max: 5 })
+        ));
     }
 }
 

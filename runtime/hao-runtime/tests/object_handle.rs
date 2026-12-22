@@ -1,8 +1,8 @@
 #![cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 
 //! Object and string results that stay valid on a thread outside managed
-//! code: [`Runtime::call_returning_handle`], [`Runtime::call_on_handle`] and
-//! [`Runtime::call_returning_string`], while another thread forces
+//! code: [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`]
+//! and the [`Runtime::call_on_handle`] family, while another thread forces
 //! collections, and from a raw detour's cooperative mode.
 
 use std::sync::{
@@ -32,6 +32,9 @@ const TYPE: &str = "RootedResults.Ops";
 /// public static class RootedResults.Ops {
 ///     public static object Box(int n) => n;
 ///     public static int Unbox(object boxed, int add) => (int)boxed + add;
+///     public static object Rebox(object boxed, int add) => (int)boxed + add;
+///     public static object Same(object o) => o;
+///     public static string TextOf(object o) => o == null ? null : o.ToString();
 ///     public static int IsNull(object o) => o == null ? 1 : 0;
 ///     public static object Nothing() => null;
 ///     public static string Text() => string.Concat("item", "-7");
@@ -55,6 +58,13 @@ fn assembly() -> Vec<u8> {
     let new_exception = module
         .import_well_known_method(ExceptionMethod::NewMessage)
         .unwrap();
+    let to_string = module
+        .import_corlib_method(
+            SystemType::Object,
+            "ToString",
+            MethodSig::new_instance(TypeSig::STRING, vec![]),
+        )
+        .unwrap();
     let ty = module.add_static_class(ASSEMBLY, "Ops").unwrap();
     let add = |name: &str, returns: TypeSig, params: Vec<TypeSig>, body: &dyn Fn(&mut Emitter)| {
         ty.add_method(
@@ -77,6 +87,33 @@ fn assembly() -> Vec<u8> {
                 .ret();
         },
     );
+    add(
+        "Rebox",
+        TypeSig::OBJECT,
+        vec![TypeSig::OBJECT, TypeSig::INT32],
+        &|e| {
+            e.ldarg(0)
+                .unbox_any(int32.clone())
+                .ldarg(1)
+                .op(OpCode::Add)
+                .box_(int32.clone())
+                .ret();
+        },
+    );
+    add("Same", TypeSig::OBJECT, vec![TypeSig::OBJECT], &|e| {
+        e.ldarg(0).ret();
+    });
+    add("TextOf", TypeSig::STRING, vec![TypeSig::OBJECT], &|e| {
+        e.ldarg(0).if_else(
+            |e| {
+                e.ldarg(0).callvirt(to_string.clone());
+            },
+            |e| {
+                e.ldnull();
+            },
+        );
+        e.ret();
+    });
     add("IsNull", TypeSig::INT32, vec![TypeSig::OBJECT], &|e| {
         e.ldarg(0).ldnull().op(OpCode::Ceq).ret();
     });
@@ -157,6 +194,7 @@ fn a_handle_names_its_object_across_collections() {
         entry(runtime, "Unbox"),
         entry(runtime, "Collect"),
     );
+    let (rebox, text_of) = (entry(runtime, "Rebox"), entry(runtime, "TextOf"));
     let stop = Arc::new(AtomicBool::new(false));
     let collector = {
         let stop = stop.clone();
@@ -175,6 +213,12 @@ fn a_handle_names_its_object_across_collections() {
         assert_eq!(sum as u32 as u64, round + 1);
         let sum = unsafe { runtime.call_on_handle(unbox, &kept, &[1]) }.unwrap();
         assert_eq!(sum as i32, 42);
+        // An object made from the handle's object comes back rooted too.
+        let next = unsafe { runtime.call_on_handle_returning_handle(rebox, &fresh, &[2]) }.unwrap();
+        let sum = unsafe { runtime.call_on_handle(unbox, &next, &[0]) }.unwrap();
+        assert_eq!(sum as u32 as u64, round + 2);
+        let text = unsafe { runtime.call_on_handle_returning_string(text_of, &next, &[]) };
+        assert_eq!(text.unwrap(), Some((round + 2).to_string()));
     }
     stop.store(true, Ordering::Relaxed);
     collector.join().unwrap();
@@ -191,6 +235,15 @@ fn a_null_result_is_a_null_handle() {
     assert_eq!(nothing.as_raw(), 0);
     let is_null = unsafe { runtime.call_on_handle(entry(runtime, "IsNull"), &nothing, &[]) };
     assert_eq!(is_null.unwrap() as i32, 1);
+    // A null receiver is passed as null, and a null result is a null handle
+    // or no string.
+    let same = entry(runtime, "Same");
+    let still_nothing =
+        unsafe { runtime.call_on_handle_returning_handle(same, &nothing, &[]) }.unwrap();
+    assert!(still_nothing.is_null());
+    let text_of = entry(runtime, "TextOf");
+    let no_text = unsafe { runtime.call_on_handle_returning_string(text_of, &nothing, &[]) };
+    assert_eq!(no_text.unwrap(), None);
 }
 
 #[test]
@@ -211,22 +264,45 @@ fn an_exception_is_an_error_and_too_many_arguments_are_refused() {
         unsafe { runtime.call_on_handle(entry(runtime, "Unbox"), &boxed, &[0; 6]) },
         Err(Error::TooManyArguments { given: 6, max: 5 })
     ));
+    let rebox = entry(runtime, "Rebox");
+    assert!(matches!(
+        unsafe { runtime.call_on_handle_returning_handle(rebox, &boxed, &[0; 6]) },
+        Err(Error::TooManyArguments { given: 6, max: 5 })
+    ));
+    let text_of = entry(runtime, "TextOf");
+    assert!(matches!(
+        unsafe { runtime.call_on_handle_returning_string(text_of, &boxed, &[0; 6]) },
+        Err(Error::TooManyArguments { given: 6, max: 5 })
+    ));
+    // An exception thrown with a handle as the receiver is an error too:
+    // unboxing a string as an int.
+    let text = unsafe { runtime.call_returning_handle(entry(runtime, "Text"), &[]) }.unwrap();
+    match unsafe { runtime.call_on_handle_returning_handle(rebox, &text, &[1]) } {
+        Err(Error::Managed { type_name, .. }) => {
+            assert_eq!(type_name, "System.InvalidCastException");
+        }
+        other => panic!("expected a managed exception, got {other:?}"),
+    }
 }
 
 static SUM_INSIDE_DETOUR: AtomicI64 = AtomicI64::new(-1);
 static TEXT_INSIDE_DETOUR: OnceLock<Option<String>> = OnceLock::new();
-static ENTRIES: OnceLock<[usize; 3]> = OnceLock::new();
+static REBOXED_TEXT_INSIDE_DETOUR: OnceLock<Option<String>> = OnceLock::new();
+static ENTRIES: OnceLock<[usize; 5]> = OnceLock::new();
 
 /// Runs in place of `Detoured`, jumped to from managed code: cooperative mode.
 extern "C" fn detour(x: i32) -> i32 {
     // SAFETY: managed code jumps here with no transition.
     let _mode = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
     let runtime = runtime().unwrap();
-    let [make, unbox, text] = *ENTRIES.get().unwrap();
+    let [make, unbox, text, rebox, text_of] = *ENTRIES.get().unwrap();
     let boxed = unsafe { runtime.call_returning_handle(make, &[x as u64]) }.unwrap();
     let sum = unsafe { runtime.call_on_handle(unbox, &boxed, &[1]) }.unwrap();
     SUM_INSIDE_DETOUR.store(sum as i32 as i64, Ordering::SeqCst);
     let _ = TEXT_INSIDE_DETOUR.set(unsafe { runtime.call_returning_string(text, &[]) }.unwrap());
+    let reboxed = unsafe { runtime.call_on_handle_returning_handle(rebox, &boxed, &[2]) }.unwrap();
+    let reboxed_text = unsafe { runtime.call_on_handle_returning_string(text_of, &reboxed, &[]) };
+    let _ = REBOXED_TEXT_INSIDE_DETOUR.set(reboxed_text.unwrap());
     x + 1
 }
 
@@ -241,6 +317,8 @@ fn the_calls_work_from_a_cooperative_thread_once_warmed() {
             entry(runtime, "Box"),
             entry(runtime, "Unbox"),
             entry(runtime, "Text"),
+            entry(runtime, "Rebox"),
+            entry(runtime, "TextOf"),
         ])
         .unwrap();
     runtime.warm_try_call().unwrap();
@@ -256,4 +334,8 @@ fn the_calls_work_from_a_cooperative_thread_once_warmed() {
     );
     assert_eq!(SUM_INSIDE_DETOUR.load(Ordering::SeqCst), 42);
     assert_eq!(TEXT_INSIDE_DETOUR.get().unwrap().as_deref(), Some("item-7"));
+    assert_eq!(
+        REBOXED_TEXT_INSIDE_DETOUR.get().unwrap().as_deref(),
+        Some("43")
+    );
 }

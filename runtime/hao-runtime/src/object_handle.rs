@@ -12,7 +12,10 @@
 //!   its first argument (the instance, for an instance method), reading the
 //!   object out of the handle inside managed code;
 //! - [`Runtime::call_returning_string`] copies a returned string out before
-//!   the thread leaves managed code.
+//!   the thread leaves managed code;
+//! - [`Runtime::call_on_handle_returning_handle`] and
+//!   [`Runtime::call_on_handle_returning_string`] do both: the receiver is
+//!   read out of a handle and the result is rooted or copied.
 //!
 //! ```no_run
 //! # use hao_runtime::Runtime;
@@ -164,6 +167,75 @@ impl Runtime {
         unsafe {
             self.0
                 .call_on_handle(method_pointer, receiver.raw, arguments)
+        }
+    }
+
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning an
+    /// object: the result comes back as a GC handle, as from
+    /// [`call_returning_handle`](Self::call_returning_handle). With the two, a
+    /// chain of calls from object to object holds no bare address.
+    ///
+    /// ```no_run
+    /// use hao_runtime::{ObjectHandle, Result, Runtime};
+    ///
+    /// fn parent_of(runtime: &Runtime, node: &ObjectHandle) -> Result<ObjectHandle> {
+    ///     // `Node Game.Node::GetParent()`.
+    ///     let get_parent = runtime.method_pointer("Game", "Game.Node", "GetParent")? as usize;
+    ///     // SAFETY: `GetParent` is an instance method of the node and takes nothing.
+    ///     unsafe { runtime.call_on_handle_returning_handle(get_parent, node, &[]) }
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`call_on_handle`](Self::call_on_handle), for a method returning
+    /// an object reference.
+    pub unsafe fn call_on_handle_returning_handle(
+        &self,
+        method_pointer: usize,
+        receiver: &ObjectHandle,
+        arguments: &[u64],
+    ) -> Result<ObjectHandle> {
+        self.attach_thread();
+        let raw = unsafe {
+            self.0
+                .call_on_handle_returning_handle(method_pointer, receiver.raw, arguments)
+        }?;
+        Ok(ObjectHandle {
+            raw,
+            runtime: self.clone(),
+        })
+    }
+
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning a
+    /// `System.String`: the result is a copy made before the thread left
+    /// managed code, as from
+    /// [`call_returning_string`](Self::call_returning_string); `None` for
+    /// `null`.
+    ///
+    /// ```no_run
+    /// use hao_runtime::{ObjectHandle, Result, Runtime};
+    ///
+    /// fn description(runtime: &Runtime, node: &ObjectHandle) -> Result<Option<String>> {
+    ///     // `string Game.Node::Describe()`.
+    ///     let describe = runtime.method_pointer("Game", "Game.Node", "Describe")? as usize;
+    ///     // SAFETY: `Describe` is an instance method of the node and takes nothing.
+    ///     unsafe { runtime.call_on_handle_returning_string(describe, node, &[]) }
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`call_on_handle`](Self::call_on_handle), for a method returning
+    /// a string.
+    pub unsafe fn call_on_handle_returning_string(
+        &self,
+        method_pointer: usize,
+        receiver: &ObjectHandle,
+        arguments: &[u64],
+    ) -> Result<Option<String>> {
+        self.attach_thread();
+        unsafe {
+            self.0
+                .call_on_handle_returning_string(method_pointer, receiver.raw, arguments)
         }
     }
 }

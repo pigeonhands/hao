@@ -159,11 +159,8 @@ impl crate::backend::RuntimeBackend for Mono {
         method_pointer: usize,
         arguments: &[u64],
     ) -> Result<isize> {
-        let object = unsafe { crate::jit::call_native(method_pointer, arguments) }? as Ptr;
-        if object.is_null() {
-            return Ok(0);
-        }
-        Ok(unsafe { (self.api.gchandle_new)(object, 0) } as isize)
+        let object = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
+        Ok(self.object_handle(object))
     }
 
     unsafe fn call_returning_string(
@@ -171,11 +168,8 @@ impl crate::backend::RuntimeBackend for Mono {
         method_pointer: usize,
         arguments: &[u64],
     ) -> Result<Option<String>> {
-        let string = unsafe { crate::jit::call_native(method_pointer, arguments) }? as usize;
-        if string == 0 {
-            return Ok(None);
-        }
-        unsafe { crate::memory::read_managed_string(string, crate::Backend::Mono) }.map(Some)
+        let string = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
+        unsafe { copy_string(string) }
     }
 
     unsafe fn call_on_handle(
@@ -184,6 +178,50 @@ impl crate::backend::RuntimeBackend for Mono {
         receiver: isize,
         arguments: &[u64],
     ) -> Result<u64> {
+        let slots = self.handle_target_then_arguments(receiver, arguments)?;
+        Ok(unsafe { crate::jit::call_native(method_pointer, &slots) }?)
+    }
+
+    unsafe fn call_on_handle_returning_handle(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<isize> {
+        let slots = self.handle_target_then_arguments(receiver, arguments)?;
+        let object = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
+        Ok(self.object_handle(object))
+    }
+
+    unsafe fn call_on_handle_returning_string(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<Option<String>> {
+        let slots = self.handle_target_then_arguments(receiver, arguments)?;
+        let string = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
+        unsafe { copy_string(string) }
+    }
+
+    fn free_object_handle(&self, handle: isize) -> Result<()> {
+        unsafe { (self.api.gchandle_free)(handle as u32) };
+        Ok(())
+    }
+}
+
+impl Mono {
+    /// A new GC handle to the object a call returned, 0 for `null`.
+    fn object_handle(&self, object: u64) -> isize {
+        if object == 0 {
+            return 0;
+        }
+        (unsafe { (self.api.gchandle_new)(object as Ptr, 0) }) as isize
+    }
+
+    /// The argument slots of a call on the object behind the GC handle
+    /// `receiver` (`null` for 0): that object, then up to five `arguments`.
+    fn handle_target_then_arguments(&self, receiver: isize, arguments: &[u64]) -> Result<Vec<u64>> {
         if arguments.len() > 5 {
             return Err(Error::TooManyArguments {
                 given: arguments.len(),
@@ -196,11 +234,17 @@ impl crate::backend::RuntimeBackend for Mono {
         };
         let mut slots = vec![object as u64];
         slots.extend_from_slice(arguments);
-        Ok(unsafe { crate::jit::call_native(method_pointer, &slots) }?)
+        Ok(slots)
     }
+}
 
-    fn free_object_handle(&self, handle: isize) -> Result<()> {
-        unsafe { (self.api.gchandle_free)(handle as u32) };
-        Ok(())
+/// A copy of the `System.String` a call returned, `None` for `null`.
+///
+/// # Safety
+/// `string` is 0 or the address of a live string.
+unsafe fn copy_string(string: u64) -> Result<Option<String>> {
+    if string == 0 {
+        return Ok(None);
     }
+    unsafe { crate::memory::read_managed_string(string as usize, crate::Backend::Mono) }.map(Some)
 }

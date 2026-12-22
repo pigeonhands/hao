@@ -64,13 +64,20 @@ let runtime = Runtime::mono(&MonoOptions {
 - An object or string a method returns is only safe to hold once the collector knows about it.
   `call_returning_handle` hands the result back as an `ObjectHandle`, rooted before the call
   returns and released when dropped; `call_returning_string` copies a returned `string` out;
-  `call_on_handle` calls an instance method on a rooted receiver. A raw address from `invoke` is
-  valid only until the collector next runs.
+  `call_on_handle` calls an instance method on a rooted receiver, and
+  `call_on_handle_returning_handle` and `call_on_handle_returning_string` do so for a method
+  returning an object or a `string`. A raw address from `invoke` is valid only until the collector
+  next runs.
 
   ```rust
-  // SAFETY: `Create` is `static Player Create(int)`, `get_Name` is `string Player.get_Name()`.
+  // SAFETY: `static Player Create(int)`, `int Player.get_Level()`, `Weapon Player.get_Weapon()`
+  // and `string Weapon.get_Name()`.
   let player: ObjectHandle = unsafe { runtime.call_returning_handle(create, &[7]) }?;
-  let name_handle = unsafe { runtime.call_on_handle(get_name, &player, &[]) }?;
+  let level = unsafe { runtime.call_on_handle(get_level, &player, &[]) }? as i32;
+  let weapon: ObjectHandle =
+      unsafe { runtime.call_on_handle_returning_handle(get_weapon, &player, &[]) }?;
+  let name: Option<String> =
+      unsafe { runtime.call_on_handle_returning_string(get_name, &weapon, &[]) }?;
   ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
@@ -220,7 +227,8 @@ operation.
 | `method_pointer`, `method_pointer_from_loaded`, `corlib_method_pointer` | yes | yes |
 | `find_method_from_loaded`, `_typed`, `_sig`; `Binding`, `bindings!` | yes | yes |
 | `call`, `invoke`, `invoke_float`, `Binding::call*` | yes, routed by GC mode | yes |
-| `call_returning_handle`, `call_returning_string`, `call_on_handle`, `ObjectHandle` | yes | yes |
+| `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
+| `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |

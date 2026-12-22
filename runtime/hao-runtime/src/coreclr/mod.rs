@@ -117,6 +117,8 @@ struct CooperativeHelpers {
     invoke_handle: usize,
     invoke_string: usize,
     invoke_on_handle: usize,
+    invoke_on_handle_returning_handle: usize,
+    invoke_on_handle_returning_string: usize,
 }
 
 /// The `Hao.Loader` helpers, built and loaded on first use.
@@ -138,6 +140,10 @@ struct Loader {
     invoke_string: InvokeIntegers<usize>,
     /// The first slot is a `GCHandle` whose target is passed.
     invoke_on_handle: InvokeIntegers<u64>,
+    /// As `invoke_on_handle`, writing what `invoke_handle` writes.
+    invoke_on_handle_returning_handle: InvokeIntegers<isize>,
+    /// As `invoke_on_handle`, writing what `invoke_string` writes.
+    invoke_on_handle_returning_string: InvokeIntegers<usize>,
     invoke_f32: InvokeIntegers<f32>,
     invoke_f32x4: InvokeIntegers<[f32; 4]>,
     invoke_f32x2: InvokeOnThis<Vector2>,
@@ -300,6 +306,12 @@ impl CoreClr {
                 invoke_handle: std::mem::transmute_copy(&helper("InvokeHandle")?),
                 invoke_string: std::mem::transmute_copy(&helper("InvokeString")?),
                 invoke_on_handle: std::mem::transmute_copy(&helper("InvokeOnHandle")?),
+                invoke_on_handle_returning_handle: std::mem::transmute_copy(&helper(
+                    "InvokeOnHandleReturningHandle",
+                )?),
+                invoke_on_handle_returning_string: std::mem::transmute_copy(&helper(
+                    "InvokeOnHandleReturningString",
+                )?),
                 invoke_f32: std::mem::transmute_copy(&helper("InvokeF32")?),
                 invoke_f32x4: std::mem::transmute_copy(&helper("InvokeF32x4")?),
                 invoke_f32x2: std::mem::transmute_copy(&helper("InvokeF32x2")?),
@@ -627,6 +639,24 @@ impl crate::backend::RuntimeBackend for CoreClr {
         arguments: &[u64],
     ) -> Result<u64> {
         CoreClr::call_on_handle(self, method_pointer, receiver, arguments)
+    }
+
+    unsafe fn call_on_handle_returning_handle(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<isize> {
+        CoreClr::call_on_handle_returning_handle(self, method_pointer, receiver, arguments)
+    }
+
+    unsafe fn call_on_handle_returning_string(
+        &self,
+        method_pointer: usize,
+        receiver: isize,
+        arguments: &[u64],
+    ) -> Result<Option<String>> {
+        CoreClr::call_on_handle_returning_string(self, method_pointer, receiver, arguments)
     }
 
     fn free_object_handle(&self, handle: isize) -> Result<()> {

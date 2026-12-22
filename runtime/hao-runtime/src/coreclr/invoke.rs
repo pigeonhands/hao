@@ -95,6 +95,8 @@ impl CoreClr {
                 invoke_handle: entry("CoopInvokeHandle")?,
                 invoke_string: entry("CoopInvokeString")?,
                 invoke_on_handle: entry("CoopInvokeOnHandle")?,
+                invoke_on_handle_returning_handle: entry("CoopInvokeOnHandleReturningHandle")?,
+                invoke_on_handle_returning_string: entry("CoopInvokeOnHandleReturningString")?,
             });
         }
         self.free_handle_entry().map(drop)
@@ -143,16 +145,47 @@ impl CoreClr {
     /// Calls `ptr` with the target of the `GCHandle` `handle` as its first
     /// argument, followed by up to five integer arguments.
     pub fn call_on_handle(&self, ptr: usize, handle: isize, args: &[u64]) -> Result<u64> {
-        if args.len() > 5 {
-            return Err(Error::TooManyArguments {
-                given: args.len(),
-                max: 5,
-            });
-        }
+        let slots = handle_then_arguments(handle, args)?;
         let helper = self.helper_for_thread(|l| l.invoke_on_handle, |c| c.invoke_on_handle)?;
-        let mut slots = vec![handle as u64];
-        slots.extend_from_slice(args);
         call_integers_helper(helper, ptr, &slots)
+    }
+
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning an
+    /// object: returns a `GCHandle` to it as
+    /// [`call_returning_handle`](Self::call_returning_handle) does.
+    pub fn call_on_handle_returning_handle(
+        &self,
+        ptr: usize,
+        handle: isize,
+        args: &[u64],
+    ) -> Result<isize> {
+        let slots = handle_then_arguments(handle, args)?;
+        let helper = self.helper_for_thread(
+            |l| l.invoke_on_handle_returning_handle,
+            |c| c.invoke_on_handle_returning_handle,
+        )?;
+        if !crate::gc_mode::is_cooperative() {
+            self.free_handle_entry()?;
+        }
+        call_integers_helper(helper, ptr, &slots)
+    }
+
+    /// As [`call_on_handle`](Self::call_on_handle), for a method returning a
+    /// string: returns a copy of it as
+    /// [`call_returning_string`](Self::call_returning_string) does.
+    pub fn call_on_handle_returning_string(
+        &self,
+        ptr: usize,
+        handle: isize,
+        args: &[u64],
+    ) -> Result<Option<String>> {
+        let slots = handle_then_arguments(handle, args)?;
+        let helper = self.helper_for_thread(
+            |l| l.invoke_on_handle_returning_string,
+            |c| c.invoke_on_handle_returning_string,
+        )?;
+        let copy: usize = call_integers_helper(helper, ptr, &slots)?;
+        Ok((copy != 0).then(|| read_cotask_utf16(copy as *mut _)))
     }
 
     /// `Hao.Loader::FreeHandle`'s entry point, compiled on first use.
@@ -291,6 +324,20 @@ fn invoke_slots(args: &[u64]) -> Result<[u64; 6]> {
     }
     let mut slots = [0; 6];
     slots[..args.len()].copy_from_slice(args);
+    Ok(slots)
+}
+
+/// The argument slots of a call on a `GCHandle`'s target: the handle, then up
+/// to five `args`.
+fn handle_then_arguments(handle: isize, args: &[u64]) -> Result<Vec<u64>> {
+    if args.len() > 5 {
+        return Err(Error::TooManyArguments {
+            given: args.len(),
+            max: 5,
+        });
+    }
+    let mut slots = vec![handle as u64];
+    slots.extend_from_slice(args);
     Ok(slots)
 }
 

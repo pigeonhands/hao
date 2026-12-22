@@ -66,17 +66,18 @@
 //!   [`Runtime::suppress_gc`](hao_runtime::Runtime::suppress_gc) and
 //!   [`resume_gc`](hao_runtime::Runtime::resume_gc), as the example above
 //!   does, and keep no address past it;
-//! - use the wrappers that do all their steps inside managed code:
+//! - use the wrappers that hold no address between their steps:
 //!   [`node::get_name_string`], [`image::extract_rgba`] and every wrapper
 //!   returning a `String`;
 //! - root the object in a GC handle, below.
 //!
 //! To keep an object, root it in an
 //! [`ObjectHandle`] as it is returned, and call
-//! methods on the handle:
+//! methods on the handle. A method of the handle's object that returns
+//! another object or a `string` hands that back rooted or copied too:
 //!
 //! ```no_run
-//! use hao_godot::engine::{engine, scene_tree};
+//! use hao_godot::engine::{engine, node, scene_tree, string_name};
 //! use hao_runtime::{ObjectHandle, Result, Runtime};
 //!
 //! fn node_count(rt: &Runtime) -> Result<i32> {
@@ -86,6 +87,19 @@
 //!     let tree: ObjectHandle = unsafe { rt.call_returning_handle(get_main_loop, &[]) }?;
 //!     // SAFETY: `int SceneTree.GetNodeCount()`, on the tree.
 //!     Ok(unsafe { rt.call_on_handle(get_node_count, &tree, &[]) }? as i32)
+//! }
+//!
+//! fn root_name(rt: &Runtime, tree: &ObjectHandle) -> Result<Option<String>> {
+//!     let get_root = scene_tree::GET_ROOT.resolve(rt)?;
+//!     let get_name = node::GET_NAME.resolve(rt)?;
+//!     let to_string = string_name::TO_STRING.resolve(rt)?;
+//!     // SAFETY: `Window SceneTree.get_Root()`, `StringName Node.get_Name()` and
+//!     // `string StringName.ToString()`, each on the object before it.
+//!     unsafe {
+//!         let root = rt.call_on_handle_returning_handle(get_root, tree, &[])?;
+//!         let name = rt.call_on_handle_returning_handle(get_name, &root, &[])?;
+//!         rt.call_on_handle_returning_string(to_string, &name, &[])
+//!     }
 //! }
 //! ```
 //!
@@ -162,7 +176,6 @@ pub mod godot_object;
 pub mod image;
 mod image_interop;
 pub mod input;
-mod name_interop;
 pub mod node;
 pub mod node2d;
 pub mod node3d;
