@@ -11,7 +11,7 @@ use hao::{
     dotnet::{
         entries::{Entry, ImplMap, Method, ModuleRef},
         il::Instruction,
-        md::streams::tables_stream::{MethodFlags, PInvokeMapFlags},
+        md::streams::tables_stream::{MethodFlags, MethodImplFlags, PInvokeMapFlags},
         signature::{MethodSig, TypeSig},
     },
     Module,
@@ -24,7 +24,8 @@ use crate::{Error, Result};
 /// Returns the patched assembly bytes.
 ///
 /// The native function is bound as `static extern void symbol()`, so it takes no
-/// arguments; it runs wherever the engine calls the patched method.
+/// arguments and whatever it leaves in the return register is ignored; it runs
+/// wherever the engine calls the patched method.
 ///
 /// The call is an ordinary P/Invoke: the runtime switches the thread to
 /// preemptive GC mode for its duration, so collections don't wait for the
@@ -61,6 +62,9 @@ pub fn patch_call(
     module.module_refs.push(module_ref.clone());
     let mut pinvoke = Method::public_static(symbol, MethodSig::new_static(TypeSig::VOID, vec![]));
     pinvoke.flags |= MethodFlags::PinvokeImpl;
+    // Without this the runtime reads the return register as a status and
+    // throws when it is negative.
+    pinvoke.impl_flags |= MethodImplFlags::PreserveSig;
     pinvoke.impl_map = Some(ImplMap {
         flags: PInvokeMapFlags::CallConvCdecl | PInvokeMapFlags::NoMangle,
         import_name: symbol.to_string(),
