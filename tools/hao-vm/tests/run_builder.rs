@@ -122,3 +122,38 @@ fn an_instantiation_applies_to_a_reported_run() {
     assert_eq!(value, Some(Value::I32(8)));
     assert_eq!(report.steps, 2);
 }
+
+#[test]
+fn runs_sharing_a_cache_each_get_their_own_report() {
+    use hao::prelude::well_known::StringMethod;
+    let mut module = module();
+    let length = module
+        .import_well_known_method(StringMethod::GetLength)
+        .unwrap();
+    let unmodeled = module
+        .import_method(
+            ("System", "String"),
+            "NotInTheCatalog",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+    // static int F(int x) => "four".Length + x + Math.NotInTheCatalog();
+    let body = Emitter::build(move |e| {
+        e.ldstr("four").callvirt(length);
+        e.ldarg(0).op(OpCode::Add);
+        e.call(unmodeled).op(OpCode::Pop).ret();
+    });
+    let mut cache = hao_vm::RunCache::new();
+    for x in 0..3 {
+        let args = [Value::I32(x)];
+        let run = Run::body(&body).args(&args).caches(&mut cache);
+        let (value, report) = run.reported().unwrap();
+        assert_eq!(value, Some(Value::I32(4 + x)));
+        // The call nothing models is reported by every run that makes it.
+        assert_eq!(report.unmodeled_calls.len(), 1, "run {x}");
+    }
+    cache.clear();
+    let args = [Value::I32(1)];
+    let run = Run::body(&body).args(&args).caches(&mut cache);
+    assert_eq!(run.value(), Some(Value::I32(5)));
+}

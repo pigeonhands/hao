@@ -53,6 +53,7 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+pub use caches::RunCache;
 pub(crate) use caches::RunCaches;
 pub use call::callee_method;
 use call::*;

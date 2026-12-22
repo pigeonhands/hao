@@ -917,6 +917,33 @@ the in-module decompressor object it drives — to recover each literal. The sto
 instantiation of a generic type's statics apart (see [Generics](#generics)). See
 [`StaticStore`] and [`is_interpretable`].
 
+Runs of one module repeat the same metadata lookups: which BCL method a call names, where a
+member reference points, which override a `callvirt` reaches. A [`RunCache`] handed to each
+run keeps the answers, so the second run of a decoder doesn't look them up again:
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao_vm::{Run, RunCache, StaticStore, Value};
+
+// static int Decode(int id) => id ^ 0x5A;
+let body = Emitter::build(|e| {
+    e.ldarg(0).ldc_i4(0x5A).op(OpCode::Xor).ret();
+});
+let mut statics = StaticStore::new();
+let mut cache = RunCache::new();
+let decoded: Vec<_> = (0..3)
+    .map(|id| {
+        let args = [Value::I32(id)];
+        Run::body(&body).args(&args).statics(&mut statics).caches(&mut cache).value()
+    })
+    .collect();
+assert_eq!(decoded[1], Some(Value::I32(0x5B)));
+```
+
+The cache describes the module's metadata as the runs found it. Rewriting a method's body
+between runs is fine; after adding or removing types, members or references, call
+`RunCache::clear`.
+
 ## Decompression (`compression` feature)
 
 An obfuscator that stores a compressed blob and inflates it at runtime folds the whole

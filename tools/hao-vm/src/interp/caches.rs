@@ -40,6 +40,9 @@ pub(crate) struct RunCaches {
     unmodeled: HashSet<MemberToken>,
     /// The string each `ldstr` literal run so far loads.
     literals: HashMap<String, VmString>,
+    /// Which external hook the member lookups were made under: its address,
+    /// or zero for none.
+    external: usize,
 }
 
 /// The method `external` finds for `token`, when a call of it can be made:
@@ -54,7 +57,73 @@ fn external_callee(token: &MemberToken, external: &dyn ExternalModules) -> Optio
     callable.then_some(method)
 }
 
+/// What a run looks up in a module's metadata, kept to be reused by the
+/// runs that follow: which BCL method a call names, the definition a member
+/// reference resolves to, the override a `callvirt` reaches on a type, the
+/// string a literal loads. A run [given one](crate::Run::caches) starts with
+/// the answers earlier runs found instead of looking each up again, which
+/// pays off when one module is run many times.
+///
+/// The answers describe the module as it was when they were found. Changing
+/// a method's body, or renaming, doesn't affect them; adding, removing or
+/// re-pointing types, members or references does, and calls for
+/// [`clear`](Self::clear). So does changing what the host's
+/// [`external`](crate::Host::external) hook finds while the hook stays the
+/// same object; a run under a different hook looks members up again by
+/// itself.
+///
+/// ```
+/// use hao::dotnet::il::{Emitter, OpCode};
+/// use hao_vm::{Run, RunCache, Value};
+///
+/// // int Triple(int x) => x * 3;
+/// let body = Emitter::build(|e| {
+///     e.ldarg(0).ldc_i4(3).op(OpCode::Mul).ret();
+/// });
+/// let mut cache = RunCache::new();
+/// for x in 0..3 {
+///     let args = [Value::I32(x)];
+///     let tripled = Run::body(&body).args(&args).caches(&mut cache).value();
+///     assert_eq!(tripled, Some(Value::I32(x * 3)));
+/// }
+/// ```
+#[derive(Default)]
+pub struct RunCache(pub(crate) RunCaches);
+
+impl RunCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets everything, for a module whose metadata changed.
+    pub fn clear(&mut self) {
+        self.0 = RunCaches::default();
+    }
+}
+
+impl std::fmt::Debug for RunCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunCache").finish_non_exhaustive()
+    }
+}
+
 impl RunCaches {
+    /// Readies the tables for another run: what they hold about the module
+    /// stays, what they hold about the last run goes.
+    ///
+    /// The members found depend on the host's `external` hook, so a run
+    /// under another hook than the last one looks them up again.
+    pub(crate) fn start_run(&mut self, external: Option<&dyn ExternalModules>) {
+        self.unmodeled.clear();
+        let external = external.map_or(0, |hook| std::ptr::from_ref(hook).cast::<()>() as usize);
+        if external != self.external {
+            self.fields.clear();
+            self.methods.clear();
+            self.external = external;
+        }
+    }
+
     /// The string an `ldstr` of `text` loads: encoded once, then shared by
     /// every load of the same literal.
     pub(crate) fn literal(&mut self, text: &str) -> VmString {

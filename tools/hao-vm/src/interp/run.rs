@@ -5,8 +5,8 @@ use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::MethodBody;
 
 use super::{
-    interpretable, run_top, Instantiation, RunCaches, RunCtx, StaticStore, VmError, VmLimits,
-    VmOptions, VmReport,
+    interpretable, run_top, Instantiation, RunCache, RunCaches, RunCtx, StaticStore, VmError,
+    VmLimits, VmOptions, VmReport,
 };
 use crate::purity::Purity;
 use crate::value::Value;
@@ -47,6 +47,7 @@ pub struct Run<'a> {
     instantiation: Instantiation,
     statics: Option<&'a mut StaticStore>,
     options: VmOptions<'a>,
+    caches: Option<&'a mut RunCache>,
 }
 
 enum Target<'a> {
@@ -78,6 +79,7 @@ impl<'a> Run<'a> {
             instantiation: Instantiation::default(),
             statics: None,
             options: VmOptions::default(),
+            caches: None,
         }
     }
 
@@ -110,6 +112,13 @@ impl<'a> Run<'a> {
         self
     }
 
+    /// A cache of metadata lookups shared with other runs of the same
+    /// module (see [`RunCache`]). A run keeps its own by default.
+    pub fn caches(mut self, caches: &'a mut RunCache) -> Self {
+        self.caches = Some(caches);
+        self
+    }
+
     /// The value the run returns; `None` when the target can't be
     /// interpreted, the run stopped or threw, or the value isn't known.
     pub fn value(self) -> Option<Value> {
@@ -133,6 +142,7 @@ impl<'a> Run<'a> {
             instantiation,
             statics,
             options,
+            caches,
         } = self;
         // The body stays borrowed from the method for the whole run.
         let guard;
@@ -160,8 +170,16 @@ impl<'a> Run<'a> {
         };
         let mut fresh = StaticStore::new();
         let statics = statics.unwrap_or(&mut fresh);
-        let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-        let run = &mut RunCtx::new(options, statics, &mut report, &mut caches);
+        let mut report = VmReport::default();
+        let mut own_caches = RunCaches::default();
+        let caches = match caches {
+            Some(shared) => {
+                shared.0.start_run(options.host.external);
+                &mut shared.0
+            }
+            None => &mut own_caches,
+        };
+        let run = &mut RunCtx::new(options, statics, &mut report, caches);
         let mut value = run_top(method, body, args, instantiation, run).filter(Value::is_known);
         if guard.is_some() {
             if let Some(refused) = crate::provenance::refused() {
