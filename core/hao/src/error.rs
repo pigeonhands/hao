@@ -23,10 +23,11 @@ pub enum HaoError {
     /// or [`Module::write_to_path`](crate::Module::write_to_path).
     #[error("An IO error has occurred. {0:?}")]
     IoError(std::io::Error),
-    /// The bytes are not a valid PE image, or its optional header is missing.
+    /// The PE image has no optional header.
     #[error("failed to parse PE file")]
     BadPeFormat,
-    /// The PE image could not be re-parsed or written back while writing a module.
+    /// The bytes are not a valid PE image, or the image could not be written
+    /// back; holds the PE parser's own error.
     #[error("PE error: {0:?}")]
     PeError(pewter::error::PewterError),
     /// The PE image has no CLI header, so it is native code rather than a .NET assembly.

@@ -14,10 +14,19 @@ pub struct PEImage<'a> {
     pub pe: PEFile<'a>,
 }
 
+impl std::fmt::Debug for PEImage<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PEImage")
+            .field("sections", &self.pe.sections.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> PEImage<'a> {
-    /// Parses `data` as a PE image; fails with [`BadPeFormat`](HaoError::BadPeFormat).
+    /// Parses `data` as a PE image; fails with [`PeError`](HaoError::PeError),
+    /// which holds what the PE parser rejected.
     pub fn load_bytes(data: &'a [u8]) -> Result<Self> {
-        let pe = PEFile::parse(data).map_err(|_| HaoError::BadPeFormat)?;
+        let pe = PEFile::parse(data).map_err(HaoError::PeError)?;
 
         Ok(Self { pe })
     }
@@ -211,6 +220,14 @@ impl<'a> PEImage<'a> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn a_parse_failure_keeps_the_pe_parsers_error() {
+        assert!(matches!(
+            PEImage::load_bytes(b"MZ, but nothing else"),
+            Err(HaoError::PeError(_))
+        ));
+    }
 
     #[test]
     fn create_reader_rejects_sizes_past_the_section() {
