@@ -336,18 +336,8 @@ impl Il2Cpp {
     /// `Texture2D.LoadRawTextureData`.
     pub fn byte_array(&'static self, bytes: &[u8]) -> Result<Object> {
         let class = self.class("mscorlib", "System", "Byte")?;
-        let array = unsafe { (self.api.il2cpp_array_new)(class.as_ptr(), bytes.len()) };
-        if array.is_null() {
-            return Err(Error::NotFound("could not allocate a byte[]".into()));
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                (array as *mut u8).add(ARRAY_HEADER_SIZE),
-                bytes.len(),
-            );
-        }
-        Ok(Object(array))
+        // SAFETY: a `byte` is a `u8`.
+        Ok(unsafe { Array::new(self, class, bytes) }?.object())
     }
 
     /// Reads a managed string, `None` for null.

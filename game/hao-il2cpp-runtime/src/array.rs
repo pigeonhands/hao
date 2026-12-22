@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{Object, ARRAY_HEADER_SIZE};
+use crate::{Class, Error, Il2Cpp, Object, Result, ARRAY_HEADER_SIZE};
 
 /// Where an array object keeps its length: after the object header (class
 /// and monitor) and the bounds pointer.
@@ -45,6 +45,46 @@ impl<T> std::fmt::Debug for Array<T> {
 }
 
 impl<T: Copy> Array<T> {
+    /// A new managed array of `element_class` holding a copy of `elements`,
+    /// e.g. a `Vector3[]` to give a mesh.
+    ///
+    /// ```no_run
+    /// use hao_il2cpp_runtime::{Array, Il2Cpp};
+    ///
+    /// # fn f(il2cpp: &'static Il2Cpp) -> hao_il2cpp_runtime::Result<()> {
+    /// let int32 = il2cpp.class("mscorlib", "System", "Int32")?;
+    /// // SAFETY: an `int` is laid out as an `i32`.
+    /// let triangle = unsafe { Array::new(il2cpp, int32, &[0i32, 1, 2]) }?;
+    /// assert_eq!(triangle.to_vec(), [0, 1, 2]);
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Safety
+    /// Values of `element_class` must be laid out as `T` in an array: a
+    /// primitive or a `#[repr(C)]` mirror for a value type, [`Object`] (or a
+    /// wrapper of one) for a reference type.
+    pub unsafe fn new(il2cpp: &Il2Cpp, element_class: Class, elements: &[T]) -> Result<Self> {
+        let array =
+            unsafe { (il2cpp.api().il2cpp_array_new)(element_class.as_ptr(), elements.len()) };
+        if array.is_null() {
+            return Err(Error::NotFound(format!(
+                "could not allocate a {}[]",
+                element_class.name()
+            )));
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                elements.as_ptr().cast::<u8>(),
+                array.cast::<u8>().add(ARRAY_HEADER_SIZE),
+                std::mem::size_of_val(elements),
+            );
+        }
+        Ok(Self {
+            object: Object(array),
+            _elements: PhantomData,
+        })
+    }
+
     /// `object` as an array of `T`.
     ///
     /// # Safety

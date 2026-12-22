@@ -127,6 +127,26 @@ fn hooks_il2cpp_code() {
     );
     let bytes = unsafe { hao_il2cpp_runtime::Array::<u8>::from_object(bytes) };
     assert_eq!(bytes.to_vec(), [1, 2, 3]);
+    let scenes_array = unsafe {
+        hao_il2cpp_runtime::Array::new(
+            il2cpp,
+            il2cpp
+                .class(
+                    "UnityEngine.CoreModule",
+                    "UnityEngine.SceneManagement",
+                    "Scene",
+                )
+                .unwrap(),
+            &[Scene { handle: 7 }, Scene { handle: 9 }],
+        )
+    }
+    .unwrap();
+    assert_eq!(scenes_array.len(), 2);
+    assert_eq!(scenes_array.get(1).unwrap().handle, 9);
+    assert_eq!(
+        unsafe { il2cpp.class_of(scenes_array.object()) }.name(),
+        "Scene[]"
+    );
 
     // A thread attaches to call managed code and detaches before it ends.
     std::thread::spawn(move || {
