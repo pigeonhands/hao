@@ -78,7 +78,7 @@ module.write_to_path("protected.dll")?;
 ## Choosing which protections to run
 
 The pipeline is an ordered list of protections. `Obfuscator::all()` enables a curated subset
-(arithmetic → constants → MBA → reference-proxy → field-proxy → rename → anti-debug → control-flow → opaque-predicates → typescramble → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
+(arithmetic → constants → MBA → interleaved-MBA → reference-proxy → field-proxy → rename → anti-debug → control-flow → opaque-predicates → typescramble → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
 `add_protection` and drop them by type with `remove_protection::<T>()`.
 
 ```rust
@@ -101,7 +101,7 @@ use hao_obf::protections::rename::{NameMode, Rename};
 
 let obfuscator = Obfuscator::new()
     .add_protection(Constants::new())
-    .add_protection(Rename { mode: NameMode::Sequential, rename_public: true });
+    .add_protection(Rename { mode: NameMode::Sequential, rename_public: true, ..Default::default() });
 ```
 
 ## Writing your own protection
@@ -210,18 +210,34 @@ protections (anti-tamper's trailer) are applied.
 cargo run -p hao-obf -- input.dll -o protected.dll          # default protections
 cargo run -p hao-obf -- input.dll --only rename,control-flow --cf-mode jump
 cargo run -p hao-obf -- input.dll --without typescramble --rename-public
-cargo run -p hao-obf -- input.dll --only anti-tamper --symbols names.map -v
+cargo run -p hao-obf -- input.dll --only vm --vm-scope Compute,Helper
+cargo run -p hao-obf -- input.dll --only anti-tamper --tamper-action failfast:nope -v
 ```
 
-Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
-`--rename-public`, `--const-buffer`, `--const-per-site-key`,
-`--cf-mode keyed|switch|jump`, `--symbols <path>`,
-`-v/--verbose`, `-h/--help`. Default protection names: `arithmetic`,
-`constants`, `mba`, `reference-proxy`, `field-proxy`, `rename`, `anti-debug`,
+Options:
+
+- `-o/--output <path>`, `--seed <n>`, `--only <list>`, `--without <list>`,
+  `--symbols <path>`, `-v/--verbose`, `-h/--help`.
+- `--rename-public`, `--rename-mode short|sequential|confusable`,
+  `--rename-reuse`, `--no-rename-params` — rename configuration.
+- `--const-buffer`, `--const-per-site-key` — constant-encryption storage.
+- `--cf-mode keyed|switch|jump` — control-flow mode.
+- `--arith-depth <n>` — max `add`/`sub`/`xor` steps per mutated integer literal.
+- `--proxy-mode forwarder|delegate` — reference-proxy mode.
+- `--ts-level conservative|moderate|aggressive|max` — TypeScramble level.
+- `--tamper-action exit[:code]|failfast[:msg]` — anti-tamper / integrity response.
+- `--vm-scope <name,...>` — method names to virtualize; **required** to run
+  `vm` (an unscoped `vm` would virtualize the whole module and is refused).
+- `--meta-tricks <name,...>` — write-time metadata tricks: `unsorted-tables`,
+  `decoy-stream`, `shadow-heap`, `shrink-data-directories`.
+- `--sign <snk>` — strong-name sign the output with a full SNK (feature `signing`).
+
+Default protection names (no `--only`): `arithmetic`, `constants`, `mba`,
+`interleaved-mba`, `reference-proxy`, `field-proxy`, `rename`, `anti-debug`,
 `control-flow`, `opaque-predicates`, `typescramble`, `anti-ildasm`. Opt-in
-passes: `opaque-field-predicates`, `constant-pool`, `anti-dump`, `resources`,
-`anti-tamper`, `integrity`, `vm`, `compressor`, `body-encryption` (with the
-`body_encryption` feature).
+passes: `constant-pool`, `anti-dump`, `opaque-field-predicates`, `vm`,
+`resources`, `anti-tamper`, `integrity`, `unsorted-tables`, `decoy-stream`,
+`compressor`, `body-encryption` (with the `body_encryption` feature).
 
 ## Documentation
 
