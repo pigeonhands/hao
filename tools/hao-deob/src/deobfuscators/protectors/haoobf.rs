@@ -8,27 +8,44 @@
 //! ([`guards::strip_module_initializer_guards`]). VM virtualization is undone
 //! before all of that, by the producer-agnostic [`VmDevirt`].
 //!
-//! Detection goes by the names hao-obf gives its marker attribute and
-//! injected types, so a renamed build is not detected: force the
-//! deobfuscator on one. Every transformation it then applies recognizes its
-//! target by shape, never by name, except the last one: an injected type is
-//! dropped by name, and only once nothing references it.
+//! Nothing it does depends on a name hao-obf chose. A module is recognized
+//! by what protecting it leaves behind:
+//!
+//! - a loader stub ([`compressor::is_loader_stub`]);
+//! - a VM interpreter ([`vm::present`]);
+//! - checks guarding the module initializer
+//!   ([`guards::has_module_initializer_guards`]);
+//! - a helper type used the way only generated code uses one
+//!   (`scaffolding::helpers_by_use`): string decoders always called with a
+//!   literal, a pool of constants always read at a constant index, call
+//!   proxies over delegate types nothing else names, forwarders called from
+//!   one place each.
+//!
+//! The names are a hint on top: the `ObfuscatedByHao` marker attribute, which
+//! exists to be recognized, makes the detection certain, and an injected
+//! type under its original name is enough where the shapes above say nothing
+//! (a key holder for opaque predicates is, by shape, any static class with
+//! one integer field).
+//!
+//! Once the engine has run, a helper the module used before and nothing
+//! references any more is dropped, again by shape
+//! (`scaffolding::helpers_among`).
 
 use std::collections::HashSet;
 
 use crate::deobfuscators::generic::VmDevirt;
 use crate::deobfuscators::group::generic_engine_trusting;
 use crate::detect;
-use crate::engine::{compressor, guards, scaffolding};
+use crate::engine::{compressor, guards, scaffolding, vm};
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
 
-/// hao-obf's injected runtime types with a fixed top-level (empty-namespace)
-/// name. Once their effect is reversed, they are dead and removed if nothing
-/// references them. The reference-proxy delegate types (`HaoDelegate_N`) are
-/// matched by prefix instead (see [`is_injected_type`]), and the anti-dump
-/// helper lives in the `Hao` namespace.
-const INJECTED_TYPES: &[&str] = &[
+/// The marker attribute hao-obf stamps on a module when asked to.
+const MARKER: &str = "ObfuscatedByHao";
+
+/// The names hao-obf gives the types it injects at the top level, with no
+/// namespace.
+const INJECTED_TYPE_NAMES: &[&str] = &[
     "HaoPool",
     "HaoStrings",
     "HaoProxies",
@@ -38,19 +55,19 @@ const INJECTED_TYPES: &[&str] = &[
     "HaoVm",
 ];
 
-/// Whether `td` is one of hao-obf's injected scaffolding types: a fixed
-/// empty-namespace name ([`INJECTED_TYPES`]), a `HaoDelegate_N` reference-proxy
-/// delegate (empty namespace, generated with a numeric suffix), the `Hao.AntiDump`
-/// anti-dump helper, or the `ObfuscatedByHao` marker attribute type.
-fn is_injected_type(td: &TypeDef) -> bool {
-    if td.name.contains("ObfuscatedByHao") {
+/// Whether `td` carries a name hao-obf gives an injected type: one of
+/// [`INJECTED_TYPE_NAMES`], a `HaoDelegate_N` call-proxy delegate, the
+/// `Hao.AntiDump` helper, or the marker attribute's type. A hint for
+/// detection only: a build may name them anything.
+fn has_injected_type_name(td: &TypeDef) -> bool {
+    if td.name.contains(MARKER) {
         return true;
     }
     if td.namespace == "Hao" && td.name == "AntiDump" {
         return true;
     }
     td.namespace.is_empty()
-        && (INJECTED_TYPES.contains(&td.name.as_str()) || td.name.starts_with("HaoDelegate_"))
+        && (INJECTED_TYPE_NAMES.contains(&td.name.as_str()) || td.name.starts_with("HaoDelegate_"))
 }
 
 /// Deobfuscator for assemblies protected with hao-obf.
@@ -62,29 +79,25 @@ impl Deobfuscator for HaoObf {
     }
 
     fn detect(&self, module: &Module) -> Detection {
-        // hao-obf stamps an `ObfuscatedByHaoAttribute` on the module/assembly — a
-        // precise, zero-false-positive signal, so a match is `Certain`.
-        if detect::marker_attribute_contains(module, "ObfuscatedByHao") {
+        // The marker exists to be recognized, so a match is `Certain`.
+        if detect::marker_attribute_contains(module, MARKER) {
             return Detection::Certain;
         }
-        // A compressor loader stub carries no marker (the marked, obfuscated
-        // image is the *packed* payload). Recognize it by its loader shape so
-        // the unpacker runs; confidence is `Heuristic` since the stub is a
-        // generic packer form rather than a hao-obf-specific stamp.
-        if compressor::is_loader_stub(module) {
-            return Detection::Heuristic;
-        }
-        // The marker is off by default (a recognizable stamp is an
-        // anti-obfuscation tell), so fall back to a shape fingerprint: hao-obf's
-        // injected scaffolding types carry fixed `Hao`-prefixed names
-        // ([`is_injected_type`]). This is best-effort — a full rename pass can
-        // obscure the names, and pure data/inline passes (arithmetic, MBA,
-        // opaque) inject no type at all — hence `Heuristic`, not `Certain`.
-        if module
-            .all_types()
-            .iter()
-            .any(|t| is_injected_type(&t.get()))
-        {
+        // Everything else is a shape other producers could share, hence
+        // `Heuristic`. Protections that only rewrite code in place
+        // (arithmetic, MBA, opaque predicates, flattening) leave no type
+        // behind and are the generic steps' to undo, detected or not.
+        let by_shape = compressor::is_loader_stub(module)
+            || vm::present(module)
+            || guards::has_module_initializer_guards(module)
+            || !scaffolding::helpers_by_use(module).is_empty();
+        let by_name = || {
+            module
+                .all_types()
+                .iter()
+                .any(|ty| has_injected_type_name(&ty.get()))
+        };
+        if by_shape || by_name() {
             return Detection::Heuristic;
         }
         Detection::NotDetected
@@ -94,12 +107,16 @@ impl Deobfuscator for HaoObf {
         self.deobfuscate_with_options(module, &RunOptions::default(), progress)
     }
 
+    #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
     fn deobfuscate_with_options(
         &mut self,
         module: &mut Module,
         options: &RunOptions,
         progress: &mut dyn Progress,
     ) -> Result<bool> {
+        // A holder in use now that the run leaves unreferenced, and that
+        // turns out to be a helper once the engine has cleaned it, is dropped.
+        let holders_in_use = scaffolding::holders_in_use(module);
         // Lift virtualized methods first, so the engine works on their real bodies
         // instead of evaluating calls through the interpreter. A VM that only the
         // engine uncovers is left to the `vm-devirt` built-in, later in the round.
@@ -112,8 +129,10 @@ impl Deobfuscator for HaoObf {
         // dump): the cleaned image is not the one they were computed over, so
         // a surviving check would fail at run time.
         let guards = guards::strip_module_initializer_guards(module);
-        // Then drop the now-dead guard and scaffolding types and the marker.
-        remove_dead_scaffolding(module, &guards.guard_types);
+        // Then drop the now-dead guard and helper types and the marker.
+        let mut helpers = scaffolding::helpers_among(module, &holders_in_use);
+        helpers.extend(guards.guard_types);
+        remove_dead_scaffolding(module, helpers);
         // The strip/remove steps are terminal one-shots (idempotent on a second
         // pass), so the re-run signal is just whether the static passes changed
         // anything.
@@ -121,23 +140,21 @@ impl Deobfuscator for HaoObf {
     }
 }
 
-/// Drops hao-obf's injected scaffolding types ([`is_injected_type`]), the
-/// types of the stripped guards (`guard_types`) and the `ObfuscatedByHao`
-/// marker once nothing live references them — so a
-/// partially-reversed module never loses a type something still uses.
+/// Drops the `helpers` nothing live references any more, with the marker
+/// attribute and its type — so a partially-reversed module never loses a
+/// type something still uses.
 ///
-/// Liveness is seeded with every type we are *not* removing and propagated with
-/// [`Module::referenced_types`], the same
-/// signature-and-IL-aware reference walk the generic dead-type pass uses: a
-/// removable type reached from a kept type is kept too. That matters for the
-/// reference-proxy delegates — a `HaoDelegate_N` type is named only by a
-/// `HaoProxies` field signature, so an IL-token-only walk would drop it while
-/// that field (on a still-live `HaoProxies`) still refers to it, dangling the
-/// signature.
+/// Liveness is seeded with every type that isn't a candidate and propagated
+/// with [`Module::referenced_types`], the same signature-and-IL-aware
+/// reference walk the generic dead-type pass uses: a candidate reached from a
+/// kept type is kept too. That matters for call-proxy delegates: such a type
+/// is named only by a field signature of its proxy holder, so an
+/// IL-token-only walk would drop it while that field (on a still-live
+/// holder) refers to it, dangling the signature.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
-fn remove_dead_scaffolding(module: &mut Module, guard_types: &[Entry<TypeDef>]) {
+fn remove_dead_scaffolding(module: &mut Module, helpers: HashSet<Entry<TypeDef>>) {
     // Strip the marker custom attribute first, so its attribute type becomes dead.
-    let is_marker = |a: &CustomAttribute| a.type_name().contains("ObfuscatedByHao");
+    let is_marker = |a: &CustomAttribute| a.type_name().contains(MARKER);
     module
         .module
         .get_mut()
@@ -147,10 +164,12 @@ fn remove_dead_scaffolding(module: &mut Module, guard_types: &[Entry<TypeDef>]) 
         asm.get_mut().custom_attributes.retain(|a| !is_marker(a));
     }
 
+    // A type nested in a candidate goes with it.
     let removable: HashSet<Entry<TypeDef>> = module
-        .all_types()
-        .into_iter()
-        .filter(|t| is_injected_type(&t.get()) || guard_types.contains(t))
+        .types
+        .iter()
+        .filter(|ty| helpers.contains(ty) || ty.get().name.contains(MARKER))
+        .flat_map(|ty| ty.with_nested())
         .collect();
     if removable.is_empty() {
         return;
@@ -221,9 +240,8 @@ mod tests {
     }
 
     #[test]
-    fn detects_injected_shape_without_marker() {
-        // With the marker off (opt-in), detection falls back to the injected-type
-        // fingerprint — Heuristic, not Certain.
+    fn an_injected_type_name_is_a_hint() {
+        // A type under a name hao-obf gives one, with none of the shapes.
         let mut module = bare_module();
         let object = module.corlib_type(SystemType::Object).unwrap();
         module.add_type(TypeDef::new(
@@ -235,21 +253,43 @@ mod tests {
         assert_eq!(HaoObf.detect(&module), Detection::Heuristic);
     }
 
+    /// A public static class of decoder shape that nothing in the module
+    /// calls is the application's to keep, for whoever references the module.
     #[test]
-    fn recognises_injected_types() {
+    fn a_helper_shaped_type_the_module_never_used_is_kept() {
+        let mut module = bare_module();
+        let api = module.add_static_class("App", "Text").unwrap();
+        api.add_method(
+            Method::public_static(
+                "Trimmed",
+                MethodSig::new_static(TypeSig::STRING, vec![TypeSig::STRING]),
+            )
+            .with_body(hao::dotnet::il::Emitter::build(|e| {
+                e.ldarg(0).ret();
+            })),
+        );
+        assert_eq!(HaoObf.detect(&module), Detection::NotDetected);
+        HaoObf
+            .deobfuscate(&mut module, &mut crate::pipeline::NoProgress)
+            .unwrap();
+        assert!(module.types.contains(&api));
+    }
+
+    #[test]
+    fn recognises_injected_type_names() {
         let t = |ns: &str, name: &str| TypeDef::new(TypeAttributes::Public, ns, name, None);
         // Injected scaffolding.
-        assert!(is_injected_type(&t("", "HaoVm")));
-        assert!(is_injected_type(&t("", "HaoPool")));
-        assert!(is_injected_type(&t("", "HaoProxies")));
-        assert!(is_injected_type(&t("", "HaoDelegate_0")));
-        assert!(is_injected_type(&t("", "HaoDelegate_42")));
-        assert!(is_injected_type(&t("Hao", "AntiDump")));
-        assert!(is_injected_type(&t("", "ObfuscatedByHaoAttribute")));
+        assert!(has_injected_type_name(&t("", "HaoVm")));
+        assert!(has_injected_type_name(&t("", "HaoPool")));
+        assert!(has_injected_type_name(&t("", "HaoProxies")));
+        assert!(has_injected_type_name(&t("", "HaoDelegate_0")));
+        assert!(has_injected_type_name(&t("", "HaoDelegate_42")));
+        assert!(has_injected_type_name(&t("Hao", "AntiDump")));
+        assert!(has_injected_type_name(&t("", "ObfuscatedByHaoAttribute")));
         // Not injected: user types, wrong namespace, or a near-miss name.
-        assert!(!is_injected_type(&t("App", "Program")));
-        assert!(!is_injected_type(&t("", "HaoDelegate"))); // no numeric suffix form
-        assert!(!is_injected_type(&t("App", "HaoVm"))); // wrong namespace
-        assert!(!is_injected_type(&t("", "AntiDump"))); // AntiDump lives in `Hao`
+        assert!(!has_injected_type_name(&t("App", "Program")));
+        assert!(!has_injected_type_name(&t("", "HaoDelegate"))); // no numeric suffix form
+        assert!(!has_injected_type_name(&t("App", "HaoVm"))); // wrong namespace
+        assert!(!has_injected_type_name(&t("", "AntiDump"))); // AntiDump lives in `Hao`
     }
 }

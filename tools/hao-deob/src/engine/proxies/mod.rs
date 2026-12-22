@@ -47,6 +47,12 @@ use self::forwarders::inline_thin_forwarders;
 use hao::dotnet::entries::{Entry, Method};
 use hao::Module;
 
+/// Whether `method` does nothing but pass its arguments on to one call or
+/// `newobj` and return what that gives.
+pub(crate) fn is_thin_forwarder(method: &Entry<Method>) -> bool {
+    forwarders::forwarder_target(method).is_some()
+}
+
 /// Restores all recognized proxy/indirection shapes in `module` to direct calls.
 /// Returns how many call sites were redirected.
 pub fn inline_forwarders(module: &mut Module) -> usize {

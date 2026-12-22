@@ -36,7 +36,7 @@ to the generic cleanup.
 | Name | What it does | Detected by |
 |------|--------------|-------------|
 | `ConfuserEx` | generic engine | `ConfusedByAttribute` on the module or assembly |
-| `hao-obf` | VM devirtualization, generic engine (trusting its static holder types), module-initializer guard removal, scaffolding removal | `ObfuscatedByHao` attribute (certain); a loader stub or an injected type name (heuristic) |
+| `hao-obf` | VM devirtualization, generic engine (trusting its static holder types), module-initializer guard removal, helper type removal | `ObfuscatedByHao` attribute (certain); by shape, whatever the names (heuristic): a loader stub, a VM interpreter, guards in the module initializer, or a helper type used as only generated code uses one |
 | `Agile.NET` | generic engine | `SecureTeam.Attributes.ObfuscatedBy…` attribute |
 | `Babel` | generic engine | `BabelAttribute` / `BabelObfuscatorAttribute` type |
 | `vm-devirt` | VM devirtualization, for any module with a recognizable interpreter | the interpreter's structure, no names |
@@ -72,6 +72,25 @@ recovers the bytecode, its encryption, the operand cipher and what each opcode m
 interpreter's own code, and lifts each virtualized method back to CIL. An interpreter with a
 handler it can't model is left alone as a whole; a single method that doesn't decode keeps its
 stub and is reported.
+
+`hao-obf` goes by shape as well, so a build whose injected types and members carry other names
+is recognized and cleaned the same. A helper type is a static class that is nothing but string
+decoders, a pool of data with its initializer, delegate fields its initializer fills, or
+forwarders; it counts towards detection only when the rest of the module uses it the way
+generated code does (decoders always called with a literal, a pool always read at a constant
+index, delegate types nothing else names, one call site per forwarder). Two limits follow from
+shape alone:
+
+- A build protected by nothing but opaque predicates over a key field, with the key's holder
+  renamed, is not detected: the holder is, by shape, any static class with one integer field.
+  Under its original name it is, as a hint. Protections that only rewrite code in place
+  (arithmetic, MBA, flattening, opaque predicates) leave no type behind; the generic steps undo
+  them whether or not `hao-obf` is detected.
+- Once the engine has run, a helper-shaped static class that the module's code used before and
+  that nothing references any more is dropped, public or not. In a library, a public static
+  class of the application's own with a helper's shape goes the same way when every use of it
+  inside the module was folded away; one the module never used is kept, as is the type of the
+  entry point.
 
 Protectors that need recognition beyond a metadata fingerprint are not handled yet: CodeFort,
 CodeWall, DeepSea, .NET Reactor, Eazfuscator.NET, ILProtector, Mason Protector, MaxtoCode,

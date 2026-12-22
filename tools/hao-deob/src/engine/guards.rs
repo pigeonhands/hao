@@ -44,6 +44,51 @@ pub struct StrippedGuards {
     pub removed_initializer: bool,
 }
 
+/// Whether the module initializer of `module` runs a guard call or a
+/// debugger exit (see the module docs): what
+/// [`strip_module_initializer_guards`] would remove.
+///
+/// ```
+/// use hao::prelude::*;
+/// use hao_deob::engine::guards::has_module_initializer_guards;
+///
+/// let module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// assert!(!has_module_initializer_guards(&module));
+/// ```
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+pub fn has_module_initializer_guards(module: &Module) -> bool {
+    let Some(global) = module.global_type() else {
+        return false;
+    };
+    let Some(initializer) = global
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().is_cctor())
+        .cloned()
+    else {
+        return false;
+    };
+    let guard_types = guard_types(module, &global, &initializer);
+    let initializer = initializer.get();
+    let Some(body) = initializer.body.as_ref() else {
+        return false;
+    };
+    if body
+        .instructions
+        .iter()
+        .any(|insn| guard_called(insn, &guard_types).is_some())
+    {
+        return true;
+    }
+    Blocks::from_body(body).is_ok_and(|blocks| {
+        blocks
+            .block_ids()
+            .into_iter()
+            .any(|id| debugger_exit(&blocks, id).is_some())
+    })
+}
+
 /// Removes the guard calls and debugger exits (see the module docs) from the
 /// module initializer of `module`, and the initializer itself if that leaves
 /// it empty. The guard types are left in place for the caller to remove.
