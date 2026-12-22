@@ -299,6 +299,11 @@ pub struct VmOptions<'a> {
     /// assert_eq!(run.explained().ok(), Some(Value::I32(7)));
     /// ```
     pub invariant_statics: Option<&'a dyn Fn(&StaticField) -> bool>,
+    /// Keep the static fields the run reads and the types it uses in
+    /// [`VmReport::statics`](super::VmReport::statics) (`false` by default):
+    /// what the run's value may depend on besides its arguments, and which
+    /// type initializers it needs to have run.
+    pub record_statics: bool,
 }
 
 impl std::fmt::Debug for VmOptions<'_> {
@@ -311,6 +316,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("init_types", &self.init_types)
             .field("purity", &self.purity)
             .field("invariant_statics", &self.invariant_statics.is_some())
+            .field("record_statics", &self.record_statics)
             .finish()
     }
 }

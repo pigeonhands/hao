@@ -272,9 +272,9 @@ pub use interp::StdFileIo;
 pub use interp::{
     builtin_step, eval, eval_pure, is_interpretable, is_interpretable_with_statics, run_method,
     run_method_explained, run_method_instantiated, Ctx, DefaultEnv, EnvProvider, FileIo, Host,
-    Instantiation, Limit, ResourceProvider, Run, RunCache, RunCtx, StaticField, StaticStore, Step,
-    StopSite, UnmodeledCall, VmError, VmLimits, VmOptions, VmReport, VmWarning,
-    MAX_UNMODELED_CALLS,
+    Initialization, Instantiation, Limit, ResourceProvider, Run, RunCache, RunCtx, StaticField,
+    StaticStore, StaticsUsed, Step, StopSite, TypeUsed, UnmodeledCall, VmError, VmLimits,
+    VmOptions, VmReport, VmWarning, MAX_UNMODELED_CALLS,
 };
 #[allow(deprecated)]
 pub use interp::{

@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
-use crate::interp::{interpretable, run_initializer, InitOutcome, Instantiation, RunCtx};
+use crate::interp::{
+    interpretable, run_initializer, InitOutcome, Initialization, Instantiation, RunCtx,
+};
 use hao::prelude::well_known::SystemType;
 
 use crate::intrinsics::exceptions;
@@ -274,16 +276,28 @@ pub(crate) fn ensure_init(
 ) -> TypeInit {
     let opts = run.opts;
     let statics = &mut *run.statics;
+    let started = statics.is_initialized_in(ty, type_args);
+    let starts = !started && opts.init_types && depth < opts.limits.call_depth;
+    if let Some(used) = run.report.statics.as_mut() {
+        if !used.lists_type(ty, type_args) {
+            let initialization = match (started, starts) {
+                (true, _) => Initialization::Earlier,
+                (false, true) => Initialization::ByThisRun,
+                (false, false) => Initialization::NotStarted,
+            };
+            used.record_type(ty, type_args, initialization);
+        }
+    }
     if !opts.init_types {
         return TypeInit::Ready;
     }
-    if statics.is_initialized_in(ty, type_args) {
+    if started {
         return match statics.init_failure(ty, type_args) {
             Some(InitFailure::Threw) => TypeInit::threw(ty, type_args),
             Some(InitFailure::Stopped) | None => TypeInit::Ready,
         };
     }
-    if depth >= opts.limits.call_depth {
+    if !starts {
         run.report.limit_hit = Some(crate::interp::Limit::CallDepth);
         return TypeInit::Stopped;
     }

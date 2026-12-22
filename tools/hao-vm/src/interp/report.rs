@@ -5,9 +5,9 @@ use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::prelude::well_known::WellKnownMethod;
 
-use super::Limit;
 #[cfg(doc)]
 use super::{run_method_explained, Host, Run, VmLimits};
+use super::{Limit, StaticsUsed};
 use crate::purity::Impurity;
 use crate::value::Value;
 #[cfg(doc)]
@@ -57,6 +57,10 @@ pub struct VmReport {
     /// Set when the run was refused something its [`Purity`] rules out, or
     /// wrote a static with no [static store](Run::statics) to keep it.
     pub impurity: Option<Box<Impurity>>,
+    /// The static fields the run read and the types it used, when it was
+    /// asked to keep them ([`VmOptions::record_statics`](super::VmOptions::record_statics)); `None` otherwise.
+    #[cfg_attr(feature = "reflect", facet(opaque))]
+    pub statics: Option<Box<StaticsUsed>>,
 }
 
 /// The most distinct calls [`VmReport::unmodeled_calls`] records: a run that

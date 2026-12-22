@@ -280,6 +280,13 @@ let run = Run::body(&body).args(&args).options(options);
 assert!(matches!(run.explained(), Err(VmError::Impure(Impurity::HeapWrite))));
 ```
 
+To learn which statics a call depends on, ask the run: with `VmOptions::record_statics` its
+`VmReport::statics` lists every static field it read (a refused read included) and every type
+it used in a way that initializes it, each with where the type's initialization stood:
+`Initialization::Earlier` (started before the run), `ByThisRun`, or `NotStarted` (the run
+went without it). That is one run's answer; another path through the same method may touch
+more.
+
 A run of a bare body with no static store (`eval`, `Run::body` without `statics`) has nowhere
 to keep a static write, so whatever its purity it gives no value, and reports
 `Impurity::StaticWrite`, when a method it calls writes one.

@@ -171,6 +171,9 @@ impl<'a> Run<'a> {
         let mut fresh = StaticStore::new();
         let statics = statics.unwrap_or(&mut fresh);
         let mut report = VmReport::default();
+        if options.record_statics {
+            report.statics = Some(Box::default());
+        }
         let mut own_caches = RunCaches::default();
         let caches = match caches {
             Some(shared) => {

@@ -40,6 +40,9 @@ pub(super) fn read(field: &StaticField, run: &mut RunCtx<'_, '_>) -> Option<Valu
 /// Whether the run may read static `field` (see the [module docs](self)).
 /// A refusal is recorded as the run's impurity.
 pub(super) fn may_read(field: &StaticField, run: &mut RunCtx<'_, '_>) -> bool {
+    if let Some(used) = run.report.statics.as_mut() {
+        used.record_read(field);
+    }
     match run.opts.purity {
         Purity::Permissive | Purity::Strict => return true,
         Purity::ArgumentsOnly => {}

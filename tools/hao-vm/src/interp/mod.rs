@@ -45,6 +45,7 @@ mod route;
 mod run;
 mod static_fields;
 mod static_reads;
+mod statics_used;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,7 @@ pub use generics::Instantiation;
 pub use options::*;
 pub use report::*;
 pub use run::*;
+pub use statics_used::{Initialization, StaticsUsed, TypeUsed};
 pub use step::builtin_step;
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
