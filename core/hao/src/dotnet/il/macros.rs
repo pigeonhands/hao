@@ -51,7 +51,21 @@ impl OpCode {
             Ldloca_S => Ldloca,
             Ldc_I4_M1 | Ldc_I4_0 | Ldc_I4_1 | Ldc_I4_2 | Ldc_I4_3 | Ldc_I4_4 | Ldc_I4_5
             | Ldc_I4_6 | Ldc_I4_7 | Ldc_I4_8 | Ldc_I4_S => Ldc_I4,
-            other => other.long_branch().unwrap_or(other),
+            Br_S => Br,
+            Brfalse_S => Brfalse,
+            Brtrue_S => Brtrue,
+            Beq_S => Beq,
+            Bge_S => Bge,
+            Bgt_S => Bgt,
+            Ble_S => Ble,
+            Blt_S => Blt,
+            Bne_Un_S => Bne_Un,
+            Bge_Un_S => Bge_Un,
+            Bgt_Un_S => Bgt_Un,
+            Ble_Un_S => Ble_Un,
+            Blt_Un_S => Blt_Un,
+            Leave_S => Leave,
+            other => other,
         }
     }
 

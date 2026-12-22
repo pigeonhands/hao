@@ -14,8 +14,10 @@ use crate::dotnet::signature::TypeSig;
 /// The edits recorded at one original instruction index.
 #[derive(Default)]
 struct SlotEdit {
-    /// Code placed before the instruction.
+    /// Code placed before the instruction, which labels to it skip.
     before: Vec<Instruction>,
+    /// Code placed at the instruction's position, which labels to it reach.
+    at: Vec<Instruction>,
     /// What the instruction becomes: `None` keeps it, an empty list removes it.
     replacement: Option<Vec<Instruction>>,
     /// Code placed after the instruction (and its replacement).
@@ -31,7 +33,9 @@ struct SlotEdit {
 ///
 /// - a label to instruction `i` points at what `i` became: the original
 ///   instruction, or the first instruction of its [`replace`](Self::replace)ment,
-///   never at code from [`insert_before`](Self::insert_before);
+///   never at code from [`insert_before`](Self::insert_before); code from
+///   [`insert_at`](Self::insert_at) takes the label over, so it points at the
+///   first instruction inserted there;
 /// - a label to a [removed](Self::remove) instruction points at the next
 ///   instruction in the edited body;
 /// - branch targets inside inserted or replacement code also name original
@@ -106,6 +110,41 @@ impl<'a> BodyEditor<'a> {
     ) -> &mut Self {
         let len = self.body.instructions.len();
         self.slot(index, len).before.extend(instructions);
+        self
+    }
+
+    /// Places `instructions` at the position of instruction `index`, ahead of
+    /// it; an `index` equal to the instruction count appends them. Unlike
+    /// [`insert_before`](Self::insert_before), every label to `index` now
+    /// names the first of them: a branch to `index` runs the new code and then
+    /// the original instruction, a `try` block or handler that started at
+    /// `index` starts with the new code, and one that ended at `index` still
+    /// ends before it. Code from `insert_before` at the same index comes
+    /// first and is still skipped by those labels.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, Label, MethodBody, OpCode, Operand};
+    ///
+    /// // A loop: `nop; br 0`. Count each iteration by code placed at its head.
+    /// let mut body = MethodBody {
+    ///     instructions: vec![Instruction::simple(OpCode::Nop), Instruction::br(Label(0))],
+    ///     ..Default::default()
+    /// };
+    /// body.edit(|editor| {
+    ///     editor.insert_at(0, [Instruction::ldarg(0), Instruction::pop()]);
+    /// });
+    /// let opcodes: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    /// assert_eq!(opcodes, [OpCode::Ldarg_0, OpCode::Pop, OpCode::Nop, OpCode::Br]);
+    /// // The back edge reaches the inserted code.
+    /// assert_eq!(body.instructions[3].operand, Operand::Target(Label(0)));
+    /// ```
+    pub fn insert_at(
+        &mut self,
+        index: usize,
+        instructions: impl IntoIterator<Item = Instruction>,
+    ) -> &mut Self {
+        let len = self.body.instructions.len();
+        self.slot(index, len).at.extend(instructions);
         self
     }
 
@@ -203,6 +242,7 @@ impl MethodBody {
             };
             rebuilt.append(&mut slot.before);
             new_index.push(rebuilt.len());
+            rebuilt.append(&mut slot.at);
             match slot.replacement {
                 Some(mut replacement) => rebuilt.append(&mut replacement),
                 None => rebuilt.extend(instruction),
@@ -243,6 +283,48 @@ mod tests {
             instructions,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn insert_at_takes_over_the_labels_of_its_index() {
+        // 0: br 3 | 1: ldc 1 | 2: ldc 2 | 3: ldc 3 | 4: ret, with a `finally`
+        // whose `try` is 1..3 and whose handler is 3..4.
+        let mut body = numbered(4, 3);
+        body.exception_handlers.push(ExceptionHandler {
+            kind: HandlerKind::Finally,
+            try_start: Label(1),
+            try_end: Label(3),
+            handler_start: Label(3),
+            handler_end: Label(4),
+        });
+        body.edit(|editor| {
+            editor.insert_before(3, [nop()]);
+            editor.insert_at(3, [Instruction::simple(OpCode::Ldnull), Instruction::pop()]);
+            editor.insert_at(5, [nop()]);
+        });
+        assert_eq!(
+            opcodes(&body),
+            [
+                OpCode::Br,
+                OpCode::Ldc_I4_1,
+                OpCode::Ldc_I4_2,
+                OpCode::Nop,
+                OpCode::Ldnull,
+                OpCode::Pop,
+                OpCode::Ldc_I4_3,
+                OpCode::Ret,
+                OpCode::Nop,
+            ]
+        );
+        // The branch and both region boundaries at 3 name the inserted code,
+        // past what `insert_before` put there.
+        assert_eq!(body.instructions[0].operand, Operand::Target(Label(4)));
+        let handler = &body.exception_handlers[0];
+        assert_eq!((handler.try_start, handler.try_end), (Label(1), Label(4)));
+        assert_eq!(
+            (handler.handler_start, handler.handler_end),
+            (Label(4), Label(7))
+        );
     }
 
     #[test]

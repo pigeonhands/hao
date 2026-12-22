@@ -3,6 +3,7 @@ use crate::dotnet::{
     entries::TypeDefOrRef,
     signature::{MethodSig, TypeSig},
 };
+use crate::error::{HaoError, Result};
 
 /// Builds a method body with forward branch labels and try blocks.
 ///
@@ -130,12 +131,7 @@ impl Emitter {
 
     /// Pops into argument `index`.
     pub fn starg(&mut self, index: u16) -> &mut Self {
-        let opcode = if index <= u8::MAX as u16 {
-            OpCode::Starg_S
-        } else {
-            OpCode::Starg
-        };
-        self.emit(Instruction::new(opcode, Operand::Arg(index)))
+        self.emit(Instruction::starg(index))
     }
 
     /// Pushes local `index`, as returned by [`declare_local`](Self::declare_local).
@@ -150,22 +146,12 @@ impl Emitter {
 
     /// The address of a local, e.g. to call a method on a struct.
     pub fn ldloca(&mut self, index: u16) -> &mut Self {
-        let opcode = if index <= u8::MAX as u16 {
-            OpCode::Ldloca_S
-        } else {
-            OpCode::Ldloca
-        };
-        self.emit(Instruction::new(opcode, Operand::Local(index)))
+        self.emit(Instruction::ldloca(index))
     }
 
     /// The address of argument `index`, e.g. to write a struct parameter's field.
     pub fn ldarga(&mut self, index: u16) -> &mut Self {
-        let opcode = if index <= u8::MAX as u16 {
-            OpCode::Ldarga_S
-        } else {
-            OpCode::Ldarga
-        };
-        self.emit(Instruction::new(opcode, Operand::Arg(index)))
+        self.emit(Instruction::ldarga(index))
     }
 
     /// Pushes an `int32` constant, using the shortest encoding.
@@ -397,14 +383,33 @@ impl Emitter {
         self.emit(Instruction::new(OpCode::Ldc_I8, Operand::Int64(value)))
     }
 
+    /// Pushes a `float32` constant.
+    pub fn ldc_r4(&mut self, value: f32) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(value)))
+    }
+
+    /// Pushes a `float64` constant.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, OpCode, Operand};
+    ///
+    /// let body = Emitter::build(|e| {
+    ///     e.ldc_r8(0.5).ret();
+    /// });
+    /// assert_eq!(body.instructions[0].operand, Operand::Float64(0.5));
+    /// ```
+    pub fn ldc_r8(&mut self, value: f64) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(value)))
+    }
+
     /// Pushes a [`Const`] with the matching literal instruction (`bool`/`char`
     /// push as `int32`, since the IL has no separate encoding for them).
     pub fn load_const(&mut self, value: &Const) -> &mut Self {
         match value {
             Const::I4(v) => self.ldc_i4(*v),
             Const::I8(v) => self.ldc_i8(*v),
-            Const::R4(v) => self.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(*v))),
-            Const::R8(v) => self.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(*v))),
+            Const::R4(v) => self.ldc_r4(*v),
+            Const::R8(v) => self.ldc_r8(*v),
             Const::Str(v) => self.ldstr(v.clone()),
             Const::Null => self.ldnull(),
             Const::Bool(v) => self.ldc_i4(i32::from(*v)),
@@ -415,6 +420,39 @@ impl Emitter {
     /// Returns, with the return value (if any) on the stack.
     pub fn ret(&mut self) -> &mut Self {
         self.emit(Instruction::ret())
+    }
+
+    /// Throws the exception object on the stack (`throw`).
+    pub fn throw(&mut self) -> &mut Self {
+        self.op(OpCode::Throw)
+    }
+
+    /// Exits the enclosing `try` block or `catch` handler to `target`
+    /// (`leave`), running the `finally` handlers on the way and emptying the
+    /// evaluation stack. The `try_*` helpers emit the `leave` that ends each
+    /// of their blocks; use this for an early exit from inside one.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, OpCode};
+    ///
+    /// // try { if (arg0) goto done; nop } finally { nop }  done: ret
+    /// let body = Emitter::build(|e| {
+    ///     let done = e.label();
+    ///     e.try_finally(
+    ///         |e| {
+    ///             e.ldarg(0);
+    ///             e.if_then(|e| { e.leave(done); });
+    ///             e.op(OpCode::Nop);
+    ///         },
+    ///         |e| { e.op(OpCode::Nop); },
+    ///     );
+    ///     e.mark(done);
+    ///     e.ret();
+    /// });
+    /// assert_eq!(body.instructions[2].opcode, OpCode::Leave);
+    /// ```
+    pub fn leave(&mut self, target: EmitLabel) -> &mut Self {
+        self.branch(OpCode::Leave, target)
     }
 
     /// Emits `if (<value on the stack>) { then } else { otherwise }`. The value
@@ -470,10 +508,10 @@ impl Emitter {
         let (try_start, handler_start, end) = (self.label(), self.label(), self.label());
         self.mark(try_start);
         body(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(handler_start);
         handler(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(end);
         self.exception_handler(
             Some(catch_type),
@@ -496,12 +534,12 @@ impl Emitter {
         let (try_start, handler_start, end) = (self.label(), self.label(), self.label());
         self.mark(try_start);
         body(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(handler_start);
         cleanup(self);
         self.op(OpCode::Endfinally);
         self.mark(end);
-        self.exception_handler(None, try_start, handler_start, handler_start, end);
+        self.exception_finally(try_start, handler_start, handler_start, end);
         self
     }
 
@@ -517,7 +555,7 @@ impl Emitter {
         let (try_start, handler_start, end) = (self.label(), self.label(), self.label());
         self.mark(try_start);
         body(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(handler_start);
         cleanup(self);
         self.op(OpCode::Endfinally); // `endfault` shares this opcode
@@ -540,13 +578,13 @@ impl Emitter {
             (self.label(), self.label(), self.label(), self.label());
         self.mark(try_start);
         body(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(filter_start);
         filter(self);
         self.op(OpCode::Endfilter);
         self.mark(handler_start);
         handler(self);
-        self.branch(OpCode::Leave, end);
+        self.leave(end);
         self.mark(end);
         self.exception_filter(try_start, filter_start, filter_start, handler_start, end);
         self
@@ -591,7 +629,11 @@ impl Emitter {
         self.body.locals.get(index as usize)
     }
 
-    /// Records a `try`/`catch` region. `catch_type` of `None` makes it a `finally`.
+    /// Records a `try`/`catch` region: the handler from `handler_start` to
+    /// `handler_end` runs, with the exception on the stack, when the code
+    /// from `try_start` to `try_end` throws a `catch_type`. A `catch_type` of
+    /// `None` records a `finally` region instead, as
+    /// [`exception_finally`](Self::exception_finally) does.
     pub fn exception_handler(
         &mut self,
         catch_type: Option<TypeDefOrRef>,
@@ -605,6 +647,41 @@ impl Emitter {
                 Some(ty) => PendingKind::Catch(ty),
                 None => PendingKind::Finally,
             },
+            try_start,
+            try_end,
+            handler_start,
+            handler_end,
+        });
+    }
+
+    /// Records a `try` region with a `finally` handler, which runs whenever
+    /// the region is left, normally or by an exception, and ends with
+    /// `endfinally`.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, HandlerKind, OpCode};
+    ///
+    /// let body = Emitter::build(|e| {
+    ///     let (try_start, handler_start, end) = (e.label(), e.label(), e.label());
+    ///     e.mark(try_start);
+    ///     e.op(OpCode::Nop).leave(end);
+    ///     e.mark(handler_start);
+    ///     e.op(OpCode::Endfinally);
+    ///     e.mark(end);
+    ///     e.ret();
+    ///     e.exception_finally(try_start, handler_start, handler_start, end);
+    /// });
+    /// assert_eq!(body.exception_handlers[0].kind, HandlerKind::Finally);
+    /// ```
+    pub fn exception_finally(
+        &mut self,
+        try_start: EmitLabel,
+        try_end: EmitLabel,
+        handler_start: EmitLabel,
+        handler_end: EmitLabel,
+    ) {
+        self.handlers.push(PendingHandler {
+            kind: PendingKind::Finally,
             try_start,
             try_end,
             handler_start,
@@ -686,14 +763,51 @@ impl Emitter {
         self
     }
 
-    /// Resolves labels. Panics if a used label was never marked.
-    pub fn finish(mut self) -> MethodBody {
+    /// Resolves labels and returns the body.
+    ///
+    /// # Panics
+    ///
+    /// If a label that is branched to, or that bounds an exception region or a
+    /// local scope, was never [marked](Self::mark). [`try_finish`](Self::try_finish)
+    /// reports that as an error instead.
+    pub fn finish(self) -> MethodBody {
+        match self.try_finish() {
+            Ok(body) => body,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// [`finish`](Self::finish) that fails instead of panicking when a used
+    /// label was never [marked](Self::mark): the error is a
+    /// [`HaoError::InvalidMethodBody`] carrying the label's number (in the
+    /// order [`label`](Self::label) handed them out).
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, OpCode};
+    ///
+    /// let mut e = Emitter::new();
+    /// let never_marked = e.label();
+    /// e.branch(OpCode::Br, never_marked).ret();
+    /// assert!(e.try_finish().is_err());
+    /// ```
+    pub fn try_finish(mut self) -> Result<MethodBody> {
         let labels = self.labels;
-        let resolve = |l: EmitLabel| Label(labels[l.0].expect("label used but never marked"));
+        let resolve = |label: EmitLabel| {
+            labels[label.0].ok_or(HaoError::InvalidMethodBody(
+                "label used but never marked",
+                label.0,
+            ))
+        };
+        let resolve_label = |label: EmitLabel| resolve(label).map(Label);
         for (index, target) in self.pending {
             self.body.instructions[index].operand = match target {
-                PendingTarget::Single(l) => Operand::Target(resolve(l)),
-                PendingTarget::Switch(ls) => Operand::Switch(ls.into_iter().map(resolve).collect()),
+                PendingTarget::Single(label) => Operand::Target(resolve_label(label)?),
+                PendingTarget::Switch(labels) => Operand::Switch(
+                    labels
+                        .into_iter()
+                        .map(resolve_label)
+                        .collect::<Result<_>>()?,
+                ),
             };
         }
         for h in self.handlers {
@@ -702,36 +816,36 @@ impl Emitter {
                     PendingKind::Catch(ty) => HandlerKind::Catch(ty),
                     PendingKind::Finally => HandlerKind::Finally,
                     PendingKind::Fault => HandlerKind::Fault,
-                    PendingKind::Filter(start) => HandlerKind::Filter(resolve(start)),
+                    PendingKind::Filter(start) => HandlerKind::Filter(resolve_label(start)?),
                 },
-                try_start: resolve(h.try_start),
-                try_end: resolve(h.try_end),
-                handler_start: resolve(h.handler_start),
-                handler_end: resolve(h.handler_end),
+                try_start: resolve_label(h.try_start)?,
+                try_end: resolve_label(h.try_end)?,
+                handler_start: resolve_label(h.handler_start)?,
+                handler_end: resolve_label(h.handler_end)?,
             });
         }
 
         if self.document.is_some() || !self.sequence_points.is_empty() || !self.scopes.is_empty() {
             // Resolve each scope's labels to the instruction indices the debug
             // model is keyed by (the writer turns those into IL offsets).
-            let scope_index =
-                |l: EmitLabel| labels[l.0].expect("scope label used but never marked");
             let scopes = self
                 .scopes
                 .into_iter()
-                .map(|s| LocalScope {
-                    start: scope_index(s.start),
-                    end: scope_index(s.end),
-                    locals: s.locals,
+                .map(|s| {
+                    Ok(LocalScope {
+                        start: resolve(s.start)?,
+                        end: resolve(s.end)?,
+                        locals: s.locals,
+                    })
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             self.body.debug = Some(MethodDebug {
                 document: self.document,
                 sequence_points: self.sequence_points,
                 scopes,
             });
         }
-        self.body
+        Ok(self.body)
     }
 }
 
@@ -759,6 +873,39 @@ mod tests {
             assert_eq!(e.declare_local(TypeSig::INT32), index);
         }
         e.declare_local(TypeSig::INT32);
+    }
+
+    #[test]
+    fn unmarked_labels_fail_try_finish() {
+        let unmarked_branch = || {
+            let mut e = Emitter::new();
+            let never = e.label();
+            let _unused = e.label();
+            e.branch(OpCode::Br, never).ret();
+            e
+        };
+        assert!(matches!(
+            unmarked_branch().try_finish(),
+            Err(HaoError::InvalidMethodBody(
+                "label used but never marked",
+                0
+            ))
+        ));
+        let panic = std::panic::catch_unwind(|| unmarked_branch().finish());
+        assert!(panic.is_err());
+
+        // A label nothing uses may stay unmarked.
+        let mut e = Emitter::new();
+        let _unused = e.label();
+        e.ret();
+        assert_eq!(e.try_finish().unwrap().instructions.len(), 1);
+
+        let mut e = Emitter::new();
+        let (start, end) = (e.label(), e.label());
+        e.mark(start);
+        e.op(OpCode::Endfinally).ret();
+        e.exception_finally(start, start, start, end);
+        assert!(e.try_finish().is_err());
     }
 
     #[test]

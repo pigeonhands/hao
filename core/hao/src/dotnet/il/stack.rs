@@ -301,15 +301,11 @@ fn walk(
                     index = target.0;
                     continue;
                 }
-                FlowControl::CondBranch => match &instruction.operand {
-                    Operand::Target(target) => push_target(target.0, height)?,
-                    Operand::Switch(targets) => {
-                        for target in targets {
-                            push_target(target.0, height)?;
-                        }
+                FlowControl::CondBranch => {
+                    for target in instruction.branch_targets() {
+                        push_target(target.0, height)?;
                     }
-                    _ => {}
-                },
+                }
                 FlowControl::Return | FlowControl::Throw => break,
                 FlowControl::Call if instruction.opcode == OpCode::Jmp => break,
                 FlowControl::Next | FlowControl::Call | FlowControl::Break | FlowControl::Meta => {}

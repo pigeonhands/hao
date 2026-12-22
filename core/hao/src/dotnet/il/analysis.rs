@@ -55,6 +55,55 @@ impl MethodBody {
     /// cannot be balanced statically — a branch or join reaches into it, or the
     /// stack underflows (not straight-line code).
     pub fn call_arguments(&self, call_index: usize) -> Option<Vec<CallArg<'_>>> {
+        self.call_arguments_between(call_index, &self.join_points())
+    }
+
+    /// Every call site in the body with the arguments it is made with: each
+    /// `(index, instruction)` of [`calls`](Self::calls) paired with what
+    /// [`call_arguments`](Self::call_arguments) gives for it. The body's jump
+    /// targets are worked out once for all the calls, where calling
+    /// `call_arguments` per call scans the body each time.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{CallArg, Const, Instruction, MethodBody, OpCode, Operand};
+    /// use hao::dotnet::signature::{MethodSig, TypeSig};
+    ///
+    /// let takes_int = MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]);
+    /// let body = MethodBody {
+    ///     instructions: vec![
+    ///         Instruction::ldc_i4(7),
+    ///         Instruction::simple(OpCode::Ldnull),
+    ///         Instruction::new(OpCode::Calli, Operand::Sig(Box::new(takes_int))),
+    ///         Instruction::ret(),
+    ///     ],
+    ///     ..Default::default()
+    /// };
+    /// let calls = body.calls_with_arguments();
+    /// assert_eq!(calls.len(), 1);
+    /// let (index, _, arguments) = &calls[0];
+    /// assert_eq!(*index, 2);
+    /// assert_eq!(arguments.as_deref(), Some(&[CallArg::Static(Const::I4(7))][..]));
+    /// ```
+    pub fn calls_with_arguments(&self) -> Vec<(usize, &Instruction, Option<Vec<CallArg<'_>>>)> {
+        let join_points = self.join_points();
+        self.calls()
+            .map(|(index, call)| {
+                (
+                    index,
+                    call,
+                    self.call_arguments_between(index, &join_points),
+                )
+            })
+            .collect()
+    }
+
+    /// [`call_arguments`](Self::call_arguments) given the body's
+    /// [`join_points`](Self::join_points).
+    fn call_arguments_between(
+        &self,
+        call_index: usize,
+        join_points: &[usize],
+    ) -> Option<Vec<CallArg<'_>>> {
         let call = self.instructions.get(call_index)?;
         let argc = call.arg_count()?;
 
@@ -70,9 +119,10 @@ impl MethodBody {
         }
         // A jump into the run (past its first instruction) means some values on
         // the stack at the call may come from another path.
-        if self
-            .join_points()
-            .any(|index| index > end && index <= call_index)
+        let first_after_start = join_points.partition_point(|&index| index <= end);
+        if join_points
+            .get(first_after_start)
+            .is_some_and(|&index| index <= call_index)
         {
             return None;
         }
@@ -81,16 +131,13 @@ impl MethodBody {
     }
 
     /// Every instruction index control can reach other than by falling through:
-    /// branch and switch targets, handler starts and filter starts.
-    fn join_points(&self) -> impl Iterator<Item = usize> + '_ {
+    /// branch and switch targets, handler starts and filter starts. Sorted.
+    fn join_points(&self) -> Vec<usize> {
         let branch_targets = self
             .instructions
             .iter()
-            .flat_map(|insn| match &insn.operand {
-                Operand::Target(target) => vec![target.0],
-                Operand::Switch(targets) => targets.iter().map(|target| target.0).collect(),
-                _ => Vec::new(),
-            });
+            .flat_map(Instruction::branch_targets)
+            .map(|target| target.0);
         let handler_entries = self.exception_handlers.iter().flat_map(|handler| {
             let filter_start = match handler.kind {
                 HandlerKind::Filter(start) => Some(start.0),
@@ -98,7 +145,9 @@ impl MethodBody {
             };
             std::iter::once(handler.handler_start.0).chain(filter_start)
         });
-        branch_targets.chain(handler_entries)
+        let mut join_points: Vec<usize> = branch_targets.chain(handler_entries).collect();
+        join_points.sort_unstable();
+        join_points
     }
 
     /// The start index of the single argument-producing run ending just before

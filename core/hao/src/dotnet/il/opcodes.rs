@@ -1,4 +1,4 @@
-use strum::{EnumIter, FromRepr, IntoStaticStr};
+use strum::{EnumIter, EnumString, FromRepr, IntoStaticStr};
 
 /// The kind of inline operand an opcode takes, which decides its encoded size
 /// and which [`Operand`](super::Operand) variant it carries.
@@ -51,8 +51,16 @@ impl OperandType {
             Self::ShortI | Self::ShortBranch | Self::ShortVar => 1,
             Self::Var => 2,
             Self::I8 | Self::R => 8,
-            Self::Switch => 4,
-            _ => 4,
+            Self::I
+            | Self::ShortR
+            | Self::Branch
+            | Self::Switch
+            | Self::Method
+            | Self::Field
+            | Self::Type
+            | Self::Tok
+            | Self::String
+            | Self::Sig => 4,
         }
     }
 }
@@ -104,14 +112,17 @@ macro_rules! stack {
 macro_rules! opcodes {
     ($($variant:ident = $value:literal, $name:literal, $operand:ident, $pop:tt, $push:tt, $flow:ident;)*) => {
         #[allow(non_camel_case_types)]
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr, EnumIter)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr, EnumIter, EnumString,
+        )]
         #[repr(u16)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet))]
         /// An IL opcode (ECMA-335 III). Two-byte opcodes have values `0xFExx`.
         ///
         /// The [`Display`](std::fmt::Display) form and [`name`](Self::name) are the
-        /// ILAsm mnemonic (`ldc.i4.s`); `OpCode::from_repr` maps an encoded value
-        /// back to the opcode.
+        /// ILAsm mnemonic (`ldc.i4.s`), which [`from_name`](Self::from_name) and
+        /// [`FromStr`](std::str::FromStr) map back to the opcode;
+        /// `OpCode::from_repr` does the same for an encoded value.
         pub enum OpCode {
             $(
                 #[doc = concat!("`", $name, "` (`", stringify!($value), "`); operand: [`", stringify!($operand), "`](OperandType::", stringify!($operand), ").")]
@@ -173,25 +184,20 @@ impl OpCode {
         (if self.is_two_byte() { 2 } else { 1 }) + self.operand_type().size()
     }
 
-    /// The long form of a short branch (`br.s` -> `br`).
-    pub fn long_branch(self) -> Option<OpCode> {
-        Some(match self {
-            Self::Br_S => Self::Br,
-            Self::Brfalse_S => Self::Brfalse,
-            Self::Brtrue_S => Self::Brtrue,
-            Self::Beq_S => Self::Beq,
-            Self::Bge_S => Self::Bge,
-            Self::Bgt_S => Self::Bgt,
-            Self::Ble_S => Self::Ble,
-            Self::Blt_S => Self::Blt,
-            Self::Bne_Un_S => Self::Bne_Un,
-            Self::Bge_Un_S => Self::Bge_Un,
-            Self::Bgt_Un_S => Self::Bgt_Un,
-            Self::Ble_Un_S => Self::Ble_Un,
-            Self::Blt_Un_S => Self::Blt_Un,
-            Self::Leave_S => Self::Leave,
-            _ => return None,
-        })
+    /// The opcode with the ILAsm mnemonic `mnemonic`, e.g. `"ldc.i4.s"`. The
+    /// match is exact: mnemonics are lower case, and the prefixes keep their
+    /// trailing dot (`"volatile."`). `str::parse` does the same.
+    ///
+    /// ```
+    /// use hao::dotnet::il::OpCode;
+    ///
+    /// assert_eq!(OpCode::from_name("ldc.i4.s"), Some(OpCode::Ldc_I4_S));
+    /// assert_eq!(OpCode::from_name("tail."), Some(OpCode::Tail));
+    /// assert_eq!(OpCode::from_name("LDARG.0"), None);
+    /// assert_eq!("callvirt".parse(), Ok(OpCode::Callvirt));
+    /// ```
+    pub fn from_name(mnemonic: &str) -> Option<OpCode> {
+        mnemonic.parse().ok()
     }
 }
 
@@ -437,5 +443,17 @@ mod tests {
             assert_eq!(OpCode::from_repr(op.value()), Some(op));
         }
         assert_eq!(OpCode::iter().count(), 219);
+    }
+
+    #[test]
+    fn every_mnemonic_parses_back_to_its_opcode() {
+        for op in OpCode::iter() {
+            assert_eq!(OpCode::from_name(op.name()), Some(op), "{op}");
+            assert_eq!(op.to_string().parse(), Ok(op));
+        }
+        assert_eq!(OpCode::from_name(""), None);
+        assert_eq!(OpCode::from_name("ldarg"), Some(OpCode::Ldarg));
+        assert_eq!(OpCode::from_name("ldarg.9"), None);
+        assert!("Ldarg".parse::<OpCode>().is_err());
     }
 }

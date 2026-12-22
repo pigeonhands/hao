@@ -227,61 +227,70 @@ impl Instruction {
         }
     }
 
+    /// `opcode` (a general form: `ldarg`, `stloc`, `ldc.i4`, ...) with `operand`,
+    /// in the smallest encoding that holds the operand.
+    fn shortest_form(opcode: OpCode, operand: Operand) -> Self {
+        let mut instruction = Self::new(opcode, operand);
+        instruction.optimize_macro();
+        instruction
+    }
+
     /// `ldc.i4` using the shortest encoding for `value`.
     pub fn ldc_i4(value: i32) -> Self {
-        const SHORT: [OpCode; 10] = [
-            OpCode::Ldc_I4_M1,
-            OpCode::Ldc_I4_0,
-            OpCode::Ldc_I4_1,
-            OpCode::Ldc_I4_2,
-            OpCode::Ldc_I4_3,
-            OpCode::Ldc_I4_4,
-            OpCode::Ldc_I4_5,
-            OpCode::Ldc_I4_6,
-            OpCode::Ldc_I4_7,
-            OpCode::Ldc_I4_8,
-        ];
-        match value {
-            -1..=8 => Self::simple(SHORT[(value + 1) as usize]),
-            -128..=127 => Self::new(OpCode::Ldc_I4_S, Operand::Int32(value)),
-            _ => Self::new(OpCode::Ldc_I4, Operand::Int32(value)),
-        }
+        Self::shortest_form(OpCode::Ldc_I4, Operand::Int32(value))
     }
 
     /// `ldarg` using the shortest encoding for `index`.
     pub fn ldarg(index: u16) -> Self {
-        match index {
-            0 => Self::simple(OpCode::Ldarg_0),
-            1 => Self::simple(OpCode::Ldarg_1),
-            2 => Self::simple(OpCode::Ldarg_2),
-            3 => Self::simple(OpCode::Ldarg_3),
-            4..=255 => Self::new(OpCode::Ldarg_S, Operand::Arg(index)),
-            _ => Self::new(OpCode::Ldarg, Operand::Arg(index)),
-        }
+        Self::shortest_form(OpCode::Ldarg, Operand::Arg(index))
+    }
+
+    /// `ldarga` (the address of an argument) using the shortest encoding for
+    /// `index`.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, OpCode};
+    ///
+    /// assert_eq!(Instruction::ldarga(2).opcode, OpCode::Ldarga_S);
+    /// assert_eq!(Instruction::ldarga(300).opcode, OpCode::Ldarga);
+    /// ```
+    pub fn ldarga(index: u16) -> Self {
+        Self::shortest_form(OpCode::Ldarga, Operand::Arg(index))
+    }
+
+    /// `starg` (pop into an argument) using the shortest encoding for `index`.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, OpCode};
+    ///
+    /// assert_eq!(Instruction::starg(0).opcode, OpCode::Starg_S);
+    /// assert_eq!(Instruction::starg(300).opcode, OpCode::Starg);
+    /// ```
+    pub fn starg(index: u16) -> Self {
+        Self::shortest_form(OpCode::Starg, Operand::Arg(index))
     }
 
     /// `ldloc` using the shortest encoding for `index`.
     pub fn ldloc(index: u16) -> Self {
-        match index {
-            0 => Self::simple(OpCode::Ldloc_0),
-            1 => Self::simple(OpCode::Ldloc_1),
-            2 => Self::simple(OpCode::Ldloc_2),
-            3 => Self::simple(OpCode::Ldloc_3),
-            4..=255 => Self::new(OpCode::Ldloc_S, Operand::Local(index)),
-            _ => Self::new(OpCode::Ldloc, Operand::Local(index)),
-        }
+        Self::shortest_form(OpCode::Ldloc, Operand::Local(index))
+    }
+
+    /// `ldloca` (the address of a local) using the shortest encoding for
+    /// `index`.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, OpCode};
+    ///
+    /// assert_eq!(Instruction::ldloca(1).opcode, OpCode::Ldloca_S);
+    /// assert_eq!(Instruction::ldloca(300).opcode, OpCode::Ldloca);
+    /// ```
+    pub fn ldloca(index: u16) -> Self {
+        Self::shortest_form(OpCode::Ldloca, Operand::Local(index))
     }
 
     /// `stloc` using the shortest encoding for `index`.
     pub fn stloc(index: u16) -> Self {
-        match index {
-            0 => Self::simple(OpCode::Stloc_0),
-            1 => Self::simple(OpCode::Stloc_1),
-            2 => Self::simple(OpCode::Stloc_2),
-            3 => Self::simple(OpCode::Stloc_3),
-            4..=255 => Self::new(OpCode::Stloc_S, Operand::Local(index)),
-            _ => Self::new(OpCode::Stloc, Operand::Local(index)),
-        }
+        Self::shortest_form(OpCode::Stloc, Operand::Local(index))
     }
 
     /// Encoded size in bytes.
@@ -414,6 +423,36 @@ impl Instruction {
         match self.operand {
             Operand::Target(label) => Some(label),
             _ => None,
+        }
+    }
+
+    /// Every instruction this one can jump to: the target of a branch or
+    /// `leave`, each case of a `switch` in order, and nothing for any other
+    /// instruction.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
+    ///
+    /// let switch = Instruction::new(OpCode::Switch, Operand::Switch(vec![Label(4), Label(9)]));
+    /// assert_eq!(switch.branch_targets(), [Label(4), Label(9)]);
+    /// assert_eq!(Instruction::br(Label(2)).branch_targets(), [Label(2)]);
+    /// assert!(Instruction::ret().branch_targets().is_empty());
+    /// ```
+    pub fn branch_targets(&self) -> &[Label] {
+        match &self.operand {
+            Operand::Target(target) => std::slice::from_ref(target),
+            Operand::Switch(targets) => targets,
+            Operand::None
+            | Operand::Int32(_)
+            | Operand::Int64(_)
+            | Operand::Float32(_)
+            | Operand::Float64(_)
+            | Operand::Local(_)
+            | Operand::Arg(_)
+            | Operand::Token(_)
+            | Operand::String(_)
+            | Operand::RawString(_)
+            | Operand::Sig(_) => &[],
         }
     }
 }

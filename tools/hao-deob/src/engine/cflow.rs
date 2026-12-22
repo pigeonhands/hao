@@ -167,7 +167,7 @@ fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<B
             }
             let a = &e.stack[n - 2];
             let b = &e.stack[n - 1];
-            Some(if compare_branch(op.long_branch().unwrap_or(op), a, b)? {
+            Some(if compare_branch(op.long_form(), a, b)? {
                 taken
             } else {
                 fall_through

@@ -1,16 +1,7 @@
 //! Splitting a method body into blocks.
 
 use super::{Block, BlockGraph, BlockId, BlockRange, CfgError, ExceptionRegion, RegionHandler};
-use crate::dotnet::il::{ExceptionHandler, HandlerKind, Instruction, MethodBody, Operand};
-
-/// The instruction indices an instruction branches to.
-fn branch_targets(instruction: &Instruction) -> &[crate::dotnet::il::Label] {
-    match &instruction.operand {
-        Operand::Target(target) => std::slice::from_ref(target),
-        Operand::Switch(targets) => targets,
-        _ => &[],
-    }
-}
+use crate::dotnet::il::{ExceptionHandler, HandlerKind, Instruction, MethodBody};
 
 impl BlockGraph {
     /// Splits `body` into basic blocks.
@@ -45,7 +36,7 @@ impl BlockGraph {
         let mut starts = vec![false; len + 1];
         starts[0] = true;
         for (index, instruction) in instructions.iter().enumerate() {
-            for target in branch_targets(instruction) {
+            for target in instruction.branch_targets() {
                 if target.0 >= len {
                     return Err(CfgError::BranchOutOfRange {
                         instruction: index,
@@ -108,7 +99,10 @@ impl BlockGraph {
                 let last = &instructions[range.end - 1];
                 let terminator = super::Terminator::of(last);
                 let targets = if terminator.has_targets() {
-                    branch_targets(last).iter().map(|t| block_at(t.0)).collect()
+                    last.branch_targets()
+                        .iter()
+                        .map(|t| block_at(t.0))
+                        .collect()
                 } else {
                     Vec::new()
                 };
