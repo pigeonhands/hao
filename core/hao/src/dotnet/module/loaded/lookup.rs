@@ -5,9 +5,23 @@ use super::*;
 use crate::dotnet::md::streams::tables_stream::ManifestResourceFlags;
 
 impl Module {
-    /// The module's file name, e.g. `Example.dll`.
+    /// The module's file name, e.g. `Example.dll`. This copies it;
+    /// [`with_name`](Self::with_name) reads it in place.
     pub fn name(&self) -> String {
-        self.module.get().name.clone()
+        self.with_name(str::to_owned)
+    }
+
+    /// Runs `read` on the module's file name without copying it, returning
+    /// its result.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    ///
+    /// let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// assert!(module.with_name(|name| name.ends_with(".dll")));
+    /// ```
+    pub fn with_name<R>(&self, read: impl FnOnce(&str) -> R) -> R {
+        read(&self.module.get().name)
     }
 
     /// The kind of image this module is (`Dll`/`Console`/`Windows`), which sets
@@ -277,10 +291,33 @@ impl Module {
 
     /// The bytes of the embedded resource named `name`, or `None` when there is no
     /// such resource or it is linked (stored in another file/assembly) rather than
-    /// embedded.
+    /// embedded. This copies them; [`with_embedded_resource`](Self::with_embedded_resource)
+    /// reads them in place.
     pub fn embedded_resource(&self, name: &str) -> Option<Vec<u8>> {
+        self.with_embedded_resource(name, <[u8]>::to_vec)
+    }
+
+    /// Runs `read` on the bytes of the embedded resource named `name` without
+    /// copying them, returning its result; `None` when there is no such
+    /// resource or it is linked rather than embedded.
+    ///
+    /// ```
+    /// use hao::dotnet::ManifestResourceFlags;
+    /// use hao::prelude::*;
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// module.add_embedded_resource("data.bin", ManifestResourceFlags::Public, vec![1, 2, 3]);
+    ///
+    /// assert_eq!(module.with_embedded_resource("data.bin", |bytes| bytes.len()), Some(3));
+    /// assert_eq!(module.with_embedded_resource("missing", |bytes| bytes.len()), None);
+    /// ```
+    pub fn with_embedded_resource<R>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
         match &self.find_resource(name)?.get().data {
-            ResourceData::Embedded(bytes) => Some(bytes.clone()),
+            ResourceData::Embedded(bytes) => Some(read(bytes)),
             ResourceData::Linked { .. } => None,
         }
     }
