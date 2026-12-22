@@ -2,7 +2,7 @@
 
 use hao::Module;
 
-use crate::deobfuscators::{BlockInputs, Deobfuscator};
+use crate::deobfuscators::{BlockInputs, Deobfuscator, RunOptions};
 use crate::engine::compressor;
 use crate::pipeline::{Progress, ProgressEvent};
 use crate::Result;
@@ -45,7 +45,36 @@ impl Deobfuscator for Unpack {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        let report = compressor::unpack_all_with_limit(module, self.max_inflated_bytes);
+        self.unpack(module, self.max_inflated_bytes, progress)
+    }
+
+    /// Unpacks under the run's limit, when it sets one, instead of this
+    /// unpacker's own.
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
+        let limit = options
+            .max_inflated_bytes
+            .unwrap_or(self.max_inflated_bytes);
+        self.unpack(module, limit, progress)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
+    }
+}
+
+impl Unpack {
+    fn unpack(
+        &self,
+        module: &mut Module,
+        max_inflated_bytes: usize,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
+        let report = compressor::unpack_all_with_limit(module, max_inflated_bytes);
         if let Some(reason) = &report.unreadable {
             progress.event(&ProgressEvent::custom(
                 UNREADABLE_PAYLOAD_EVENT,
@@ -59,9 +88,5 @@ impl Deobfuscator for Unpack {
             });
         }
         Ok(report.layers > 0)
-    }
-
-    fn block_inputs(&self) -> BlockInputs {
-        BlockInputs::Blocks
     }
 }

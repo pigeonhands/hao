@@ -306,7 +306,7 @@ fn a_call_left_in_place_is_not_counted() {
     ));
     let before = caller.get().body.clone();
 
-    assert_eq!(decrypt(&module), 0);
+    assert_eq!(decrypt(&mut module), 0);
     assert_eq!(caller.get().body, before);
 }
 

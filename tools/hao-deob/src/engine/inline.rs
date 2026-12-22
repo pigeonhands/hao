@@ -13,6 +13,7 @@ use hao::dotnet::il::{FlowControl, Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::address_taken::AddressTaken;
 use crate::engine::blocks::Blocks;
+use crate::engine::body_versions::BodyVersions;
 use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
 use crate::engine::evaluation_cache::EvaluationCache;
@@ -167,15 +168,40 @@ pub(crate) struct CachedPureMethods {
     evaluations: RefCell<EvaluationCache>,
 }
 
-impl CallResolver for CachedPureMethods {
+impl CachedPureMethods {
+    /// The resolver for one method's blocks: `versions` is the count of body
+    /// rewrites recorded with them, if one was.
+    pub(crate) fn resolver<'a>(
+        &'a self,
+        versions: Option<&'a BodyVersions>,
+    ) -> impl CallResolver + 'a {
+        CachedResolver {
+            evaluations: &self.evaluations,
+            versions,
+        }
+    }
+}
+
+struct CachedResolver<'a> {
+    evaluations: &'a RefCell<EvaluationCache>,
+    versions: Option<&'a BodyVersions>,
+}
+
+impl CallResolver for CachedResolver<'_> {
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
         let evaluate = || PureMethodResolver.resolve(callee, args);
         match callee {
-            MemberToken::Method(method) => self
-                .evaluations
-                .borrow_mut()
-                .get_or_evaluate(method, args, evaluate),
-            _ => evaluate(),
+            MemberToken::Method(method) => {
+                self.evaluations
+                    .borrow_mut()
+                    .get_or_evaluate(method, args, self.versions, evaluate)
+            }
+            MemberToken::Field(_)
+            | MemberToken::MemberRef(_)
+            | MemberToken::MethodSpec(_)
+            | MemberToken::TypeDef(_)
+            | MemberToken::TypeRef(_)
+            | MemberToken::TypeSpec(_) => evaluate(),
         }
     }
 

@@ -16,3 +16,4 @@ pub use agile_net::AgileNet;
 pub use babel::Babel;
 pub use confuserex::ConfuserEx;
 pub use haoobf::HaoObf;
+pub use recognisers::MarkerProtector;

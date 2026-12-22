@@ -15,6 +15,7 @@
 
 pub(crate) mod address_taken;
 pub mod blocks;
+pub mod body_versions;
 pub(crate) mod callees;
 pub mod cflow;
 pub mod cleanup;
@@ -23,6 +24,7 @@ pub mod constants;
 pub mod control_flow;
 pub mod dataflow;
 pub mod deadcode;
+pub mod debug_info;
 pub(crate) mod evaluation_cache;
 pub mod faint;
 pub mod guards;
@@ -31,6 +33,7 @@ pub mod inline;
 pub(crate) mod keystream;
 pub mod locals;
 pub mod module_host;
+pub mod names;
 pub mod proxies;
 pub(crate) mod purity;
 pub mod rename;

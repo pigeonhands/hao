@@ -19,10 +19,11 @@
 
 use hao::Module;
 
-use crate::deobfuscators::group::{default_block_leaves, round_limit_event};
+use crate::deobfuscators::group::{default_block_leaves, round_limit_event, DEFAULT_MAX_ROUNDS};
 use crate::deobfuscators::simplify::MethodSimplifier;
-use crate::deobfuscators::Deobfuscator;
-use crate::Result;
+use crate::deobfuscators::{Deobfuscator, RunOptions};
+use crate::engine::debug_info::DebugInfoSnapshot;
+use crate::{Error, Result};
 
 /// The outcome of a [`Deobfuscator::detect`] check: whether — and how
 /// confidently — a deobfuscator claims a module as its protector's output.
@@ -234,11 +235,11 @@ pub struct Pipeline {
     /// Whether each round ends with the protector-agnostic block cleanup (see
     /// [`cleanup`](Pipeline::cleanup)).
     cleanup: bool,
+    /// See [`keep_debug_info`](Pipeline::keep_debug_info).
+    keep_debug_info: bool,
+    /// The limits handed to every deobfuscator.
+    options: RunOptions,
 }
-
-/// The default pipeline re-run ceiling: enough rounds for one deobfuscator's
-/// output to unlock another's, while a hostile/oscillating input still halts.
-const DEFAULT_MAX_ROUNDS: u32 = 8;
 
 impl Default for Pipeline {
     fn default() -> Self {
@@ -246,6 +247,8 @@ impl Default for Pipeline {
             deobfuscators: Vec::new(),
             max_rounds: DEFAULT_MAX_ROUNDS,
             cleanup: true,
+            keep_debug_info: false,
+            options: RunOptions::default(),
         }
     }
 }
@@ -256,6 +259,55 @@ struct Registered {
     forced: bool,
 }
 
+/// One deobfuscator's claim on a module, from [`Pipeline::detect`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[non_exhaustive]
+pub struct DetectionResult {
+    /// The [name](Deobfuscator::name) of the deobfuscator.
+    pub name: String,
+    /// How confident its detection is.
+    pub confidence: Detection,
+}
+
+/// What a [`Pipeline::run_reporting`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[non_exhaustive]
+pub struct PipelineReport {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// Whether the run stopped at [`max_rounds`](Pipeline::max_rounds) with
+    /// the module still changing.
+    pub hit_round_limit: bool,
+    /// The names of the deobfuscators that ran, in the order each first did.
+    pub ran: Vec<String>,
+}
+
+/// The result of a [`Pipeline::run_reporting`]: the module as the run left
+/// it, whether or not the run completed.
+#[non_exhaustive]
+pub struct PipelineOutcome {
+    /// The module. After an [`error`](Self::error) it holds the work of
+    /// every deobfuscator that finished, and whatever the failing one did
+    /// before it gave up.
+    pub module: Module,
+    /// What ran.
+    pub report: PipelineReport,
+    /// The error that stopped the run, if one did.
+    pub error: Option<Error>,
+}
+
+impl PipelineOutcome {
+    /// The module if the run completed, else the error that stopped it.
+    pub fn into_result(self) -> Result<Module> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(self.module),
+        }
+    }
+}
+
 impl Pipeline {
     /// An empty pipeline: [`run`](Self::run) applies only the protector-agnostic
     /// engine cleanup.
@@ -263,8 +315,8 @@ impl Pipeline {
         Self::default()
     }
 
-    /// A pipeline preloaded with every [built-in](builtins) protector
-    /// deobfuscator (currently [`ConfuserEx`](crate::ConfuserEx)), detection-gated.
+    /// A pipeline preloaded with every [built-in](builtins) deobfuscator,
+    /// detection-gated.
     pub fn with_builtins() -> Self {
         builtins().into_iter().fold(Self::new(), Self::with_boxed)
     }
@@ -312,9 +364,10 @@ impl Pipeline {
         self.deobfuscators.iter().map(|r| r.deobfuscator.name())
     }
 
-    /// Sets the pipeline re-run ceiling (default `DEFAULT_MAX_ROUNDS`). The
-    /// pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a
-    /// full round changes nothing, bounded by this many rounds so a hostile or
+    /// Sets the pipeline re-run ceiling (default
+    /// [`DEFAULT_MAX_ROUNDS`]). The pipeline
+    /// re-runs the whole detect→deobfuscate→cleanup sequence until a full
+    /// round changes nothing, bounded by this many rounds so a hostile or
     /// oscillating input cannot loop forever. `0` is treated as `1`.
     pub fn max_rounds(mut self, rounds: u32) -> Self {
         self.max_rounds = rounds.max(1);
@@ -329,6 +382,87 @@ impl Pipeline {
     pub fn cleanup(mut self, enabled: bool) -> Self {
         self.cleanup = enabled;
         self
+    }
+
+    /// Whether a method that had debug info (sequence points, local names)
+    /// before the run has it after. Off by default: a rewritten method loses
+    /// its debug info, since the points are pinned to instructions the rewrite
+    /// replaced. When on, each point is moved to the instruction that came
+    /// from the one it sat on (see
+    /// [`engine::debug_info`](crate::engine::debug_info) for what is and isn't
+    /// carried over).
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Document, Emitter, OpCode, SourceSpan};
+    /// use hao::prelude::*;
+    /// use hao_deob::Pipeline;
+    ///
+    /// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let class = module.add_static_class("App", "C")?;
+    /// let line = SourceSpan { start_line: 3, start_column: 1, end_line: 3, end_column: 9 };
+    /// let method = class.add_method(
+    ///     Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+    ///         Emitter::build(|e| {
+    ///             e.set_document(Document::new("C.cs"));
+    ///             e.sequence_point(line);
+    ///             e.ldc_i4(1).ldc_i4(2).op(OpCode::Add).ret();
+    ///         }),
+    ///     ),
+    /// );
+    ///
+    /// // Cleanup folds `1 + 2`; the method keeps its sequence point.
+    /// let _clean = Pipeline::new().keep_debug_info(true).run(module)?;
+    /// let method = method.get();
+    /// let body = method.body.as_ref().unwrap();
+    /// assert_eq!(body.instructions.len(), 2);
+    /// assert_eq!(body.debug.as_ref().unwrap().sequence_points.len(), 1);
+    /// # Ok::<(), hao_deob::Error>(())
+    /// ```
+    pub fn keep_debug_info(mut self, keep: bool) -> Self {
+        self.keep_debug_info = keep;
+        self
+    }
+
+    /// Caps what unpacking a packed module may inflate its payload to, in
+    /// bytes, for every deobfuscator of the run. A payload past the cap is
+    /// left packed and reported. Without this each unpacker keeps its own
+    /// limit
+    /// ([`DEFAULT_MAX_INFLATED_BYTES`](crate::engine::compressor::DEFAULT_MAX_INFLATED_BYTES)
+    /// for the built-ins).
+    ///
+    /// ```
+    /// use hao_deob::Pipeline;
+    ///
+    /// let _pipeline = Pipeline::with_builtins().max_inflated_bytes(64 << 20);
+    /// ```
+    pub fn max_inflated_bytes(mut self, limit: usize) -> Self {
+        self.options = self.options.with_max_inflated_bytes(limit);
+        self
+    }
+
+    /// Which of the pipeline's deobfuscators recognize `module`, in pipeline
+    /// order, without changing it. A module packed inside a loader stub shows
+    /// what recognizes the stub; what is inside only shows once it is
+    /// unpacked.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    /// use hao_deob::Pipeline;
+    ///
+    /// let module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// assert!(Pipeline::with_builtins().detect(&module).is_empty());
+    /// ```
+    pub fn detect(&self, module: &Module) -> Vec<DetectionResult> {
+        self.deobfuscators
+            .iter()
+            .filter_map(|registered| {
+                let confidence = registered.deobfuscator.detect(module);
+                confidence.is_detected().then(|| DetectionResult {
+                    name: registered.deobfuscator.name().to_owned(),
+                    confidence,
+                })
+            })
+            .collect()
     }
 
     /// Runs the pipeline over `module`: each deobfuscator that detects the module
@@ -352,10 +486,57 @@ impl Pipeline {
     /// [`max_runs`](Deobfuscator::max_runs), so a hostile or oscillating input
     /// cannot loop forever. A deobfuscator's detection is reported once, the
     /// first time it recognizes the module.
-    pub fn run_with(&mut self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
+    ///
+    /// An error drops the module; [`run_reporting`](Self::run_reporting)
+    /// keeps it.
+    pub fn run_with(&mut self, module: Module, progress: &mut dyn Progress) -> Result<Module> {
+        self.run_reporting(module, progress).into_result()
+    }
+
+    /// [`run_with`](Self::run_with), returning the module whether or not the
+    /// run completed, with a [`PipelineReport`] of what ran. When a
+    /// deobfuscator fails, the run stops there and the outcome carries the
+    /// error next to the module as it was left.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    /// use hao_deob::{NoProgress, Pipeline};
+    ///
+    /// let module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let outcome = Pipeline::with_builtins().run_reporting(module, &mut NoProgress);
+    /// assert!(outcome.error.is_none());
+    /// assert_eq!(outcome.report.rounds, 1);
+    /// assert!(outcome.report.ran.is_empty(), "nothing recognized the module");
+    /// let _module = outcome.module;
+    /// ```
+    pub fn run_reporting(
+        &mut self,
+        mut module: Module,
+        progress: &mut dyn Progress,
+    ) -> PipelineOutcome {
         progress.event(&ProgressEvent::Begin {
             deobfuscators: self.deobfuscators.len(),
         });
+        let debug_info = self.keep_debug_info.then(|| DebugInfoSnapshot::of(&module));
+        let mut report = PipelineReport::default();
+        let error = self.run_rounds(&mut module, &mut report, progress).err();
+        if let Some(debug_info) = debug_info {
+            debug_info.restore();
+        }
+        progress.event(&ProgressEvent::End);
+        PipelineOutcome {
+            module,
+            report,
+            error,
+        }
+    }
+
+    fn run_rounds(
+        &mut self,
+        module: &mut Module,
+        report: &mut PipelineReport,
+        progress: &mut dyn Progress,
+    ) -> Result<()> {
         let count = self.deobfuscators.len();
         let mut runs = vec![0u32; count];
         let mut announced = vec![false; count];
@@ -364,9 +545,7 @@ impl Pipeline {
         // module as it is now alone would leave it alone again.
         let mut module_version = 0u64;
         let mut finished_at: Vec<Option<u64>> = vec![None; count];
-        let mut round = 0u32;
-        let cleanup_leaves = default_block_leaves();
-        let mut simplifier = MethodSimplifier::default();
+        let mut simplifier = MethodSimplifier::new(default_block_leaves());
         loop {
             let mut changed = false;
             for (index, r) in self.deobfuscators.iter_mut().enumerate() {
@@ -375,7 +554,7 @@ impl Pipeline {
                 {
                     continue;
                 }
-                let confidence = r.deobfuscator.detect(&module);
+                let confidence = r.deobfuscator.detect(module);
                 if confidence.is_detected() && !announced[index] {
                     announced[index] = true;
                     progress.event(&ProgressEvent::Detected {
@@ -385,14 +564,19 @@ impl Pipeline {
                 }
                 if r.forced || confidence.is_detected() {
                     let name = r.deobfuscator.name().to_owned();
+                    if runs[index] == 0 {
+                        report.ran.push(name.clone());
+                    }
+                    runs[index] += 1;
                     progress.event(&ProgressEvent::DeobfuscateBegin { name: name.clone() });
-                    let did = r.deobfuscator.deobfuscate(&mut module, progress)?;
+                    let outcome =
+                        r.deobfuscator
+                            .deobfuscate_with_options(module, &self.options, progress);
                     // Whatever it reports: a strategy may tidy up without asking
                     // for another round.
                     simplifier.module_changed();
                     progress.event(&ProgressEvent::DeobfuscateEnd { name });
-                    runs[index] += 1;
-                    if did {
+                    if outcome? {
                         module_version += 1;
                         changed = true;
                         // It may find more in what it just produced.
@@ -402,15 +586,16 @@ impl Pipeline {
                     }
                 }
             }
-            if self.cleanup && simplifier.run(&module, &cleanup_leaves, progress) {
+            if self.cleanup && simplifier.run(module, progress) {
                 module_version += 1;
                 changed = true;
             }
-            round += 1;
+            report.rounds += 1;
             if !changed {
                 break;
             }
-            if round >= self.max_rounds {
+            if report.rounds >= self.max_rounds {
+                report.hit_round_limit = true;
                 if self.max_rounds > 1 {
                     progress.event(&round_limit_event(
                         format!("pipeline: still changing after {} rounds", self.max_rounds),
@@ -420,8 +605,7 @@ impl Pipeline {
                 break;
             }
         }
-        progress.event(&ProgressEvent::End);
-        Ok(module)
+        Ok(())
     }
 }
 
@@ -723,5 +907,157 @@ mod tests {
             .run(empty_module())
             .unwrap();
         assert_eq!(runs.get(), 3, "max_rounds caps a non-settling input");
+    }
+
+    /// Changes the module's name, then fails.
+    struct Failing;
+    impl Deobfuscator for Failing {
+        fn name(&self) -> &str {
+            "Failing"
+        }
+        fn deobfuscate(
+            &mut self,
+            module: &mut Module,
+            _progress: &mut dyn Progress,
+        ) -> Result<bool> {
+            module.module.get_mut().name = "HalfDone".to_owned();
+            Err(Error::deobfuscator("Failing", "gave up"))
+        }
+    }
+
+    #[test]
+    fn a_failed_run_still_hands_the_module_back() {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut ended = false;
+        let outcome = Pipeline::new()
+            .with(Failing)
+            .with(Spy(ran.clone()))
+            .force(Spy(ran.clone()))
+            .run_reporting(empty_module(), &mut |event: &ProgressEvent| {
+                ended |= matches!(event, ProgressEvent::End);
+            });
+        assert_eq!(
+            outcome.error.as_ref().map(ToString::to_string).as_deref(),
+            Some("Failing: gave up")
+        );
+        assert_eq!(outcome.module.module.get().name, "HalfDone");
+        assert_eq!(outcome.report.ran, ["Failing"]);
+        assert!(!ran.get(), "the run stops at the failure");
+        assert!(ended, "the sink still hears the end of the run");
+        assert!(outcome.into_result().is_err());
+    }
+
+    #[test]
+    fn a_report_says_what_ran_and_for_how_long() {
+        let outcome = Pipeline::new()
+            .max_rounds(3)
+            .with(Counter {
+                runs: Default::default(),
+                changed_runs: u32::MAX,
+                max_runs: u32::MAX,
+            })
+            .with(Spy(Default::default()))
+            .run_reporting(empty_module(), &mut NoProgress);
+        assert!(outcome.error.is_none());
+        assert_eq!(outcome.report.rounds, 3);
+        assert!(outcome.report.hit_round_limit);
+        assert_eq!(outcome.report.ran, ["Counter"], "each name once");
+    }
+
+    #[test]
+    fn detect_lists_what_recognizes_a_module_without_running_it() {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let found = Pipeline::new()
+            .with(Spy(ran.clone()))
+            .with(Counter {
+                runs: Default::default(),
+                changed_runs: 0,
+                max_runs: 1,
+            })
+            .detect(&empty_module());
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].name.as_str(), found[0].confidence),
+            ("Counter", Detection::Certain)
+        );
+        assert!(!ran.get());
+    }
+
+    #[test]
+    fn the_inflate_cap_reaches_the_unpacker_inside_a_protector() {
+        use crate::deobfuscators::generic::UNREADABLE_PAYLOAD_EVENT;
+        use crate::engine::compressor::tests::packed_module;
+        use crate::ConfuserEx;
+
+        let mut refused = false;
+        let capped = Pipeline::new()
+            .force(ConfuserEx)
+            .max_inflated_bytes(16)
+            .run_with(packed_module("Inner"), &mut |event: &ProgressEvent| {
+                refused |= matches!(event, ProgressEvent::Custom { kind, .. }
+                    if kind == UNREADABLE_PAYLOAD_EVENT);
+            })
+            .unwrap();
+        assert_eq!(
+            capped.module.get().name,
+            packed_module("Inner").module.get().name,
+            "a payload past the cap stays packed"
+        );
+        assert!(refused, "and the run says so");
+
+        let unpacked = Pipeline::new()
+            .force(ConfuserEx)
+            .run(packed_module("Inner"))
+            .unwrap();
+        assert_eq!(unpacked.module.get().name, "Inner.dll");
+    }
+
+    #[test]
+    fn a_method_keeps_its_sequence_points_only_when_asked() {
+        use hao::dotnet::il::{Document, Emitter, OpCode, SourceSpan};
+        use hao::prelude::*;
+        let build = || {
+            let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+            let class = module.add_static_class("App", "C").unwrap();
+            let line = |line| SourceSpan {
+                start_line: line,
+                start_column: 1,
+                end_line: line,
+                end_column: 9,
+            };
+            let method = class.add_method(
+                Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![]))
+                    .with_body(Emitter::build(|e| {
+                        e.set_document(Document::new("C.cs"));
+                        e.sequence_point(line(3));
+                        e.ldc_i4(1).ldc_i4(2).op(OpCode::Add);
+                        e.sequence_point(line(4));
+                        e.ret();
+                    })),
+            );
+            (module, method)
+        };
+        let lines = |method: &Entry<Method>| {
+            let method = method.get();
+            let body = method.body.as_ref().unwrap();
+            assert_eq!(body.instructions.len(), 2, "1 + 2 was folded");
+            body.debug.as_ref().map(|debug| {
+                debug
+                    .sequence_points
+                    .iter()
+                    .map(|point| (point.instruction, point.span.unwrap().start_line))
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        let (module, method) = build();
+        let _clean = Pipeline::new().run(module).unwrap();
+        assert_eq!(lines(&method), None);
+
+        let (module, method) = build();
+        let _clean = Pipeline::new().keep_debug_info(true).run(module).unwrap();
+        // Line 3's instructions were replaced by one new one; its point moves
+        // to the next instruction that survived, which line 4 already marks.
+        assert_eq!(lines(&method), Some(vec![(1, 3)]));
     }
 }

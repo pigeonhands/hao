@@ -50,7 +50,7 @@ use hao_vm::Purity;
 // `Entry<Field>` keys below carry interior mutability but hash/compare purely by
 // pointer identity (see hao's `Entry` impls), so `mutable_key_type` is a false
 // positive here — the key's observable hash never changes.
-pub fn decrypt(module: &Module) -> usize {
+pub fn decrypt(module: &mut Module) -> usize {
     decrypt_trusting(module, |_| false)
 }
 
@@ -60,7 +60,7 @@ pub fn decrypt(module: &Module) -> usize {
 /// protector's code, whatever its visibility. Any other public static of a
 /// visible type may be assigned by another assembly and is never folded.
 #[allow(clippy::mutable_key_type)]
-pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -> usize {
+pub fn decrypt_trusting(module: &mut Module, protector_type: fn(&TypeDef) -> bool) -> usize {
     let resources = ModuleResources::new(module);
     let mut statics = StaticStore::new();
 

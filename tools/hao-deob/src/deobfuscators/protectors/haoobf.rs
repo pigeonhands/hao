@@ -84,14 +84,23 @@ impl Deobfuscator for HaoObf {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        self.deobfuscate_with_options(module, &RunOptions::default(), progress)
+    }
+
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
         // Lift virtualized methods first, so the engine works on their real bodies
         // instead of evaluating calls through the interpreter. A VM that only the
         // engine uncovers is left to the `vm-devirt` built-in, later in the round.
         let mut changed = VmDevirt.deobfuscate(module, progress)?;
         // The shared generic engine handles hao-obf's masked switch dispatcher and
         // its `HaoStrings`/constant decoders.
-        changed |=
-            generic_engine_trusting(scaffolding::is_static_holder).deobfuscate(module, progress)?;
+        changed |= generic_engine_trusting(scaffolding::is_static_holder)
+            .deobfuscate_with_options(module, options, progress)?;
         // Strip the checks guarding the module initializer (debugger, integrity,
         // dump): the cleaned image is not the one they were computed over, so
         // a surviving check would fail at run time.

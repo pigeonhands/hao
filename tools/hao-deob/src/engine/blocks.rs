@@ -14,6 +14,7 @@
 //! stopped at their round limit.
 
 use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 use hao::dotnet::entries::{Method, TypeDefOrRef};
 pub use hao::dotnet::il::cfg::{
@@ -22,16 +23,15 @@ pub use hao::dotnet::il::cfg::{
 use hao::dotnet::il::MethodBody;
 use hao::dotnet::signature::TypeSig;
 
+use crate::engine::body_versions::BodyVersions;
+
 /// A method body as a [`BlockGraph`] (which it dereferences to), with the
 /// method context the deobfuscation passes read.
 #[derive(Debug, Clone)]
 pub struct Blocks {
     graph: BlockGraph,
-    /// The argument types in `ldarg` numbering (`this` first, for an instance
-    /// method), when the method is known: [`from_body`](Self::from_body)
-    /// leaves it `None`, [`with_arg_types`](Self::with_arg_types) fills it in. A
-    /// block hook that needs an argument's type treats `None` as unknown.
-    pub arg_types: Option<Vec<TypeSig>>,
+    argument_types: Option<Vec<TypeSig>>,
+    body_versions: Option<Rc<BodyVersions>>,
     /// The fixpoints over these blocks that stopped at their round limit.
     round_limits_hit: Vec<&'static str>,
 }
@@ -50,7 +50,8 @@ impl Blocks {
     pub fn from_body(body: &MethodBody) -> Result<Self, CfgError> {
         Ok(Self {
             graph: BlockGraph::from_body(body)?,
-            arg_types: None,
+            argument_types: None,
+            body_versions: None,
             round_limits_hit: Vec::new(),
         })
     }
@@ -75,10 +76,47 @@ impl Blocks {
     }
 
     /// Records the argument types of the method these blocks belong to (see
-    /// [`method_arg_types`]), so block hooks can type its arguments.
-    pub fn with_arg_types(mut self, arg_types: Vec<TypeSig>) -> Self {
-        self.arg_types = Some(arg_types);
+    /// [`method_argument_types`]), so block hooks can type its arguments.
+    pub fn with_argument_types(mut self, argument_types: Vec<TypeSig>) -> Self {
+        self.argument_types = Some(argument_types);
         self
+    }
+
+    /// The argument types in `ldarg` numbering (`this` first, for an instance
+    /// method), when the method is known: [`from_body`](Self::from_body)
+    /// leaves them unknown and
+    /// [`with_argument_types`](Self::with_argument_types) records them. A
+    /// block hook that needs an argument's type treats `None` as unknown.
+    ///
+    /// ```
+    /// use hao::dotnet::il::Emitter;
+    /// use hao::dotnet::signature::TypeSig;
+    /// use hao_deob::engine::blocks::Blocks;
+    ///
+    /// let body = Emitter::build(|e| {
+    ///     e.ldarg(0).ret();
+    /// });
+    /// let blocks = Blocks::from_body(&body).unwrap();
+    /// assert!(blocks.argument_types().is_none());
+    /// let blocks = blocks.with_argument_types(vec![TypeSig::INT32]);
+    /// assert_eq!(blocks.argument_types(), Some(&[TypeSig::INT32][..]));
+    /// ```
+    pub fn argument_types(&self) -> Option<&[TypeSig]> {
+        self.argument_types.as_deref()
+    }
+
+    /// Records the count of body rewrites kept by whoever is rewriting the
+    /// module these blocks belong to, so a block hook can tell cheaply
+    /// whether a result it computed from other methods' bodies still holds.
+    pub fn with_body_versions(mut self, body_versions: Rc<BodyVersions>) -> Self {
+        self.body_versions = Some(body_versions);
+        self
+    }
+
+    /// The count of body rewrites recorded with
+    /// [`with_body_versions`](Self::with_body_versions), if one was.
+    pub fn body_versions(&self) -> Option<&Rc<BodyVersions>> {
+        self.body_versions.as_ref()
     }
 }
 
@@ -98,7 +136,7 @@ impl DerefMut for Blocks {
 /// The types of `method`'s arguments in `ldarg` numbering: `this` (a
 /// reference to its declaring type, by-ref for a value type) for an instance
 /// method, then the declared parameters.
-pub fn method_arg_types(method: &Method) -> Vec<TypeSig> {
+pub fn method_argument_types(method: &Method) -> Vec<TypeSig> {
     let mut types = Vec::with_capacity(method.signature.params.len() + 1);
     if method.signature.has_this() {
         let this = match method.declaring_type.upgrade() {
@@ -131,9 +169,9 @@ mod tests {
         });
         let mut blocks = Blocks::from_body(&body)
             .unwrap()
-            .with_arg_types(vec![TypeSig::INT32]);
+            .with_argument_types(vec![TypeSig::INT32]);
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks.arg_types.as_deref(), Some(&[TypeSig::INT32][..]));
+        assert_eq!(blocks.argument_types(), Some(&[TypeSig::INT32][..]));
         blocks.note_round_limit("cflow");
         blocks.note_round_limit("cflow");
         assert_eq!(blocks.round_limits_hit(), ["cflow"]);

@@ -63,12 +63,15 @@
 // The deobfuscation API: the trait you implement, the combinators you compose it
 // with, how you report a match, the pipeline you register on, and the error type.
 pub use crate::deobfuscators::group::{
-    default_block_leaves, simplify_methods, simplify_methods_over, Group,
+    default_block_leaves, generic_engine, generic_engine_trusting, generic_leaves,
+    simplify_methods, simplify_methods_over, simplify_methods_reporting, Group, DEFAULT_MAX_ROUNDS,
+    ROUND_LIMIT_EVENT,
 };
-pub use crate::deobfuscators::{BlockInputs, Deobfuscator};
+pub use crate::deobfuscators::{BlockInputs, Deobfuscator, RunOptions};
 pub use crate::error::{Error, Result};
 pub use crate::pipeline::{
-    deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent, ProgressEventValue,
+    deobfuscate, Detection, DetectionResult, NoProgress, Pipeline, PipelineOutcome, PipelineReport,
+    Progress, ProgressEvent, ProgressEventValue,
 };
 
 // The engine a strategy drives: the mutable block graph, the emulator, and the

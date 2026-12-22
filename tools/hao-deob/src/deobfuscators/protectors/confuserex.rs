@@ -31,9 +31,18 @@ impl Deobfuscator for ConfuserEx {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        self.deobfuscate_with_options(module, &RunOptions::default(), progress)
+    }
+
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
         // The shared generic engine (constant/string decryption, then control-flow
         // unflattening, and the block cleanup), run to a fixpoint.
-        generic_engine().deobfuscate(module, progress)
+        generic_engine().deobfuscate_with_options(module, options, progress)
     }
 }
 

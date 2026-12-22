@@ -3,6 +3,7 @@
 use hao::Module;
 
 use crate::deobfuscators::{BlockInputs, Deobfuscator};
+use crate::engine::names::method_full_name;
 use crate::engine::vm;
 use crate::pipeline::{Detection, Progress, ProgressEvent};
 use crate::Result;
@@ -38,7 +39,7 @@ impl Deobfuscator for VmDevirt {
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         let report = vm::devirtualize_reporting(module);
         for (method, why) in &report.skipped {
-            let name = method.get().name.clone();
+            let name = method_full_name(method);
             progress.event(&ProgressEvent::custom(
                 vm::SKIPPED_METHOD_EVENT,
                 format!("left {name} virtualized: {why}"),

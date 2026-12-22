@@ -19,7 +19,9 @@ impl Deobfuscator for Inline {
     }
 
     fn deobfuscate_block(&self, blocks: &mut Blocks) -> bool {
-        inline_calls(blocks, &self.resolver)
+        let versions = blocks.body_versions().cloned();
+        let resolver = self.resolver.resolver(versions.as_deref());
+        inline_calls(blocks, &resolver)
     }
 
     fn block_inputs(&self) -> BlockInputs {

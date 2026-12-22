@@ -80,7 +80,7 @@ fn split_type_name(full: &str) -> (String, String) {
 /// Returns how many type/method/field definitions were renamed (member-ref
 /// fixups follow the member they name and are not counted). Metadata only — no
 /// method body is touched.
-pub fn rename_back(module: &Module, symbols: &SymbolMap) -> usize {
+pub fn rename_back(module: &mut Module, symbols: &SymbolMap) -> usize {
     if symbols.is_empty() {
         return 0;
     }
@@ -219,7 +219,7 @@ mod tests {
         ));
 
         let map = SymbolMap::parse("Helpers.Util\ta\nCompute\tb\nCounter\tc");
-        assert_eq!(rename_back(&module, &map), 3);
+        assert_eq!(rename_back(&mut module, &map), 3);
 
         assert_eq!(ty.get().namespace, "Helpers");
         assert_eq!(ty.get().name, "Util");
@@ -232,7 +232,7 @@ mod tests {
         let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
         let ty = module.add_static_class("", "Kept").unwrap();
         let map = SymbolMap::parse("Orig\tgenerated");
-        assert_eq!(rename_back(&module, &map), 0);
+        assert_eq!(rename_back(&mut module, &map), 0);
         assert_eq!(ty.get().name, "Kept");
     }
 

@@ -49,7 +49,7 @@ use hao::Module;
 
 /// Restores all recognized proxy/indirection shapes in `module` to direct calls.
 /// Returns how many call sites were redirected.
-pub fn inline_forwarders(module: &Module) -> usize {
+pub fn inline_forwarders(module: &mut Module) -> usize {
     // Delegate dispatch runs first: it rewrites every `ldsfld F; <args>; callvirt
     // Invoke` (a static-delegate dispatch) back to a direct `call target`,
     // *including the body of a delegate-based reference proxy* — hao-obf's

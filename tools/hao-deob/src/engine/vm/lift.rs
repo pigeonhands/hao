@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use super::isa::{call_flags, VmInstr};
 use super::local_types::{abt_of_typesig, infer_local_types, Abt};
 use super::VmTables;
+
+/// A lift, or why the bytecode was refused.
+type Result<T> = std::result::Result<T, String>;
 use crate::prelude::*;
 use hao::dotnet::il::{Const, EmitLabel, Emitter};
 
@@ -62,7 +65,7 @@ pub(super) fn lift(
         offset_to_index
             .get(&abs)
             .map(|&i| labels[i])
-            .ok_or_else(|| Error::Deob(format!("vm: branch to {abs}, which starts no instruction")))
+            .ok_or_else(|| format!("branch to {abs}, which starts no instruction"))
     };
 
     for (i, (_, vm)) in decoded.iter().enumerate() {
@@ -79,7 +82,7 @@ pub(super) fn lift(
 /// a receiver of a value type is boxed on the VM's stack, which no single CIL
 /// call takes.
 fn call_opcode(token: &MemberToken, flags: u8, argc: u8) -> Result<OpCode> {
-    let mismatch = |what: &str| Error::Deob(format!("vm: call of {}: {what}", token.name()));
+    let mismatch = |what: &str| format!("call of {}: {what}", token.name());
     let (has_this, parameter_count) = token
         .with_method_sig(|sig| (sig.has_this(), sig.params.len()))
         .ok_or_else(|| mismatch("not a method"))?;
@@ -217,7 +220,7 @@ pub(super) fn lift_one(
                 .methods
                 .get(*method as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: method index {method} out of range")))?;
+                .ok_or_else(|| format!("method index {method} out of range"))?;
             let opcode = call_opcode(&tok, *flags, *argc)?;
             e.emit(Instruction::new(opcode, Operand::Token(tok)));
         }
@@ -226,7 +229,7 @@ pub(super) fn lift_one(
                 .fields
                 .get(*n as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+                .ok_or_else(|| format!("field index {n} out of range"))?;
             e.ldfld(tok);
         }
         V::Ldsfld(n) => {
@@ -234,7 +237,7 @@ pub(super) fn lift_one(
                 .fields
                 .get(*n as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+                .ok_or_else(|| format!("field index {n} out of range"))?;
             e.ldsfld(tok);
         }
         V::Stsfld(n) => {
@@ -242,7 +245,7 @@ pub(super) fn lift_one(
                 .fields
                 .get(*n as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+                .ok_or_else(|| format!("field index {n} out of range"))?;
             e.stsfld(tok);
         }
         V::Stfld(n) => {
@@ -250,7 +253,7 @@ pub(super) fn lift_one(
                 .fields
                 .get(*n as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+                .ok_or_else(|| format!("field index {n} out of range"))?;
             e.stfld(tok);
         }
         V::Ldstr(n) => {
@@ -258,7 +261,7 @@ pub(super) fn lift_one(
                 .strings
                 .get(*n as usize)
                 .cloned()
-                .ok_or_else(|| Error::Deob(format!("vm: string index {n} out of range")))?;
+                .ok_or_else(|| format!("string index {n} out of range"))?;
             e.ldstr(s);
         }
         // Handled by `simple_opcode` above.

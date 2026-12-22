@@ -75,7 +75,7 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       `(a|b)−(a^b)→a&b`, `(a|b)−(a&b)→a^b` — regardless of operand order or nesting, and re-emits
       minimal IL. Every rewrite is a mod-2³² identity, sound on any matching code (no obfuscator
       cooperation assumed); only `int32`-like arguments and locals are lifted (types come from the
-      method signature the engine records on `Blocks::arg_types`), so `long`, native-int and float
+      method signature the engine records on `Blocks::argument_types`), so `long`, native-int and float
       arithmetic is never rewritten
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
@@ -174,32 +174,43 @@ Full strategies live under [`hao_deob::deobfuscators::protectors`](src/deobfusca
 `hao-deob` is both a library and a CLI:
 
 ```sh
-hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force]
-         [--no-cleanup] [--max-rounds <n>] [--dry-run]
-hao-deob --list                 # list available deobfuscators
+hao-deob <input> [-o <output>] [--only <name>]... [--force <name>]...
+         [--no-cleanup] [--max-rounds <n>] [--max-inflated-bytes <n>]
+         [--keep-debug-info] [--symbols <path>] [--dry-run]
+hao-deob --list                 # list the deobfuscators and engine steps
 hao-deob --help
 ```
 
-- `-o, --out <path>` — output file (default: `<input>.clean.<ext>`)
-- `--only <name>` — run only the named deobfuscator(s) (repeatable, case-insensitive)
-- `--symbols <path>` — restore original names from an hao-obf `symbols.map`
-- `--force` — run the selected deobfuscators even if they don't detect the module (for
-  samples whose marker was stripped)
-- `--no-cleanup` — skip the generic cleanup of every method (see below)
-- `--max-rounds <n>` — cap the detect→deobfuscate→cleanup re-runs (a hostile module can
-  keep changing; the default picks a sensible ceiling)
-- `--dry-run` — report detections and what each pass would do, without writing an output file
+- `-o, --out <path>`: output file (default: `<input>.clean.<ext>`)
+- `--only <name>`: run only the named deobfuscator or engine step instead of every
+  deobfuscator (repeatable, case-insensitive). A deobfuscator still runs only when it detects the
+  module; an engine step (`unpack`, `cflow`, `deadcode`, …) runs whatever the module is
+- `--force <name>`: run the named deobfuscator even if it doesn't detect the module, for a
+  sample whose marker was stripped (repeatable). The others still run on detection
+- `--no-cleanup`: skip the generic cleanup of every method (see below)
+- `--max-rounds <n>`: cap the detect, deobfuscate, cleanup rounds (default 8; a hostile module
+  can keep changing)
+- `--max-inflated-bytes <n>`: leave a packed module packed if its payload inflates past `<n>`
+  bytes (default 512 MiB)
+- `--keep-debug-info`: read `<input>.pdb`, keep the sequence points of the methods that
+  change, and write a `.pdb` beside the output
+- `--symbols <path>`: restore original names from a symbols map
+- `--dry-run`: run everything and report it, without writing any file
 
 ```sh
 hao-deob Protected.dll -o Clean.dll
-hao-deob Stripped.exe --only ConfuserEx --force
+hao-deob Stripped.exe --force ConfuserEx
+hao-deob Flattened.dll --only unflatten --only cflow --no-cleanup
+hao-deob Debug.dll --keep-debug-info -o Clean.dll
 hao-deob Obfuscated.dll --symbols symbols.map -o Clean.dll
 ```
 
-The engine cleanup (control-flow simplification, inlining, constant folding) runs after any
-matching deobfuscator, over every method, by default. `--no-cleanup` (or
-`Pipeline::cleanup(false)` in the library) turns it off, so only what the selected deobfuscators
-touch changes.
+Each round runs the deobfuscators that detect the module, then the generic cleanup
+(control-flow simplification, inlining, constant folding) of every method, protected or not.
+`--no-cleanup` (or `Pipeline::cleanup(false)` in the library) turns the cleanup off, so only
+what the selected deobfuscators touch changes. What ran is printed as it happens: detections,
+unpacked layers, decrypted strings, devirtualized methods, and anything left alone with the
+reason.
 
 ## Usage (library)
 

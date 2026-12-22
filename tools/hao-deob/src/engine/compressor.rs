@@ -58,6 +58,28 @@ pub enum UnpackOutcome {
     },
 }
 
+impl UnpackOutcome {
+    /// Whether the module was unpacked, or [`Error::Unpack`]
+    /// for a loader stub whose payload could not be recovered.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    /// use hao_deob::engine::compressor::unpack_with_limit;
+    ///
+    /// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let unpacked = unpack_with_limit(&mut module, 1 << 20).into_result()?;
+    /// assert!(!unpacked, "not a loader stub");
+    /// # Ok::<(), hao_deob::Error>(())
+    /// ```
+    pub fn into_result(self) -> crate::Result<bool> {
+        match self {
+            UnpackOutcome::NotPacked => Ok(false),
+            UnpackOutcome::Unpacked => Ok(true),
+            UnpackOutcome::Unreadable { reason } => Err(crate::Error::Unpack { reason }),
+        }
+    }
+}
+
 /// What [`unpack_all_with_limit`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -203,7 +225,7 @@ fn raw_inflate(data: &[u8], max_bytes: usize) -> std::result::Result<Vec<u8>, St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hao::prelude::*;
 
@@ -360,5 +382,38 @@ mod tests {
         assert!(report.unreadable.is_some());
         assert!(is_loader_stub(&stub), "the module is untouched");
         assert!(!unpack(&mut stub));
+    }
+
+    /// A loader stub whose payload is the module `inner_name`, packed the way
+    /// the stub's own code unpacks it.
+    pub(crate) fn packed_module(inner_name: &str) -> Module {
+        use std::io::Write;
+        let inner = Module::new(inner_name, ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&inner.write().unwrap()).unwrap();
+        let deflated = encoder.finish().unwrap();
+        let mut stub = loader_stub(TargetRuntime::NetCore(9), SystemReflectionType::MethodBase);
+        let (resource, keystream) = recognize(&stub).unwrap();
+        stub.add_embedded_resource(
+            resource,
+            ManifestResourceFlags::Private,
+            keystream.decrypt(&deflated),
+        );
+        stub
+    }
+
+    #[test]
+    fn a_readable_payload_replaces_the_stub() {
+        let mut module = packed_module("Inner");
+        let capped = unpack_with_limit(&mut module, 16);
+        assert!(
+            matches!(capped, UnpackOutcome::Unreadable { .. }),
+            "{capped:?}"
+        );
+        assert!(unpack_with_limit(&mut module, 16).into_result().is_err());
+        assert!(is_loader_stub(&module), "left packed");
+        assert!(unpack(&mut module));
+        assert_eq!(module.module.get().name, "Inner.dll");
     }
 }

@@ -76,13 +76,13 @@ fn internal_static_class(module: &mut Module) -> Entry<TypeDef> {
 /// its callers here are redirected, but the method stays.
 #[test]
 fn keeps_an_externally_visible_accessor() {
-    let (module, use_m) = module_with_static_field_getter();
+    let (mut module, use_m) = module_with_static_field_getter();
     let holder = use_m.get().declaring_type.upgrade().unwrap();
     {
         let mut td = holder.get_mut();
         td.flags = (td.flags & !TypeAttributes::VisibilityMask) | TypeAttributes::Public;
     }
-    assert!(inline_forwarders(&module) >= 1);
+    assert!(inline_forwarders(&mut module) >= 1);
     assert!(method_named(&module, "get_0"), "public API is kept");
     assert_valid(&module);
 }
@@ -93,8 +93,8 @@ fn method_named(module: &Module, name: &str) -> bool {
 
 #[test]
 fn inlines_and_removes_static_field_getter() {
-    let (module, use_m) = module_with_static_field_getter();
-    assert!(inline_forwarders(&module) >= 1);
+    let (mut module, use_m) = module_with_static_field_getter();
+    assert!(inline_forwarders(&mut module) >= 1);
     // The call became a direct `ldsfld F`.
     let body = use_m.get().body.clone().unwrap();
     assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld));
@@ -137,7 +137,7 @@ fn inlines_and_removes_static_field_setter() {
             }),
         ),
     );
-    assert!(inline_forwarders(&module) >= 1);
+    assert!(inline_forwarders(&mut module) >= 1);
     let body = caller.get().body.clone().unwrap();
     assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Stsfld));
     assert!(!body.instructions.iter().any(|i| i.is_call()));
@@ -187,7 +187,7 @@ fn keeps_a_property_accessor_its_property_still_names() {
         ),
     );
 
-    assert!(inline_forwarders(&module) >= 1);
+    assert!(inline_forwarders(&mut module) >= 1);
     assert!(method_named(&module, "set_Value"));
     assert_valid(&module);
 }
@@ -198,7 +198,7 @@ fn keeps_user_method_that_becomes_a_field_access_after_inlining() {
     // `ldsfld F; ret` once the proxy is inlined — but it was *not* a field
     // accessor before inlining, so it must not be mistaken for a proxy and
     // removed, even though it ends up unreferenced.
-    let (module, _use_m) = module_with_static_field_getter();
+    let (mut module, _use_m) = module_with_static_field_getter();
     let holder = module
         .all_types()
         .into_iter()
@@ -219,7 +219,7 @@ fn keeps_user_method_that_becomes_a_field_access_after_inlining() {
             }),
         ),
     );
-    inline_forwarders(&module);
+    inline_forwarders(&mut module);
     assert!(
         method_named(&module, "Wrap"),
         "a method that merely becomes thin is kept"
@@ -283,7 +283,7 @@ fn inlines_instance_thin_forwarder() {
         })),
     );
 
-    assert_eq!(inline_forwarders(&module), 1);
+    assert_eq!(inline_forwarders(&mut module), 1);
     assert_eq!(first_call_target(&caller).as_deref(), Some("Target"));
     assert_valid(&module);
 }
@@ -324,7 +324,7 @@ fn leaves_virtual_forwarder_alone() {
         })),
     );
     assert!(forwarder_target(&vfwd).is_none());
-    assert_eq!(inline_forwarders(&module), 0);
+    assert_eq!(inline_forwarders(&mut module), 0);
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn inlines_static_delegate_dispatch() {
         })),
     );
 
-    assert_eq!(inline_forwarders(&module), 1);
+    assert_eq!(inline_forwarders(&mut module), 1);
     assert_eq!(first_call_target(&caller).as_deref(), Some("Target"));
     // The field load is gone; the call is now static.
     let body = caller.get().body.clone().unwrap();
@@ -494,7 +494,7 @@ fn leaves_non_cctor_delegate_binding_alone() {
         })),
     );
 
-    assert_eq!(inline_forwarders(&module), 0);
+    assert_eq!(inline_forwarders(&mut module), 0);
     // The dispatch is untouched: the field load and the Invoke remain.
     let body = caller.get().body.clone().unwrap();
     assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld));

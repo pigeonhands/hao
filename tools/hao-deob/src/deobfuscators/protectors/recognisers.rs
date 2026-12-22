@@ -15,15 +15,67 @@ use crate::deobfuscators::group::generic_engine;
 use crate::detect;
 use crate::prelude::*;
 
-/// A metadata-fingerprinted [`Deobfuscator`]: detection from a marker, plus an
-/// `action` run on a match. Obfuscators whose strings are a pure static decrypter
-/// (Xenocode, Phoenix, Dotfuscator) use `run_generic`, which the VM-based
-/// constant fold reverses by executing the decrypter; the rest are identify-only
-/// (`identify_only`) until they gain real undo work.
+/// A [`Deobfuscator`] that recognizes a protector by a metadata fingerprint.
+///
+/// [`MarkerProtector::new`] makes one for a protector that leaves a marker
+/// type behind: it identifies the protector (a
+/// [`Detected`](ProgressEvent::Detected) event) and changes nothing, which is
+/// all a pipeline needs to tell its user what a module was protected with.
+/// The built-in [recognizers] are the same thing over other fingerprints.
+///
+/// ```
+/// use hao::prelude::*;
+/// use hao_deob::{Detection, MarkerProtector, Pipeline};
+///
+/// let acme = || MarkerProtector::new("Acme", &["Acme.ProtectedByAcmeAttribute"]);
+///
+/// let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// assert!(Pipeline::new().with(acme()).detect(&module).is_empty());
+///
+/// module.add_static_class("Acme", "ProtectedByAcmeAttribute")?;
+/// let found = Pipeline::new().with(acme()).detect(&module);
+/// assert_eq!(found[0].name, "Acme");
+/// assert_eq!(found[0].confidence, Detection::Certain);
+/// # Ok::<(), hao_deob::Error>(())
+/// ```
 pub struct MarkerProtector {
     name: &'static str,
-    detect: fn(&Module) -> Detection,
-    action: fn(&mut Module, &mut dyn Progress) -> Result<bool>,
+    fingerprint: Fingerprint,
+    action: Action,
+}
+
+/// How a [`MarkerProtector`] recognizes its protector.
+enum Fingerprint {
+    /// A type with one of these full names, defined in the module or applied
+    /// to it or its assembly as a custom attribute.
+    MarkerTypes(&'static [&'static str]),
+    /// Any other check of the metadata.
+    Check(fn(&Module) -> Detection),
+}
+
+/// What a [`MarkerProtector`] does to a module it recognizes.
+#[derive(Clone, Copy)]
+enum Action {
+    /// Nothing: the detection is the finding.
+    IdentifyOnly,
+    /// The shared [`generic_engine`], for a protector whose strings are a
+    /// pure static decrypter the engine reverses by executing it.
+    GenericEngine,
+}
+
+impl MarkerProtector {
+    /// A recognizer named `name` for a protector that marks its output with
+    /// a type: a module is [`Certain`](Detection::Certain)ly its output when
+    /// it defines a type whose full name (`Namespace.Name`) is one of
+    /// `marker_type_names`, or when the module or its assembly carries a
+    /// custom attribute of such a type. It identifies and changes nothing.
+    pub fn new(name: &'static str, marker_type_names: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            fingerprint: Fingerprint::MarkerTypes(marker_type_names),
+            action: Action::IdentifyOnly,
+        }
+    }
 }
 
 impl Deobfuscator for MarkerProtector {
@@ -32,11 +84,31 @@ impl Deobfuscator for MarkerProtector {
     }
 
     fn detect(&self, module: &Module) -> Detection {
-        (self.detect)(module)
+        match self.fingerprint {
+            Fingerprint::MarkerTypes(names) => certain_if(names.iter().any(|name| {
+                detect::has_type_with_full_name(module, name)
+                    || detect::has_marker_attribute(module, name)
+            })),
+            Fingerprint::Check(check) => check(module),
+        }
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        (self.action)(module, progress)
+        self.deobfuscate_with_options(module, &RunOptions::default(), progress)
+    }
+
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
+        match self.action {
+            Action::IdentifyOnly => Ok(false),
+            Action::GenericEngine => {
+                generic_engine().deobfuscate_with_options(module, options, progress)
+            }
+        }
     }
 }
 
@@ -44,58 +116,46 @@ impl Deobfuscator for MarkerProtector {
 pub fn recognizers() -> Vec<Box<dyn Deobfuscator>> {
     RECOGNIZERS
         .iter()
-        .map(|&(name, detect, action)| {
+        .map(|&(name, check, action)| {
             Box::new(MarkerProtector {
                 name,
-                detect,
+                fingerprint: Fingerprint::Check(check),
                 action,
             }) as Box<dyn Deobfuscator>
         })
         .collect()
 }
 
-/// Identify-only: no protector-specific passes (the pipeline's engine cleanup
-/// still runs afterwards). The detection itself is surfaced as a `Detected` event.
-fn identify_only(_module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
-    Ok(false)
-}
+type Recognizer = (&'static str, fn(&Module) -> Detection, Action);
 
-/// Runs the shared [`generic_engine`] — for protectors whose strings are a pure
-/// static decrypter the engine reverses by executing it (Xenocode, Phoenix,
-/// Dotfuscator).
-fn run_generic(module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-    generic_engine().deobfuscate(module, progress)
-}
-
-type Recognizer = (
-    &'static str,
-    fn(&Module) -> Detection,
-    fn(&mut Module, &mut dyn Progress) -> Result<bool>,
-);
+/// Identify-only: the pipeline's cleanup still runs afterwards.
+const IDENTIFY_ONLY: Action = Action::IdentifyOnly;
+/// Pure static string decrypters, which the generic engine reverses.
+const RUN_GENERIC: Action = Action::GenericEngine;
 
 // Protectors with a self-contained (or field-RVA / embedded-resource keyed)
 // string decrypter the VM can execute have graduated to their own modules —
 // `confuserex`, `haoobf`, `agile_net`, `babel` — alongside the pure static
-// decrypters reversed directly by `run_generic` below. The remaining entries are
+// decrypters reversed directly by `RUN_GENERIC` below. The remaining entries are
 // identify-only; each `// needs:` note says what capability a real deobfuscator
 // would require (not yet modelled by the VM).
 const RECOGNIZERS: &[Recognizer] = &[
     // needs: a deeper IL fingerprint, then control-flow/string passes.
-    ("CodeVeil", codeveil, identify_only),
+    ("CodeVeil", codeveil, IDENTIFY_ONLY),
     // needs: DES/Deflate over an embedded resource + the assembly PublicKeyToken.
-    ("CryptoObfuscator", crypto_obfuscator, identify_only),
+    ("CryptoObfuscator", crypto_obfuscator, IDENTIFY_ONLY),
     // Pure static string decrypters — the generic passes reverse them.
-    ("Dotfuscator", dotfuscator, run_generic),
+    ("Dotfuscator", dotfuscator, RUN_GENERIC),
     // needs: a PKT-keyed RC4 resource reached through delegate `Invoke` dispatch.
-    ("Goliath.NET", goliath_net, identify_only),
-    ("Phoenix Protector", phoenix, run_generic),
+    ("Goliath.NET", goliath_net, IDENTIFY_ONLY),
+    ("Phoenix Protector", phoenix, RUN_GENERIC),
     // needs: the per-call delegate-field token + zip/DES/AES resource decryption.
-    ("SmartAssembly", smart_assembly, identify_only),
+    ("SmartAssembly", smart_assembly, IDENTIFY_ONLY),
     // needs: 3DES + QuickLZ over a field-RVA blob (XOR-only variants are closer).
-    ("Spices.NET", spices_net, identify_only),
+    ("Spices.NET", spices_net, IDENTIFY_ONLY),
     // needs: VM-resource decryption of its packed VM payload.
-    ("VirtualGuard", virtual_guard, identify_only),
-    ("Xenocode", xenocode, run_generic),
+    ("VirtualGuard", virtual_guard, IDENTIFY_ONLY),
+    ("Xenocode", xenocode, RUN_GENERIC),
 ];
 
 fn certain_if(hit: bool) -> Detection {

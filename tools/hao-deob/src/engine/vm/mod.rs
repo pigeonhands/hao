@@ -58,9 +58,10 @@ use self::isa::{OperandCipher, TagPermutation};
 use self::lift::lift;
 use self::recognize::{find_interpreter, find_stubs, is_run_shape, sig_is_object, Interpreter};
 use self::tables::{classify_elem, recover_tables, ElemKind};
-use crate::engine::blocks::method_arg_types;
+use crate::engine::blocks::method_argument_types;
 use crate::engine::il_shape::{is_i4, loaded_arg, loaded_local, stored_local};
 use crate::engine::keystream::Lcg;
+use crate::engine::names::method_full_name;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::signature::TypeSig;
@@ -90,12 +91,22 @@ struct VmTables {
 }
 
 /// Devirtualizes every method a VM protection virtualized, restoring the
-/// original CIL onto each stub. A no-op (returns 0) on a module with no VM
-/// interpreter ([`present`]). The dead interpreter type is left in place
-/// ([`remove_interpreter`] drops it). A method that can't be decoded or lifted
-/// keeps its stub (see [`devirtualize_reporting`]).
+/// original CIL onto each stub, and returns how many. A no-op (returns 0) on a
+/// module with no VM interpreter ([`present`]). The dead interpreter type is
+/// left in place ([`remove_interpreter`] drops it).
+///
+/// Fails with [`Error::Devirtualize`] when a method can't be decoded or
+/// lifted. That method keeps its stub and every other one is still lifted;
+/// [`devirtualize_reporting`] lists them all instead of failing.
 pub fn devirtualize(module: &mut Module) -> Result<usize> {
-    Ok(devirtualize_reporting(module).lifted)
+    let report = devirtualize_reporting(module);
+    match report.skipped.first() {
+        Some((method, reason)) => Err(Error::Devirtualize {
+            method: method_full_name(method),
+            reason: reason.clone(),
+        }),
+        None => Ok(report.lifted),
+    }
 }
 
 /// The [`ProgressEvent::Custom`] kind reported for a virtualized method that
@@ -185,7 +196,7 @@ fn lift_method(
     let (arg_types, returns_value) = {
         let method = method.get();
         (
-            method_arg_types(&method),
+            method_argument_types(&method),
             method.signature.ret != TypeSig::VOID,
         )
     };

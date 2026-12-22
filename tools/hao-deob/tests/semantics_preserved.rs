@@ -98,8 +98,8 @@ fn string_decryption_keeps_effects_and_environment_readers() {
         (effectful_call as fn() -> Module, "Effect.Program"),
         (environment_reader, "Env.Program"),
     ] {
-        let module = build();
-        assert_eq!(hao_deob::engine::constants::decrypt(&module), 0);
+        let mut module = build();
+        assert_eq!(hao_deob::engine::constants::decrypt(&mut module), 0);
         assert_eq!(callees(&module, class, "Main").len(), 2, "{class}");
     }
 }

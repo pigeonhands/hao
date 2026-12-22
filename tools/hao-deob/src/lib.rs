@@ -29,13 +29,16 @@ pub mod prelude;
 pub mod reflect;
 
 pub use deobfuscators::group::{
-    default_block_leaves, simplify_methods, simplify_methods_over, Group,
+    default_block_leaves, generic_engine, generic_engine_trusting, generic_leaves,
+    simplify_methods, simplify_methods_over, simplify_methods_reporting, Group, DEFAULT_MAX_ROUNDS,
+    DUPLICATE_MEMBER_EVENT, ROUND_LIMIT_EVENT,
 };
-pub use deobfuscators::protectors::{AgileNet, Babel, ConfuserEx, HaoObf};
-pub use deobfuscators::{BlockInputs, Deobfuscator};
+pub use deobfuscators::protectors::{AgileNet, Babel, ConfuserEx, HaoObf, MarkerProtector};
+pub use deobfuscators::{BlockInputs, Deobfuscator, RunOptions};
 pub use engine::deadcode::remove_unreachable_types;
 pub use engine::rename::{rename_back, SymbolMap, SymbolRename};
 pub use error::{Error, Result};
 pub use pipeline::{
-    deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent, ProgressEventValue,
+    builtins, deobfuscate, Detection, DetectionResult, NoProgress, Pipeline, PipelineOutcome,
+    PipelineReport, Progress, ProgressEvent, ProgressEventValue,
 };

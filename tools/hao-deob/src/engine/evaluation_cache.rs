@@ -7,6 +7,7 @@ use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::MethodBody;
 use hao_vm::VmString;
 
+use crate::engine::body_versions::{BodyVersions, Stamp};
 use crate::engine::callees::Reachable;
 use crate::engine::value::Value;
 
@@ -48,18 +49,34 @@ impl ArgumentKey {
     }
 }
 
-/// One evaluation's result, with the bodies it was computed from.
+/// One evaluation's result, with what it takes to tell it is still good.
 struct Evaluation {
-    bodies: Vec<(Entry<Method>, Option<MethodBody>)>,
+    computed_from: ComputedFrom,
     result: Option<Value>,
+}
+
+/// The bodies an evaluation could enter, as they were when it ran.
+enum ComputedFrom {
+    /// Copies of the bodies, compared against the methods' bodies as they are.
+    Bodies(Vec<(Entry<Method>, Option<MethodBody>)>),
+    /// The methods, and when the evaluation ran by a count of body rewrites.
+    Versions(Vec<Entry<Method>>, Stamp),
 }
 
 impl Evaluation {
     /// Whether every body the evaluation could enter is still what it was.
-    fn is_current(&self) -> bool {
-        self.bodies
-            .iter()
-            .all(|(method, body)| method.get().body == *body)
+    /// An evaluation stamped by a count of rewrites is checked against
+    /// `versions`, which must be that count.
+    fn is_current(&self, versions: Option<&BodyVersions>) -> bool {
+        match (&self.computed_from, versions) {
+            (ComputedFrom::Bodies(bodies), _) => bodies
+                .iter()
+                .all(|(method, body)| method.get().body == *body),
+            (ComputedFrom::Versions(methods, stamp), Some(versions)) => {
+                versions.unchanged_since(*stamp, methods)
+            }
+            (ComputedFrom::Versions(..), None) => false,
+        }
     }
 }
 
@@ -67,9 +84,11 @@ impl Evaluation {
 /// constant arguments.
 ///
 /// Such a result depends on the arguments and on the bodies the run may enter
-/// ([`Reachable`]), so each is stored with a copy of those bodies and used only
-/// while they compare equal. A run that could enter a body not known up front (a
-/// virtual call on an in-module object) is never stored.
+/// ([`Reachable`]), so each is stored with those methods and used only while
+/// their bodies are unchanged: by a count of body rewrites ([`BodyVersions`])
+/// when the caller keeps one, else by comparing against a copy of the bodies.
+/// A run that could enter a body not known up front (a virtual call on an
+/// in-module object) is never stored.
 #[derive(Default)]
 pub(crate) struct EvaluationCache {
     #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
@@ -78,11 +97,13 @@ pub(crate) struct EvaluationCache {
 
 impl EvaluationCache {
     /// The result of `evaluate`, which evaluates `method` with `args`: the stored
-    /// one if it is still current.
+    /// one if it is still current. `versions` is the count of body rewrites
+    /// kept by whoever is rewriting the module, if someone is.
     pub(crate) fn get_or_evaluate(
         &mut self,
         method: &Entry<Method>,
         args: &[Value],
+        versions: Option<&BodyVersions>,
         evaluate: impl FnOnce() -> Option<Value>,
     ) -> Option<Value> {
         let Some(arguments) = args.iter().map(ArgumentKey::of).collect::<Option<Vec<_>>>() else {
@@ -90,25 +111,33 @@ impl EvaluationCache {
         };
         let key = (method.clone(), arguments);
         if let Some(evaluation) = self.evaluations.get(&key) {
-            if evaluation.is_current() {
+            if evaluation.is_current(versions) {
                 return evaluation.result.clone();
             }
         }
         let result = evaluate();
         match Reachable::from(method) {
             Some(reachable) if !reachable.may_enter_unnamed_methods() => {
-                let bodies = reachable
-                    .methods
-                    .into_iter()
-                    .map(|method| {
-                        let body = method.get().body.clone();
-                        (method, body)
-                    })
-                    .collect();
+                let computed_from = match versions {
+                    Some(versions) => ComputedFrom::Versions(
+                        reachable.methods.into_iter().collect(),
+                        versions.stamp(),
+                    ),
+                    None => ComputedFrom::Bodies(
+                        reachable
+                            .methods
+                            .into_iter()
+                            .map(|method| {
+                                let body = method.get().body.clone();
+                                (method, body)
+                            })
+                            .collect(),
+                    ),
+                };
                 self.evaluations.insert(
                     key,
                     Evaluation {
-                        bodies,
+                        computed_from,
                         result: result.clone(),
                     },
                 );
@@ -156,7 +185,7 @@ mod tests {
         let runs = Cell::new(0);
         let mut cache = EvaluationCache::default();
         let mut evaluate = |args: &[Value]| {
-            cache.get_or_evaluate(&caller, args, || {
+            cache.get_or_evaluate(&caller, args, None, || {
                 runs.set(runs.get() + 1);
                 Some(Value::I32(runs.get()))
             })
@@ -183,11 +212,34 @@ mod tests {
         let runs = Cell::new(0);
         let mut cache = EvaluationCache::default();
         for _ in 0..2 {
-            cache.get_or_evaluate(&caller, &[Value::Unknown], || {
+            cache.get_or_evaluate(&caller, &[Value::Unknown], None, || {
                 runs.set(runs.get() + 1);
                 None
             });
         }
         assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_count_of_rewrites_stands_in_for_comparing_bodies() {
+        let (_module, caller, callee) = caller_and_callee();
+        let versions = BodyVersions::new();
+        let runs = Cell::new(0);
+        let mut cache = EvaluationCache::default();
+        let mut evaluate = |versions: &BodyVersions| {
+            cache.get_or_evaluate(&caller, &[], Some(versions), || {
+                runs.set(runs.get() + 1);
+                Some(Value::I32(runs.get()))
+            })
+        };
+        assert_eq!(evaluate(&versions), Some(Value::I32(1)));
+        assert_eq!(evaluate(&versions), Some(Value::I32(1)), "repeated");
+        versions.note_changed(&callee);
+        assert_eq!(evaluate(&versions), Some(Value::I32(2)), "callee rewritten");
+        assert_eq!(
+            evaluate(&BodyVersions::new()),
+            Some(Value::I32(3)),
+            "another count knows nothing of this result"
+        );
     }
 }

@@ -5,7 +5,7 @@
 //! [`Reachable::from`] collects those bodies' methods, which is what a cached
 //! evaluation has to be checked against.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
@@ -75,16 +75,43 @@ impl Reachable {
 
     /// Records what `instruction` may enter, returning the method it names.
     fn note(&mut self, instruction: &Instruction) -> Option<Entry<Method>> {
-        self.may_dispatch |= matches!(
-            instruction.opcode,
-            OpCode::Callvirt | OpCode::Ldvirtftn | OpCode::Calli | OpCode::Constrained
-        );
+        let named = Named::by(instruction);
+        self.may_dispatch |= named.may_dispatch;
+        self.names_module_types |= named.names_module_types;
+        self.invokes_delegate |= named.invokes_delegate;
+        named.method
+    }
+}
+
+/// What one instruction lets an evaluation enter.
+pub(crate) struct Named {
+    /// The in-module method the instruction names.
+    pub(crate) method: Option<Entry<Method>>,
+    /// See [`Reachable::may_dispatch`].
+    pub(crate) may_dispatch: bool,
+    /// See [`Reachable::names_module_types`].
+    names_module_types: bool,
+    /// See [`Reachable::invokes_delegate`].
+    invokes_delegate: bool,
+}
+
+impl Named {
+    pub(crate) fn by(instruction: &Instruction) -> Self {
+        let mut named = Named {
+            method: None,
+            may_dispatch: matches!(
+                instruction.opcode,
+                OpCode::Callvirt | OpCode::Ldvirtftn | OpCode::Calli | OpCode::Constrained
+            ),
+            names_module_types: false,
+            invokes_delegate: false,
+        };
         let Operand::Token(token) = &instruction.operand else {
-            return None;
+            return named;
         };
         let callee = interp::callee_method(token);
         if matches!(instruction.opcode, OpCode::Call | OpCode::Callvirt) {
-            self.invokes_delegate |= match &callee {
+            named.invokes_delegate = match &callee {
                 Some(callee) => is_delegate_method(callee),
                 // A delegate type of another assembly: its `Invoke` is the
                 // runtime's name for the call.
@@ -92,18 +119,19 @@ impl Reachable {
             };
         }
         match token {
-            MemberToken::TypeDef(_) | MemberToken::TypeSpec(_) => self.names_module_types = true,
+            MemberToken::TypeDef(_) | MemberToken::TypeSpec(_) => named.names_module_types = true,
             MemberToken::Method(_) | MemberToken::MemberRef(_) | MemberToken::MethodSpec(_) => {
                 if callee.is_none() {
-                    self.may_dispatch = true;
+                    named.may_dispatch = true;
                 }
                 // A generic instantiation may name an in-module type argument.
-                self.names_module_types |= instruction.opcode == OpCode::Newobj && callee.is_some()
+                named.names_module_types = instruction.opcode == OpCode::Newobj && callee.is_some()
                     || matches!(token, MemberToken::MethodSpec(_));
             }
             MemberToken::Field(_) | MemberToken::TypeRef(_) => {}
         }
-        callee
+        named.method = callee;
+        named
     }
 }
 
@@ -116,6 +144,77 @@ fn is_delegate_method(method: &Entry<Method>) -> bool {
             .declaring_type
             .upgrade()
             .is_some_and(|owner| owner.get().is_delegate())
+}
+
+/// Who may enter whom, over every body of a module: the edges
+/// [`Reachable::from`] follows, turned around.
+pub(crate) struct Callers {
+    /// For each method some body names, the methods whose bodies name it.
+    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity.
+    callers: HashMap<Entry<Method>, Vec<Entry<Method>>>,
+    /// The methods whose own body makes a call that isn't tied to the method
+    /// it names (see [`Reachable::may_dispatch`]).
+    dispatching: Vec<Entry<Method>>,
+}
+
+impl Callers {
+    /// Reads every body of `methods` once.
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn of(methods: &[Entry<Method>]) -> Self {
+        let mut callers: HashMap<Entry<Method>, Vec<Entry<Method>>> = HashMap::new();
+        let mut dispatching = Vec::new();
+        for method in methods {
+            let entry = method.get();
+            let Some(body) = entry.body.as_ref() else {
+                continue;
+            };
+            let mut dispatches = false;
+            for instruction in &body.instructions {
+                let named = Named::by(instruction);
+                dispatches |= named.may_dispatch;
+                if let Some(callee) = named.method {
+                    let callers = callers.entry(callee).or_default();
+                    if callers.last() != Some(method) {
+                        callers.push(method.clone());
+                    }
+                }
+            }
+            if dispatches {
+                dispatching.push(method.clone());
+            }
+        }
+        Callers {
+            callers,
+            dispatching,
+        }
+    }
+
+    /// The methods whose evaluation may enter one of `entered`: those
+    /// methods themselves, and whatever reaches them through any number of
+    /// bodies.
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn reaching<'a>(
+        &self,
+        entered: impl IntoIterator<Item = &'a Entry<Method>>,
+    ) -> HashSet<Entry<Method>> {
+        let mut reaching: HashSet<Entry<Method>> = entered.into_iter().cloned().collect();
+        let mut pending: Vec<Entry<Method>> = reaching.iter().cloned().collect();
+        while let Some(method) = pending.pop() {
+            for caller in self.callers.get(&method).into_iter().flatten() {
+                if reaching.insert(caller.clone()) {
+                    pending.push(caller.clone());
+                }
+            }
+        }
+        reaching
+    }
+
+    /// The methods whose evaluation may make a call that isn't tied to the
+    /// method it names.
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn reaching_a_dispatch(&self) -> HashSet<Entry<Method>> {
+        self.reaching(&self.dispatching)
+    }
 }
 
 /// The static in-module method with a body that `instruction` calls directly:

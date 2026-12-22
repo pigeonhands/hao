@@ -26,7 +26,7 @@ fn simp(build: impl FnOnce(&mut Emitter)) -> Vec<String> {
     let body = Emitter::build(build);
     let mut blocks = Blocks::from_body(&body)
         .unwrap()
-        .with_arg_types(vec![TypeSig::INT32; 4]);
+        .with_argument_types(vec![TypeSig::INT32; 4]);
     blocks.locals = vec![TypeSig::INT32; 4];
     simplify(&mut blocks);
     blocks
@@ -308,13 +308,15 @@ fn lifts_only_int32_leaves() {
         TypeSig::FLOAT64,
         TypeSig::Primitive(hao::dotnet::signature::PrimitiveType::I),
     ] {
-        let mut blocks = Blocks::from_body(&body).unwrap().with_arg_types(vec![arg]);
+        let mut blocks = Blocks::from_body(&body)
+            .unwrap()
+            .with_argument_types(vec![arg]);
         assert!(!simplify(&mut blocks));
     }
     let mut unknown = Blocks::from_body(&body).unwrap();
     assert!(!simplify(&mut unknown), "an untyped argument is not lifted");
     let mut int = Blocks::from_body(&body)
         .unwrap()
-        .with_arg_types(vec![TypeSig::INT32]);
+        .with_argument_types(vec![TypeSig::INT32]);
     assert!(simplify(&mut int));
 }

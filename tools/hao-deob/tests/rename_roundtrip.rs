@@ -62,7 +62,7 @@ fn restores_names_from_symbols_map() {
     assert!(find_type(&module, "Secret", "Thing").is_none());
 
     let map = SymbolMap::parse(&map_text);
-    let restored = rename_back(&module, &map);
+    let restored = rename_back(&mut module, &map);
     assert!(
         restored >= 3,
         "type + method + field restored, got {restored}"

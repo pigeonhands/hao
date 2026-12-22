@@ -31,9 +31,18 @@ impl Deobfuscator for Babel {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        self.deobfuscate_with_options(module, &RunOptions::default(), progress)
+    }
+
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
         // Executes the string decrypter over its literal arguments (and, once the
         // VM can read resources, the resource-keyed V2 forms too).
-        generic_engine().deobfuscate(module, progress)
+        generic_engine().deobfuscate_with_options(module, options, progress)
     }
 }
 

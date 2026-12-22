@@ -30,7 +30,7 @@
 //! `int32`-like argument or local, and `add`/`sub`/`mul`/`and`/`or`/`xor`/`neg`/
 //! `not`); any other instruction — `conv`, shifts, `div`/`rem`, `ldc.i8`, loads
 //! through a pointer, a call, a `long`/float/native-int leaf, an argument of a
-//! method whose signature isn't known ([`Blocks::arg_types`]) — bounds the
+//! method whose signature isn't known ([`Blocks::argument_types`]) — bounds the
 //! window, so every lifted value keeps `int32` semantics and no float sum is
 //! reordered.
 //!

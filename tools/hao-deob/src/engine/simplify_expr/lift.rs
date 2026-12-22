@@ -31,8 +31,7 @@ impl IntLeaves {
     pub(super) fn of(blocks: &Blocks) -> Self {
         Self {
             args: blocks
-                .arg_types
-                .as_deref()
+                .argument_types()
                 .unwrap_or_default()
                 .iter()
                 .map(is_int32_like)

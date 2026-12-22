@@ -39,13 +39,13 @@ pub fn has_type(module: &Module, namespace: &str, name: &str) -> bool {
     })
 }
 
-/// Whether any type's full name (`namespace.name`) contains `needle` — for
-/// obfuscators that inject recognizably-named runtime types.
-pub fn any_type_full_name_contains(module: &Module, needle: &str) -> bool {
+/// Whether the module defines a type whose full name (`namespace.name`) is
+/// `full_name`.
+pub fn has_type_with_full_name(module: &Module, full_name: &str) -> bool {
     module
         .all_types()
         .iter()
-        .any(|t| t.get().full_name().contains(needle))
+        .any(|t| t.get().full_name() == full_name)
 }
 
 /// Whether any type simple-name equals `name` (namespace-insensitive).
@@ -57,11 +57,6 @@ pub fn has_type_named(module: &Module, name: &str) -> bool {
 /// tell is an injected-namespace shape (e.g. Phoenix's `?…?` namespaces).
 pub fn any_type_namespace(module: &Module, pred: impl Fn(&str) -> bool) -> bool {
     module.all_types().iter().any(|t| pred(&t.get().namespace))
-}
-
-/// Whether the module's own name equals `name` (e.g. VirtualGuard's styled name).
-pub fn module_name_is(module: &Module, name: &str) -> bool {
-    module.module.get().name == name
 }
 
 /// Whether the module declares a manifest resource named `name`.

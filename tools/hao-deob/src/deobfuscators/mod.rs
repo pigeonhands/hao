@@ -28,8 +28,11 @@ use crate::Result;
 
 pub mod generic;
 pub mod group;
+mod options;
 pub mod protectors;
 pub(crate) mod simplify;
+
+pub use options::RunOptions;
 
 /// What the result of a [`deobfuscate_block`](Deobfuscator::deobfuscate_block)
 /// hook depends on, from narrowest to widest.
@@ -38,6 +41,7 @@ pub(crate) mod simplify;
 /// the same, so the engine's repeated rounds skip a method that settled until
 /// one of the inputs its hooks declare here changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum BlockInputs {
     /// Only the [`Blocks`] it is given. Also what a unit without a block hook
     /// declares.
@@ -67,8 +71,8 @@ pub enum BlockInputs {
 /// [`Group`](group::Group) combinator implements [`deobfuscate`](Self::deobfuscate)
 /// to drive its members through both phases.
 pub trait Deobfuscator {
-    /// A short human-readable name, e.g. `"ConfuserEx"`. Also the identity used to
-    /// dedup members in a [`Group`](group::Group).
+    /// A short human-readable name, e.g. `"ConfuserEx"`. Also the identity of a
+    /// member of a [`Group`](group::Group), which takes one member per name.
     fn name(&self) -> &str;
 
     /// How confidently this unit recognizes `module` as something it should act on.
@@ -89,6 +93,21 @@ pub trait Deobfuscator {
     /// block-scoped unit implements `deobfuscate_block` instead.
     fn deobfuscate(&mut self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
         Ok(false)
+    }
+
+    /// [`deobfuscate`](Self::deobfuscate) under the limits of the run it is
+    /// part of. A [`Pipeline`](crate::Pipeline) and a
+    /// [`Group`](group::Group) call this hook; the default ignores `options`
+    /// and calls [`deobfuscate`](Self::deobfuscate). Implement it in a unit
+    /// that one of the limits applies to, or that runs other units and has to
+    /// pass the limits on.
+    fn deobfuscate_with_options(
+        &mut self,
+        module: &mut Module,
+        _options: &RunOptions,
+        progress: &mut dyn Progress,
+    ) -> Result<bool> {
+        self.deobfuscate(module, progress)
     }
 
     /// Per-method, block-scoped undo work over the mutable block graph; returns

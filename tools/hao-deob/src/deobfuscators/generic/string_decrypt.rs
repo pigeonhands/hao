@@ -32,7 +32,7 @@ impl Deobfuscator for StringDecrypt {
 
 /// [`StringDecrypt`] for a known protector: the statics of the types
 /// `protector_type` accepts (its injected scaffolding) are folded even when
-/// public ([`constants::decrypt_trusting`]).
+/// public ([`constants::decrypt_trusting`]). Named `string-decrypt-trusting`.
 pub struct StringDecryptTrusting {
     /// Whether a type is the protector's own injected scaffolding.
     pub protector_type: fn(&TypeDef) -> bool,
@@ -40,7 +40,7 @@ pub struct StringDecryptTrusting {
 
 impl Deobfuscator for StringDecryptTrusting {
     fn name(&self) -> &str {
-        "string-decrypt"
+        "string-decrypt-trusting"
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
