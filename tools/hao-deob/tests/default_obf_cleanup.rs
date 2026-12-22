@@ -15,10 +15,14 @@ use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::pipeline::Protection;
 use hao_obf::{BuiltinProtection, Obfuscator};
-use hao_vm::{eval_with_statics, StaticStore, Value};
+use hao_vm::{Run, StaticStore, Value};
 
 fn eval_i32(body: &hao::dotnet::il::MethodBody, arg: i32) -> i32 {
-    match eval_with_statics(body, &[Value::I32(arg)], &mut StaticStore::new()) {
+    match Run::body(body)
+        .args(&[Value::I32(arg)])
+        .statics(&mut StaticStore::new())
+        .value()
+    {
         Some(Value::I32(n)) => n,
         other => panic!("expected an i32 result, got {other:?}"),
     }

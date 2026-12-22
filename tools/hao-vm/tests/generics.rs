@@ -489,7 +489,10 @@ fn each_instantiation_has_its_own_statics() {
         init_types: true,
         ..Default::default()
     };
-    let result = hao_vm::run_method_with_options(&entry, &[], &mut statics, opts);
+    let result = hao_vm::Run::method(&entry)
+        .statics(&mut statics)
+        .options(opts)
+        .value();
     assert_eq!(result, Some(Value::I32(12)));
     // Each instantiation's constructor ran once.
     assert_eq!(statics.get(&inits), Value::I32(2));
@@ -507,7 +510,10 @@ fn each_instantiation_has_its_own_statics() {
             }),
         ),
     );
-    let result = hao_vm::run_method_with_options(&sizes, &[], &mut statics, opts);
+    let result = hao_vm::Run::method(&sizes)
+        .statics(&mut statics)
+        .options(opts)
+        .value();
     assert_eq!(result, Some(Value::I32(804)));
     assert_eq!(statics.get(&inits), Value::I32(3));
     let field = guard.get().fields[0].clone();

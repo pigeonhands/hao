@@ -13,8 +13,8 @@ use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_vm::{
-    builtin_step, run_method, run_method_explained_with, run_method_with_options, ExternCall,
-    ExternHandler, ExternOutcome, Host, OnMissing, StaticStore, Value, Vm, VmError, VmOptions,
+    builtin_step, run_method, ExternCall, ExternHandler, ExternOutcome, Host, OnMissing, Run,
+    StaticStore, Value, Vm, VmError, VmOptions,
 };
 
 /// A module with `static int Add(int a, int b) => a + b;`, returning its method.
@@ -52,7 +52,11 @@ fn full_reproduces_the_plain_interpreter() {
         vm: Some(&vm),
         ..VmOptions::default()
     };
-    let full = run_method_with_options(&add, &args, &mut StaticStore::new(), opts);
+    let full = Run::method(&add)
+        .args(&args)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
 
     assert_eq!(plain, Some(Value::I32(8)));
     assert_eq!(
@@ -70,12 +74,11 @@ fn disabling_an_opcode_bails() {
         vm: Some(&vm),
         ..VmOptions::default()
     };
-    let got = run_method_with_options(
-        &add,
-        &[Value::I32(5), Value::I32(3)],
-        &mut StaticStore::new(),
-        opts,
-    );
+    let got = Run::method(&add)
+        .args(&[Value::I32(5), Value::I32(3)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     assert_eq!(got, None, "a disabled opcode must make the run bail");
 }
 
@@ -94,12 +97,11 @@ fn an_override_can_decorate_and_delegate() {
         vm: Some(&vm),
         ..VmOptions::default()
     };
-    let got = run_method_with_options(
-        &add,
-        &[Value::I32(5), Value::I32(3)],
-        &mut StaticStore::new(),
-        opts,
-    );
+    let got = Run::method(&add)
+        .args(&[Value::I32(5), Value::I32(3)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     assert_eq!(
         got,
         Some(Value::I32(8)),
@@ -151,7 +153,11 @@ fn sandbox_blocks_allocation_and_reports_it() {
         vm: Some(&vm),
         ..VmOptions::default()
     };
-    let err = run_method_explained_with(&alloc, &[], &mut StaticStore::new(), opts).unwrap_err();
+    let err = Run::method(&alloc)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained()
+        .unwrap_err();
     assert!(
         matches!(err, VmError::MissingCapability(OpCode::Newarr)),
         "sandboxed newarr must surface as MissingCapability, got {err:?}"
@@ -169,7 +175,11 @@ fn on_missing_bail_is_quiet() {
         on_missing: OnMissing::Bail,
         ..VmOptions::default()
     };
-    let err = run_method_explained_with(&alloc, &[], &mut StaticStore::new(), opts).unwrap_err();
+    let err = Run::method(&alloc)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained()
+        .unwrap_err();
     assert!(
         matches!(err, VmError::Unresolved(_)),
         "under Bail a disabled opcode is a quiet non-fold, got {err:?}"
@@ -186,12 +196,11 @@ fn inspect_observes_every_instruction() {
         vm: Some(&vm),
         ..VmOptions::default()
     };
-    let got = run_method_with_options(
-        &add,
-        &[Value::I32(5), Value::I32(3)],
-        &mut StaticStore::new(),
-        opts,
-    );
+    let got = Run::method(&add)
+        .args(&[Value::I32(5), Value::I32(3)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     assert_eq!(
         got,
         Some(Value::I32(8)),
@@ -266,7 +275,10 @@ fn extern_handler_resolves_a_pinvoke() {
         },
         ..VmOptions::default()
     };
-    let got = run_method_with_options(&caller, &[], &mut StaticStore::new(), opts);
+    let got = Run::method(&caller)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     assert_eq!(
         got,
         Some(Value::I32(43)),

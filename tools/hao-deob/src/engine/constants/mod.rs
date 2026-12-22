@@ -178,7 +178,11 @@ impl inline::CallResolver for DecrypterResolver<'_> {
             init_types: true,
             ..VmOptions::default()
         };
-        interp::eval_with_statics_options(body, args, &mut self.statics.borrow_mut(), opts)
+        interp::Run::body(body)
+            .args(args)
+            .statics(&mut self.statics.borrow_mut())
+            .options(opts)
+            .value()
     }
 
     fn may_resolve(&self, callee: &MemberToken) -> bool {

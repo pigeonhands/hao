@@ -74,7 +74,10 @@ pub(super) fn run_initializers(
             init_types: true,
             ..VmOptions::default()
         };
-        interp::run_method_with_options(cctor, &[], statics, opts);
+        interp::Run::method(cctor)
+            .statics(statics)
+            .options(opts)
+            .value();
         if !completion.completed.get() {
             taint(&owner, cctor);
         }

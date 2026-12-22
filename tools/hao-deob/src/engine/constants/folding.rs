@@ -59,8 +59,10 @@ pub(super) fn fold_readonly_static_scalars(
                         init_types: true,
                         ..VmOptions::default()
                     };
-                    if let Some(Value::I32(v)) =
-                        interp::eval_with_statics_options(&synthetic, &[], statics, opts)
+                    if let Some(Value::I32(v)) = interp::Run::body(&synthetic)
+                        .statics(statics)
+                        .options(opts)
+                        .value()
                     {
                         *insn = Instruction::ldc_i4(v);
                         changed = true;
@@ -132,8 +134,10 @@ pub(super) fn fold_static_array_reads(
                             init_types: true,
                             ..VmOptions::default()
                         };
-                        if let Some(Value::I32(v)) =
-                            interp::eval_with_statics_options(&synthetic, &[], statics, opts)
+                        if let Some(Value::I32(v)) = interp::Run::body(&synthetic)
+                            .statics(statics)
+                            .options(opts)
+                            .value()
                         {
                             code.splice(i..=i + 2, [Instruction::ldc_i4(v)]);
                             changed = true;

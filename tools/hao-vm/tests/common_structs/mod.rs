@@ -7,8 +7,8 @@ use hao::dotnet::il::{Emitter, Instruction, MemberToken, OpCode, Operand};
 use hao::prelude::well_known::{SystemType, WellKnownField, WellKnownMethod};
 use hao::prelude::*;
 use hao_vm::{
-    run_method_explained_with, run_method_reported_with, BclValue, DefaultIntrinsics, EnvProvider,
-    Host, StaticStore, Value, VmError, VmOptions, VmReport,
+    BclValue, DefaultIntrinsics, EnvProvider, Host, Run, StaticStore, Value, VmError, VmOptions,
+    VmReport,
 };
 
 pub struct Fixture {
@@ -65,7 +65,10 @@ impl Fixture {
         body: impl FnOnce(&mut Self, &mut Emitter),
     ) -> Result<Value, VmError> {
         let method = self.method_of(ret, vec![], body);
-        run_method_explained_with(&method, &[], &mut StaticStore::new(), VmOptions::default())
+        Run::method(&method)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained()
     }
 
     /// Runs `Entry` with `env` as the environment.
@@ -84,7 +87,10 @@ impl Fixture {
             },
             ..VmOptions::default()
         };
-        run_method_explained_with(&method, &[], &mut StaticStore::new(), opts)
+        Run::method(&method)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .explained()
     }
 
     /// Runs `Entry(args)`, reporting.
@@ -96,7 +102,11 @@ impl Fixture {
         body: impl FnOnce(&mut Self, &mut Emitter),
     ) -> (Option<Value>, VmReport) {
         let method = self.method_of(ret, params, body);
-        run_method_reported_with(&method, args, &mut StaticStore::new(), VmOptions::default())
+        Run::method(&method)
+            .args(args)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .reported()
             .unwrap()
     }
 }

@@ -7,9 +7,7 @@ use hao::dotnet::il::{Emitter, MethodBody, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, StringBuilderMethod, StringMethod, SystemType};
 use hao::prelude::*;
 use hao_vm::interp::eval;
-use hao_vm::{
-    run_method_explained_with, DefaultIntrinsics, EnvProvider, Host, StaticStore, Value, VmOptions,
-};
+use hao_vm::{DefaultIntrinsics, EnvProvider, Host, Run, StaticStore, Value, VmOptions};
 
 fn module() -> Module {
     Module::new("F", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -98,7 +96,13 @@ fn new_line_comes_from_the_environment() {
         Method::public_static("Lines", MethodSig::new_static(TypeSig::STRING, vec![]))
             .with_body(body),
     );
-    let run = |opts| run_method_explained_with(&method, &[], &mut StaticStore::new(), opts).ok();
+    let run = |opts| {
+        Run::method(&method)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .explained()
+            .ok()
+    };
     assert_eq!(run(VmOptions::default()), Some(Value::Str("a\n\n".into())));
     let windows = Windows;
     let opts = VmOptions {

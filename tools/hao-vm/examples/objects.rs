@@ -12,7 +12,7 @@
 use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_vm::{eval_with_statics, StaticStore, Value};
+use hao_vm::{Run, StaticStore, Value};
 
 fn main() {
     // public class Counter {
@@ -101,7 +101,7 @@ fn main() {
     };
 
     // In-module construction/calls run in the stateful mode.
-    let result = eval_with_statics(&caller, &[], &mut StaticStore::new());
+    let result = Run::body(&caller).statics(&mut StaticStore::new()).value();
     println!("new Counter(40); Inc(); Inc(); Get()  => {result:?}");
     assert_eq!(result, Some(Value::I32(42)));
 }

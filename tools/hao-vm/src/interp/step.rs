@@ -177,7 +177,6 @@ pub(super) fn builtin_step_inner(
             emu.push(Value::FieldRef(obj, field));
             pc + 1
         }
-        // `box`/`unbox.any` are identity in our (already-unboxed) value model.
         OpCode::Box => {
             boxing::box_value(insn, emu)?;
             pc + 1

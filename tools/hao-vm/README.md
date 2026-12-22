@@ -2,30 +2,49 @@
 
 [![crates.io](https://img.shields.io/crates/v/hao-vm.svg)](https://crates.io/crates/hao-vm) [![docs.rs](https://img.shields.io/docsrs/hao-vm)](https://docs.rs/hao-vm) [![license](https://img.shields.io/crates/l/hao-vm.svg)](https://github.com/pigeonhands/hao)
 
-A sandboxed static .NET IL evaluator built on [`hao`](../hao). It interprets a method
-body *without any runtime*: it never calls the real target, touches the real heap, or starts
-a thread. It exists to fold constants, resolve branch conditions, and run the self-contained
-decoders that obfuscators emit — so a `ldc.i4 id; call Decrypt` collapses to the string it
-returns, statically.
+Runs .NET method bodies without a runtime, built on [`hao`](../../core/hao). A `Run` interprets a
+method's IL on values you give it and hands back the value it returns, or says why it has
+none. Nothing of the target executes: there is no CLR, no JIT, no real heap and no thread, and
+by default no file, clock or native library is touched either. It exists to fold constants,
+resolve branch conditions, and run the self-contained decoders that obfuscators emit — so a
+`ldc.i4 id; call Decrypt` collapses to the string it returns, statically.
 
-It depends on nothing but `hao`, so it builds for `wasm32` and is reusable well beyond
-deobfuscation (const-eval, IL analysis, teaching).
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao_vm::{Run, Value, VmError};
 
-Two layers share one [`Value`] model:
+// int Triple(int x) => x * 6 / 2;
+let body = Emitter::build(|e| {
+    e.ldarg(0).ldc_i4(6).op(OpCode::Mul).ldc_i4(2).op(OpCode::Div).ret();
+});
 
-- **`emul`** — an *abstract* emulator over a model stack. One straight-line pass: it folds
-  arithmetic, bitwise/shift/conversion ops, comparisons, arrays and managed pointers, and
-  yields `Value::Unknown` for anything it can't resolve (a load, an unmodeled call). It never
-  follows control flow.
-- **`interp`** — a *bounded concrete* interpreter that **does** follow branches and loops
-  (under a step budget, so it always terminates) and can execute in-module static/generic
-  calls, **in-module object construction (`newobj`), instance-field access (`ldfld`/`stfld`)
-  and instance-method dispatch**, static fields, `RuntimeHelpers.InitializeArray` (FieldRVA
-  blobs), a modeled `MemoryStream`, `DeflateStream`/`GZipStream` decompression (`compression`
-  feature), and the pure `Encoding`/`Buffer` helpers.
+let args = [Value::I32(7)];
+assert_eq!(Run::body(&body).args(&args).value(), Some(Value::I32(21)));
 
-This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading or reflection,
-and it models only the BCL surface analysis needs.
+// A value the run needs but doesn't know is never guessed.
+let unknown = [Value::Unknown];
+assert!(matches!(
+    Run::body(&body).args(&unknown).explained(),
+    Err(VmError::Unresolved(_))
+));
+```
+
+The interpreter (`interp`) follows branches, loops and calls into the module's own methods,
+including virtual, interface, generic and delegate calls. It models objects, structs, arrays,
+pointers, static fields, boxing and exception handling, and answers for the BCL through
+replaceable intrinsics: strings, numbers, collections, LINQ, streams, `Type` objects, tasks
+and more. The sections below go through each. Under it sits the emulator (`emul`): the machine
+state of one frame, usable on its own to fold a straight-line run of instructions. Both share
+one [`Value`] model.
+
+It is not a conformant CLR. There is no garbage collector, finalizer or second thread,
+reflection goes as far as `Type` objects and their members' names, and the BCL is modeled
+member by member: a call nothing models yields `Value::Unknown` and is listed in the run's
+report.
+
+Beyond `hao` it depends on `rust_decimal` (for `System.Decimal`), and on `flate2`, the
+RustCrypto hashes, `native` and `facet` only under their [features](#features). Every default
+dependency is pure Rust, so it builds for `wasm32` (without `std-fs`).
 
 Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
 (`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
@@ -35,13 +54,13 @@ length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host), and a cum
 budget (`heap_bytes`, 256 MiB by default) charged by every array, `localloc` block, string,
 builder and collection the run makes (so a string doubled in a loop, `PadLeft(int.MaxValue)` or
 an array allocated per iteration stops the run instead of exhausting memory; the total is in
-`VmReport::heap_bytes`). When a run bails on a
-limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` naming which one —
+`VmReport::heap_bytes`). When a run stops on a
+limit, `Run::explained` returns `VmError::LimitExceeded(Limit)` naming which one —
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-Every ECMA-335 opcode is modeled; an opcode the VM doesn't know stops the run, and the
-`*_explained` entry points return `VmError::NotModeled` naming it. `jmp` runs its target with the
+Every ECMA-335 opcode is modeled; an opcode the VM doesn't know stops the run, and
+`Run::explained` returns `VmError::NotModeled` naming it. `jmp` runs its target with the
 frame's arguments, `ckfinite` throws on NaN and infinity, and `break` and `no.` change nothing
 (a debugger hook sees a `break` as it sees every instruction).
 A TypedReference (`__makeref`) holds a pointer and its type: `refanyval` gives the pointer
@@ -57,48 +76,11 @@ BCL methods have no IL to run, so the run's intrinsics handler answers for them 
 2000-01-01T00:00:00Z on a machine set to UTC, `Guid.NewGuid()` counts up from
 `00000000-0000-4000-8000-000000000001`) and nothing reads files.
 
-## Abstract emulation — fold a straight-line run
-
-Seed the known arguments, emulate each instruction, and read the top of the model stack.
-Anything that isn't fully known stays `Unknown` and poisons whatever consumes it.
-
-```rust
-use hao::dotnet::il::{Emitter, OpCode};
-use hao_vm::{Emulator, Value};
-
-// arg0 * 10 + 5, with arg0 known to be 4
-let body = Emitter::build(|e| {
-    e.ldarg(0);
-    e.ldc_i4(10);
-    e.op(OpCode::Mul);
-    e.ldc_i4(5);
-    e.op(OpCode::Add);
-    e.ret();
-});
-
-let mut emu = Emulator::new(1, 0); // 1 argument, 0 locals
-emu.set_arg(0, Value::I32(4));
-for insn in &body.instructions {
-    if insn.opcode == OpCode::Ret {
-        break;
-    }
-    emu.emulate(insn);
-}
-assert_eq!(emu.peek(), Value::I32(45));
-```
-
-An operation that faults on its known operands (an integer division by zero, a checked overflow
-or out-of-range `conv.ovf`, an unchecked float conversion whose result ECMA-335 leaves
-unspecified) is declined: `emulate` pushes `Unknown`. `try_emulate` returns the `Fault` instead,
-which is how the interpreter throws `DivideByZeroException` or `OverflowException`. Native
-integers are 64-bit (`conv.i` gives an `I64`), and an `int32` combined with one is widened first,
-as the JIT does. `float32` results are rounded to `float32`.
-
 ## Concrete interpretation — run a whole method
 
-[`eval`] runs a side-effect-free method with concrete arguments and returns the value it
-produces, following branches and loops. It returns `None` if the method isn't interpretable,
-needs an argument that isn't known, or exceeds the step budget.
+[`eval`] runs a method body with concrete arguments and returns the value it produces,
+following branches and loops. It returns `None` if the body reads or writes a static field
+(it has no store; see [`Run`] below), needs a value that isn't known, or exceeds a limit.
 
 ```rust
 use hao::dotnet::il::{Emitter, OpCode};
@@ -155,7 +137,7 @@ assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 [`Run`] is the configurable form: a target (`Run::method` or `Run::body`), then any of `args`,
 `instantiation`, `statics` and `options`, then how to end. `value()` gives the value or `None`,
 `explained()` the value or a `VmError` saying why there is none, and `reported()` the value with
-the full `VmReport`. `eval`, `run_method` and their `_with` forms are shorthands for it.
+the full `VmReport`. `eval` and `run_method` are shorthands for a run with only arguments.
 
 A run that stops says where. `VmReport::stop` is the first instruction that couldn't be
 interpreted, in the innermost frame: a branch on a value that isn't known, or a call the model
@@ -188,6 +170,43 @@ assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
 A value that isn't known doesn't stop a run by itself. An unmodeled call's result, or an
 in-module method's result that isn't known, is pushed as `Unknown`, and the run goes on until
 something depends on it: a branch on it, an index from it, a call it is the receiver of.
+
+## Abstract emulation — fold a straight-line run
+
+Seed the known arguments, emulate each instruction, and read the top of the model stack.
+Anything that isn't fully known stays `Unknown` and poisons whatever consumes it.
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao_vm::{Emulator, Value};
+
+// arg0 * 10 + 5, with arg0 known to be 4
+let body = Emitter::build(|e| {
+    e.ldarg(0);
+    e.ldc_i4(10);
+    e.op(OpCode::Mul);
+    e.ldc_i4(5);
+    e.op(OpCode::Add);
+    e.ret();
+});
+
+let mut emu = Emulator::new(1, 0); // 1 argument, 0 locals
+emu.set_arg(0, Value::I32(4));
+for insn in &body.instructions {
+    if insn.opcode == OpCode::Ret {
+        break;
+    }
+    emu.emulate(insn);
+}
+assert_eq!(emu.peek(), Value::I32(45));
+```
+
+An operation that faults on its known operands (an integer division by zero, a checked overflow
+or out-of-range `conv.ovf`, an unchecked float conversion whose result ECMA-335 leaves
+unspecified) is declined: `emulate` pushes `Unknown`. `try_emulate` returns the `Fault` instead,
+which is how the interpreter throws `DivideByZeroException` or `OverflowException`. Native
+integers are 64-bit (`conv.i` gives an `I64`), and an `int32` combined with one is widened first,
+as the JIT does. `float32` results are rounded to `float32`.
 
 ## Strict pure evaluation
 
@@ -260,7 +279,7 @@ to keep a static write, so whatever its purity it gives no value, and reports
 A `Vm` decides, per opcode, how a run handles it, and you install it through
 `VmOptions::vm` (the default, `None`, is the plain interpreter — every opcode enabled). This
 makes sandboxing *structural*: disable the opcodes untrusted IL must not use and it
-physically cannot reach them — no after-the-fact limit knob to get wrong. Three presets start a
+cannot reach them. Three presets start a
 `Vm`:
 
 - `Vm::full()` enables every opcode; take some away with `disable`.
@@ -277,7 +296,7 @@ Disabling one opcode:
 
 ```rust
 use hao::dotnet::il::{Emitter, OpCode};
-use hao_vm::{eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+use hao_vm::{Run, Value, Vm, VmError, VmOptions};
 
 // int Double(int x) => x * 2;
 let body = Emitter::build(|e| {
@@ -290,12 +309,41 @@ let body = Emitter::build(|e| {
 let vm = Vm::full().disable(OpCode::Mul);
 let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
 // The run can't take the `mul`, so it folds nothing (and records the opcode in
-// VmReport::missing). The OnMissing policy on VmOptions chooses whether the
-// `*_explained` entry surfaces it as VmError::MissingCapability or bails quietly.
-assert_eq!(
-    eval_with_statics_options(&body, &[Value::I32(21)], &mut StaticStore::new(), opts),
-    None,
-);
+// VmReport::missing). The OnMissing policy on VmOptions chooses whether
+// `Run::explained` surfaces it as VmError::MissingCapability or bails quietly.
+let args = [Value::I32(21)];
+let out = Run::body(&body).args(&args).options(opts).explained();
+assert!(matches!(out, Err(VmError::MissingCapability(OpCode::Mul))));
+```
+
+A handle installed with `Vm::override_op` gets the instruction, the frame's `Emulator` and a
+`Ctx`: the frame's code, position and type arguments, and in `ctx.run` what the whole run
+shares (its options, static store and report). `builtin_step(insn, emu, ctx)` is the built-in
+handling, for a handle that wraps an opcode instead of replacing it.
+
+## Debugging
+
+A `DebugHook` set as `Host::debug` is called before every instruction of every frame with a
+`Frame`: the method, call depth, instruction index, machine state and static store. It may
+change any of them (editing the body gives the frame its own copy), and answers with a
+`DebugAction`: go on, jump, or stop the run.
+
+```rust
+use hao::dotnet::il::OpCode;
+use hao_vm::{DebugAction, DebugHook, Frame};
+
+/// Stops the run when it reaches a multiplication.
+struct StopAtMul;
+impl DebugHook for StopAtMul {
+    fn step(&self, frame: &mut Frame<'_>) -> DebugAction {
+        match frame.body.instructions[frame.pc].opcode {
+            OpCode::Mul => DebugAction::Stop,
+            _ => DebugAction::Continue,
+        }
+    }
+}
+// Set `host.debug = Some(&StopAtMul)` in VmOptions; the stopped run's
+// `Run::explained` is `Err(VmError::Stopped)`.
 ```
 
 Because `builtin_step` is public, an override can *wrap* the built-in semantics (the decorator
@@ -383,6 +431,11 @@ after the `finally` blocks inside the callback run. A callback's effects can't b
 a handler that made one must not then answer `Unhandled`; doing so is recorded as
 `VmWarning::UnhandledAfterCallback`.
 
+A handler modeling a BCL member that calls the module's code (a comparer, a visitor, a
+factory) reaches any method the same way: `call.call_method(method, receiver, &args)` runs the
+method a token names, as a `call` would, and `call.call_virtual(method, &receiver, &args)`
+runs the override the receiver's type has for it, as a `callvirt` would.
+
 ## Extern / P-Invoke hook
 
 A `[DllImport]`/`extern` method has no IL, so a `call` to one can't be interpreted. Register an
@@ -403,8 +456,13 @@ impl ExternHandler for Canned {
     }
 }
 // Set `host.pinvoke = Some(&Canned)` in VmOptions; with none (the default) a native
-// call stays unevaluable, exactly as before the hook existed.
+// call is unevaluable.
 ```
+
+`ExternCall::args` holds the arguments in order. A `ref` or `out` argument is a pointer to a
+one-element cell holding the variable's value: the handler reads and writes the cell
+(`Value::ElemRef`), and what it leaves there is stored back to the local, argument, field or
+static the call site passed.
 
 To call the *real* library, enable the **`native` feature**: it bridges an `ExternCall` to the
 [`native`](https://crates.io/crates/native) crate's runtime-signature FFI — and re-exports that
@@ -499,11 +557,11 @@ little-endian at their width, and `cpblk`/`initblk` copy and fill. Reading or wr
 the block, or reading a byte not known, stops the run.
 
 ```rust
-use hao_vm::{eval_with_statics, StaticStore, Value};
+use hao_vm::{Run, Value};
 
 // `caller` interprets `Counter c = new Counter(40); c.Inc(); c.Inc(); return c.Get();`
 // over an in-module class — see examples/objects.rs for the full module build.
-let result = eval_with_statics(&caller, &[], &mut StaticStore::new());
+let result = Run::method(&caller).value();
 assert_eq!(result, Some(Value::I32(42)));
 ```
 
@@ -909,13 +967,18 @@ run stops at the branch on it. `ValueTask`, `WhenAll`/`WhenAny`, `ContinueWith` 
 
 ## Running a decoder with shared static state
 
-[`eval_with_statics`] runs a method against a persistent static-field store, so a type's
+[`Run::statics`] runs a method against a persistent static-field store, so a type's
 `.cctor` can populate a buffer that a later call reads back. That is what cracks an
 obfuscator's string decryption: run the cctor to fill the backing array, then interpret
 `Decrypt(id)` — including its `InitializeArray`, `MemoryStream`, `Encoding.GetString` and
 the in-module decompressor object it drives — to recover each literal. The store keeps each
-instantiation of a generic type's statics apart (see [Generics](#generics)). See
-[`StaticStore`] and [`is_interpretable`].
+instantiation of a generic type's statics apart (see [Generics](#generics)).
+
+Run the `.cctor` yourself into the store, or set `VmOptions::init_types` and a type is
+initialized as .NET initializes it: its static constructor runs the first time a run reads or
+writes one of its statics or runs one of its methods, once per store, and a constructor that
+throws makes each later use throw `TypeInitializationException`. Without either, a static no
+one wrote reads as `Unknown`.
 
 Runs of one module repeat the same metadata lookups: which BCL method a call names, where a
 member reference points, which override a `callvirt` reaches. A [`RunCache`] handed to each
@@ -964,6 +1027,39 @@ are modeled (`Create` yields a native hash object carrying the algorithm, which 
 crates, so this feature also builds for `wasm32`. Block ciphers (`Aes`, `ICryptoTransform`)
 are not modeled.
 
+## Rust values as arguments
+
+`IntoVmValue` turns a Rust scalar or string into a `Value`. `IntoVmObject` turns a struct
+deriving `hao::dotnet::bind::DotnetObject` into an object of the .NET type it mirrors,
+resolved in a module, and `ObjectBuilder` builds one field by field:
+
+```rust
+use hao::dotnet::bind::DotnetObject;
+use hao_vm::{IntoVmObject, Run, Value};
+
+#[derive(DotnetObject)]
+#[dotnet(name = "Demo.Counter")]
+#[allow(non_snake_case)]
+struct Counter {
+    N: i32,
+}
+
+// `module` holds `Demo.Counter { int N { get; } }`, and `get_n` is its getter — see
+// examples/object_input.rs for the full module build.
+let counter = Counter { N: 42 }.into_vm_object(&module).unwrap();
+assert_eq!(Run::method(&get_n).args(&[counter]).value(), Some(Value::I32(42)));
+```
+
+## Features
+
+| feature       | default | adds                                                                  |
+|---------------|---------|-----------------------------------------------------------------------|
+| `std-fs`      | yes     | `StdFileIo`, a `FileIo` over `std::fs` a host can hand the run          |
+| `compression` | yes     | `DeflateStream`/`GZipStream` decompression (`flate2`)                   |
+| `hashing`     | yes     | `SHA256`/`SHA1`/`MD5` digests (RustCrypto)                              |
+| `native`      | no      | `pinvoke_native`: marshal an `ExternCall` into the `native` crate       |
+| `reflect`     | no      | `facet::Facet` on the report, error and option types (`VmReport`, `VmWarning`, `Limit`, `OnMissing`, `Purity`, …), for a host with a reflection-based runtime |
+
 ## Examples
 
 Runnable, each building its module in memory with `hao`:
@@ -976,6 +1072,10 @@ Runnable, each building its module in memory with `hao`:
   `--method Type::Name` prints one method's report. `--game-dir <dir>` loads the assembly's
   dependencies from a game's install directory and runs their code too.
 - `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
+- `cargo run -p hao-vm --example object_input` — pass an object as an argument, built with
+  `ObjectBuilder`, from an `ObjectState`, and from a `#[derive(DotnetObject)]` struct.
+- `cargo run -p hao-vm --example bind_vm` — run a method that constructs and updates a
+  `#[derive(DotnetObject)]` type.
 - `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
   opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see
   `ExternCall` marshalled into the `native` crate).
@@ -986,15 +1086,19 @@ Runnable, each building its module in memory with `hao`:
 
 | module       | role                                                                  |
 |--------------|-----------------------------------------------------------------------|
-| `value`      | the [`Value`] model (scalars, arrays, element refs, streams, encodings) |
-| `emul`       | the abstract per-instruction emulator                                 |
-| `interp`     | the concrete, control-flow-following interpreter                      |
+| `interp`     | the interpreter: `Run`, `VmOptions`, `VmLimits`, `VmReport`, `VmError`, `RunCache` |
+| `emul`       | the `Emulator`: one frame's machine state, and the single-instruction emulator |
+| `value`      | the [`Value`] model (scalars, strings, arrays, objects, pointers, delegates, BCL values) |
 | `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
+| `purity`     | pure runs: stop on unmodeled calls, effects, environment reads, and (`ArgumentsOnly`) on state that outlives the run |
+| `debug`      | the `DebugHook` a debugger is built on                                |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
 | `external`   | the `ExternalModules` hook that runs the code of other assemblies     |
-| `purity`     | pure runs: stop on unmodeled calls, effects, environment reads, and (`ArgumentsOnly`) on state that outlives the run |
-| `intrinsics` | the BCL methods modeled directly — the extension point for new support |
-| `opcodes`    | opcode classification driving interpretability                        |
+| `convert`    | Rust values as VM arguments (`IntoVmValue`, `IntoVmObject`)           |
+| `intrinsics` | the BCL members modeled directly, one submodule per .NET namespace, behind the `Intrinsics` trait (crate-internal) |
+| `opcodes`    | opcode classification (crate-internal)                                |
 
-To teach the interpreter a new BCL method, add an intrinsic: a variant, a recognition arm
-(keyed on `hao`'s well-known method catalog, never a name string), and its stack effect.
+To teach the interpreter a new BCL member, model it in the `intrinsics::default` submodule of
+its namespace, keyed on `hao`'s well-known method catalog (never a name string); a host can do
+the same from outside by implementing `Intrinsics` (see
+[Intrinsics](#intrinsics--change-how-bcl-members-behave)).

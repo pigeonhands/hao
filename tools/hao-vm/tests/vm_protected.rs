@@ -8,7 +8,7 @@
 use hao::prelude::*;
 use hao_obf::protections::vm::Vm;
 use hao_obf::{Obfuscator, Scope};
-use hao_vm::interp::{run_method_explained_with, VmOptions};
+use hao_vm::interp::VmOptions;
 use hao_vm::{StaticStore, Value};
 
 /// `static int Sum(int n)` = `1 + 2 + … + n` (a loop → backward branch). Mirrors
@@ -70,7 +70,11 @@ fn hao_vm_interprets_a_vm_protected_method() {
         ..VmOptions::default()
     };
     let mut statics = StaticStore::new();
-    let result = run_method_explained_with(&sum, &[Value::I32(5)], &mut statics, opts);
+    let result = hao_vm::Run::method(&sum)
+        .args(&[Value::I32(5)])
+        .statics(&mut statics)
+        .options(opts)
+        .explained();
 
     assert_eq!(
         result.ok(),

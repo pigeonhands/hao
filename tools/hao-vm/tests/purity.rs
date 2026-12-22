@@ -6,8 +6,7 @@ use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{ConsoleMethod, EnvironmentMethod, StringMethod};
 use hao::prelude::*;
 use hao_vm::{
-    eval, eval_pure, run_method_explained_with, Impurity, Purity, StaticStore, UnmodeledCall,
-    Value, VmError, VmOptions,
+    eval, eval_pure, Impurity, Purity, Run, StaticStore, UnmodeledCall, Value, VmError, VmOptions,
 };
 
 fn module() -> Module {
@@ -19,7 +18,10 @@ fn strict(method: &Entry<Method>) -> Result<Value, VmError> {
         purity: Purity::Strict,
         ..VmOptions::default()
     };
-    run_method_explained_with(method, &[], &mut StaticStore::new(), opts)
+    Run::method(method)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained()
 }
 
 fn add(holder: &Entry<TypeDef>, name: &str, body: impl FnOnce(&mut Emitter)) -> Entry<Method> {
@@ -70,8 +72,10 @@ fn an_unmodeled_call_is_refused_even_when_its_result_is_dropped() {
         e.emit(Instruction::call(poke)).op(OpCode::Pop);
         e.ldc_i4(3).ret();
     });
-    let permissive =
-        run_method_explained_with(&method, &[], &mut StaticStore::new(), VmOptions::default());
+    let permissive = Run::method(&method)
+        .statics(&mut StaticStore::new())
+        .options(VmOptions::default())
+        .explained();
     assert_eq!(permissive.ok(), Some(Value::I32(3)));
     match strict(&method) {
         Err(VmError::Impure(Impurity::Unmodeled(UnmodeledCall::Other(name)))) => {

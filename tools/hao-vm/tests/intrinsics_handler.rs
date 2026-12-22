@@ -9,9 +9,8 @@ use hao::prelude::well_known::{
 };
 use hao::prelude::*;
 use hao_vm::{
-    eval_with_statics_options, run_method_reported_with, DefaultIntrinsics, EnvProvider, Host,
-    Intrinsic, IntrinsicCall, Intrinsics, StaticStore, UnmodeledCall, Value, VmError, VmOptions,
-    VmWarning,
+    DefaultIntrinsics, EnvProvider, Host, Intrinsic, IntrinsicCall, Intrinsics, Run, StaticStore,
+    UnmodeledCall, Value, VmError, VmOptions, VmWarning,
 };
 
 fn module() -> Module {
@@ -26,7 +25,10 @@ fn run(body: &MethodBody, intrinsics: &dyn Intrinsics) -> Option<Value> {
         },
         ..VmOptions::default()
     };
-    eval_with_statics_options(body, &[], &mut StaticStore::new(), opts)
+    Run::body(body)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value()
 }
 
 /// Answers `Environment.MachineName`, `Math.Max` (as unmodeled), `new
@@ -235,7 +237,11 @@ fn a_handler_that_miscounts_the_stack_is_reported_not_stopped() {
             },
             ..VmOptions::default()
         };
-        run_method_reported_with(&method, &[], &mut StaticStore::new(), opts).unwrap()
+        Run::method(&method)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .reported()
+            .unwrap()
     };
     // The default leaves the stack as the signature says: no warning.
     let (value, clean) = report(&DefaultIntrinsics::SANDBOXED);
@@ -289,7 +295,11 @@ fn unmodeled_calls_name_catalog_methods_by_their_catalog_entry() {
         },
         ..VmOptions::default()
     };
-    let report = match run_method_reported_with(&method, &[], &mut StaticStore::new(), opts) {
+    let report = match Run::method(&method)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .reported()
+    {
         Ok((_, report)) => report,
         Err(VmError::Unresolved(report)) => *report,
         Err(other) => panic!("{other}"),
@@ -334,9 +344,11 @@ fn an_unmodeled_call_in_a_loop_is_recorded_once() {
     let method = holder.add_method(
         Method::public_static("F", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(body),
     );
-    let (value, report) =
-        run_method_reported_with(&method, &[], &mut StaticStore::new(), VmOptions::default())
-            .unwrap();
+    let (value, report) = Run::method(&method)
+        .statics(&mut StaticStore::new())
+        .options(VmOptions::default())
+        .reported()
+        .unwrap();
     assert_eq!(value, Some(Value::I32(1000)));
     assert_eq!(
         report.unmodeled_calls,

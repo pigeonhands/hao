@@ -35,7 +35,7 @@ pub trait IntoVmValue {
 /// ```
 /// use hao::dotnet::bind::DotnetObject;
 /// use hao::prelude::*;
-/// use hao_vm::{run_method, IntoVmObject, Value};
+/// use hao_vm::{IntoVmObject, Run, Value};
 ///
 /// // A module with `Demo.Counter { int N { get; } }` — built here; a module
 /// // loaded with `Module::from_path(..)` works exactly the same.
@@ -54,7 +54,7 @@ pub trait IntoVmValue {
 ///
 /// // Resolve the Rust value against the module, then call `get_N()` on it.
 /// let obj = Counter { N: 42 }.into_vm_object(&module).unwrap();
-/// assert_eq!(run_method(&get_n, &[obj]), Some(Value::I32(42)));
+/// assert_eq!(Run::method(&get_n).args(&[obj]).value(), Some(Value::I32(42)));
 /// # Ok::<(), hao::error::HaoError>(())
 /// ```
 pub trait IntoVmObject {

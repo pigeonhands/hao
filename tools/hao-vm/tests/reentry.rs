@@ -9,8 +9,8 @@ use hao::prelude::well_known::{
 };
 use hao::prelude::*;
 use hao_vm::{
-    run_method_reported_with, DefaultIntrinsics, Host, Intrinsic, IntrinsicCall, Intrinsics,
-    Invoked, StaticStore, Value, VmOptions, VmWarning,
+    DefaultIntrinsics, Host, Intrinsic, IntrinsicCall, Intrinsics, Invoked, Run, StaticStore,
+    Value, VmOptions, VmWarning,
 };
 
 /// What the test handler does with `Object.ReferenceEquals(a, b)`.
@@ -78,8 +78,11 @@ fn run(mode: Mode, method: &Entry<Method>) -> (Option<Value>, Vec<VmWarning>) {
         },
         ..VmOptions::default()
     };
-    let (value, report) =
-        run_method_reported_with(method, &[], &mut StaticStore::new(), opts).unwrap();
+    let (value, report) = Run::method(method)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .reported()
+        .unwrap();
     (value, report.warnings)
 }
 

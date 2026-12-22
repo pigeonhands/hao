@@ -1,17 +1,20 @@
-//! A bounded concrete interpreter for side-effect-free methods.
+//! The interpreter: runs a whole method on concrete values.
 //!
-//! Where [`emul`](crate::emul) abstractly interprets one straight-line
-//! run (and bails at the first branch), this executes a whole method with
-//! *concrete* arguments, following branches and loops with a program counter
-//! until it hits `ret` — bounded by a step budget so it always terminates.
+//! A [`Run`] executes a method body with a program counter, following
+//! branches, loops, calls into the module's own methods and exception
+//! handlers until the method returns, throws out of the run, or reaches a
+//! [`VmLimits`] bound, so it always terminates. A value it needs and
+//! doesn't know stops it: a run answers with a value that is right, or
+//! with none.
 //!
-//! It only runs methods that pass [`is_interpretable`]: value computation,
-//! local/argument traffic and control flow, plus the field and array access and
-//! the interpreter-modeled calls it supports (and, via
-//! [`is_interpretable_with_statics`], static fields) — but no exception handling.
-//! That makes it safe to replace a call to such a method with the value it returns,
-//! and it is exactly what the numeric constant decoders obfuscators emit (pure
-//! integer math, often with a loop) reduce to.
+//! [`VmOptions`] carries what a run may do: its limits, the [`Host`] that
+//! answers for the BCL, the environment, a debugger and native calls, the
+//! [`Vm`] of opcode handles, and its [`Purity`].
+//! [`VmReport`] is what a run did, and [`VmError`] why it gave no value.
+//!
+//! [`is_interpretable`] is a cheap check, made before a run, that a body
+//! uses no static field; [`Vm::can_run`](crate::Vm::can_run) is the check
+//! against a set of allowed opcodes.
 
 use std::cell::RefCell;
 use std::rc::Rc;

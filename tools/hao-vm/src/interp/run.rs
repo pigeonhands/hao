@@ -231,6 +231,9 @@ pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
 }
 
 /// [`eval`] with an explicit step budget.
+#[deprecated(
+    note = "use `Run::body(body).args(args).options(options).value()` with `VmLimits::steps` set in the options`"
+)]
 pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Option<Value> {
     let limits = VmLimits {
         steps: budget,
@@ -259,6 +262,7 @@ pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
 /// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
 /// writes a global would drop the write): a decoder, then the decrypter that
 /// reads what it wrote, run against one static store.
+#[deprecated(note = "use `Run::body(body).args(args).statics(statics).value()`")]
 pub fn eval_with_statics(
     body: &MethodBody,
     args: &[Value],
@@ -270,6 +274,7 @@ pub fn eval_with_statics(
 /// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
 /// [`resource provider`](crate::DefaultIntrinsics::resources) so a decrypter (or the `.cctor`
 /// that primes it) can read an embedded manifest resource.
+#[deprecated(note = "use `Run::body(body).args(args).statics(statics).options(opts).value()`")]
 pub fn eval_with_statics_options(
     body: &MethodBody,
     args: &[Value],
@@ -286,7 +291,7 @@ pub fn eval_with_statics_options(
 /// Interprets an in-module `method` with concrete `args`, returning the value it
 /// computes. An instance method takes its receiver (`this`) as argument 0 — build
 /// one with [`ObjectBuilder`](crate::value::ObjectBuilder). It uses a fresh
-/// static store (see [`run_method_with`] to share one, e.g. after running type
+/// static store (see [`Run::statics`] to share one, e.g. after running type
 /// initializers).
 ///
 /// Returns `None` if the method has no body, isn't interpretable, needs an
@@ -297,6 +302,7 @@ pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
 
 /// [`run_method`] against a caller-supplied static store, so static state (filled
 /// by a `.cctor` or a previous call) persists across invocations.
+#[deprecated(note = "use `Run::method(method).args(args).statics(statics).value()`")]
 pub fn run_method_with(
     method: &Entry<Method>,
     args: &[Value],
@@ -307,6 +313,7 @@ pub fn run_method_with(
 
 /// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
 /// budget or set [`io`](crate::DefaultIntrinsics::io) so the method may read files.
+#[deprecated(note = "use `Run::method(method).args(args).statics(statics).options(opts).value()`")]
 pub fn run_method_with_options(
     method: &Entry<Method>,
     args: &[Value],
@@ -320,7 +327,7 @@ pub fn run_method_with_options(
         .value()
 }
 
-/// [`run_method_with_options`] for a generic method, or a method of a
+/// [`run_method`] with a static store and options, for a generic method, or a method of a
 /// generic type, under `instantiation`: `Default<int>` is
 /// `run_method_instantiated(&default, &Instantiation::new(vec![], vec![TypeSig::INT32]), …)`
 /// (see [`Run::instantiation`]).
@@ -346,6 +353,9 @@ pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Va
 }
 
 /// [`run_method_explained`] with an explicit static store and options.
+#[deprecated(
+    note = "use `Run::method(method).args(args).statics(statics).options(opts).explained()`"
+)]
 pub fn run_method_explained_with(
     method: &Entry<Method>,
     args: &[Value],
@@ -362,6 +372,9 @@ pub fn run_method_explained_with(
 /// Like [`run_method_explained_with`], but always returns the [`VmReport`]
 /// alongside the folded value (if the run produced a known one), whatever the
 /// outcome (see [`Run::reported`]).
+#[deprecated(
+    note = "use `Run::method(method).args(args).statics(statics).options(opts).reported()`"
+)]
 pub fn run_method_reported_with(
     method: &Entry<Method>,
     args: &[Value],

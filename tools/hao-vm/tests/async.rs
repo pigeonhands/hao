@@ -17,7 +17,7 @@ use hao::prelude::well_known::{
     TaskTMethod,
 };
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, StaticStore, Value, VmError, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmError, VmOptions};
 
 /// What an async method awaits.
 #[derive(Clone, Copy)]
@@ -301,7 +301,10 @@ impl Fixture {
             Method::public_static("Entry", MethodSig::new_static(ret, vec![]))
                 .with_body(e.finish()),
         );
-        run_method_explained_with(&entry, &[], &mut StaticStore::new(), VmOptions::default())
+        Run::method(&entry)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained()
     }
 
     /// `source = new TaskCompletionSource<int>()`.

@@ -100,7 +100,7 @@ mod tests {
     use hao::prelude::*;
 
     use super::*;
-    use crate::interp::{eval_with_statics_options, Host, StaticStore, VmOptions};
+    use crate::interp::{Host, Run, StaticStore, VmOptions};
     use crate::value::Value;
 
     /// A hook that runs `f` on each step and records (depth, pc, opcode).
@@ -125,7 +125,11 @@ mod tests {
             },
             ..VmOptions::default()
         };
-        eval_with_statics_options(body, args, &mut StaticStore::new(), opts)
+        Run::body(body)
+            .args(args)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .value()
     }
 
     #[test]
@@ -323,8 +327,10 @@ mod tests {
             },
             ..VmOptions::default()
         };
-        let result =
-            crate::interp::run_method_with_options(&caller, &[], &mut StaticStore::new(), opts);
+        let result = Run::method(&caller)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .value();
         assert_eq!(result, Some(Value::I32(5)));
         assert_eq!(*finally_steps.borrow(), 1);
     }
@@ -389,12 +395,11 @@ mod tests {
             },
             ..VmOptions::default()
         };
-        let result = crate::interp::run_method_explained_with(
-            &method,
-            &[Value::I32(7), Value::I32(3)],
-            &mut StaticStore::new(),
-            opts,
-        );
+        let result = Run::method(&method)
+            .args(&[Value::I32(7), Value::I32(3)])
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .explained();
         assert_eq!(result.unwrap_err().to_string(), "stopped by the debugger");
     }
 }

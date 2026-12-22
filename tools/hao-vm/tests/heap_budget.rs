@@ -6,7 +6,7 @@
 use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{StringBuilderMethod, StringMethod, SystemType};
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, Limit, StaticStore, Value, VmError, VmLimits, VmOptions};
+use hao_vm::{Limit, Run, StaticStore, Value, VmError, VmLimits, VmOptions};
 
 fn module() -> Module {
     Module::new("Heap", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -20,7 +20,10 @@ fn run(method: &Entry<Method>, heap_bytes: usize) -> Result<Value, VmError> {
         },
         ..VmOptions::default()
     };
-    run_method_explained_with(method, &[], &mut StaticStore::new(), opts)
+    Run::method(method)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained()
 }
 
 fn entry(holder: &Entry<TypeDef>, ret: TypeSig, body: impl FnOnce(&mut Emitter)) -> Entry<Method> {

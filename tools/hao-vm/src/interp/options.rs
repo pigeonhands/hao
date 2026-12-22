@@ -174,7 +174,7 @@ pub struct Host<'a> {
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
     /// The native-call host, or `None` (the default). When `None`, a `call` to a
-    /// P/Invoke (`extern`) method is unevaluable (as before this hook); set it to
+    /// P/Invoke (`extern`) method is unevaluable; set it to
     /// resolve such calls with canned values or a real native library — see
     /// [`ExternHandler`].
     pub pinvoke: Option<&'a dyn ExternHandler>,

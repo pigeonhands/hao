@@ -15,7 +15,7 @@ use hao::prelude::well_known::{
     DelegateMethod as D, InterlockedMethod, ObjectMethod, SystemType, TypeMethod,
 };
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, StaticStore, Value, VmError, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmError, VmOptions};
 
 struct Fixture {
     module: Module,
@@ -103,7 +103,10 @@ impl Fixture {
             Method::public_static("Entry", MethodSig::new_static(ret, vec![]))
                 .with_body(emit.finish()),
         );
-        run_method_explained_with(&entry, &[], &mut StaticStore::new(), VmOptions::default())
+        Run::method(&entry)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained()
     }
 
     /// `log * 10 + <the value on the stack>`: the handlers' order and the

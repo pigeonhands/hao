@@ -122,7 +122,7 @@ fn a_native_int_mixes_with_an_int32_without_a_spurious_overflow() {
     let mut statics = hao_vm::StaticStore::new();
     statics.mark_initialized(&f.holder);
     assert_eq!(
-        hao_vm::run_method_with(&method, &[], &mut statics),
+        hao_vm::Run::method(&method).statics(&mut statics).value(),
         Some(Value::I64(42))
     );
 }

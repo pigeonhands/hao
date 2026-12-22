@@ -5,7 +5,7 @@
 use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
 use hao::prelude::well_known::{InterlockedMethod, MonitorMethod, ThreadMethod};
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, StaticStore, Value, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmOptions};
 
 fn module() -> Module {
     Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -144,7 +144,10 @@ fn interlocked_on_static_fields() {
     let mut statics = StaticStore::new();
     statics.set(&count, Value::I32(0));
     statics.set(&instance, Value::Null);
-    let result = run_method_explained_with(&run, &[], &mut statics, VmOptions::default());
+    let result = Run::method(&run)
+        .statics(&mut statics)
+        .options(VmOptions::default())
+        .explained();
     assert_eq!(result.ok(), Some(Value::I32(3)));
     assert_eq!(statics.get(&count), Value::I32(3));
     // The first swap saw null and stored "a"; the second didn't match.

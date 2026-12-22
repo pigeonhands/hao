@@ -367,7 +367,7 @@ impl TypeInit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interp::{run_method_explained_with, VmOptions};
+    use crate::interp::{Run, VmOptions};
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
@@ -548,13 +548,19 @@ mod tests {
         });
 
         let mut statics = StaticStore::new();
-        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        let value = Run::method(&run)
+            .statics(&mut statics)
+            .options(init())
+            .explained()
+            .unwrap();
         assert_eq!(value, Value::I32(10));
         assert!(statics.is_initialized(&pool) && statics.is_initialized(&guard));
 
         // Off (the default), the statics are only what the caller wrote.
-        let off =
-            run_method_explained_with(&run, &[], &mut StaticStore::new(), VmOptions::default());
+        let off = Run::method(&run)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained();
         assert!(off.is_err());
     }
 
@@ -577,7 +583,11 @@ mod tests {
         let mut statics = StaticStore::new();
         statics.set(&count, Value::I32(0));
         for _ in 0..2 {
-            let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+            let value = Run::method(&run)
+                .statics(&mut statics)
+                .options(init())
+                .explained()
+                .unwrap();
             assert_eq!(value, Value::I32(1));
         }
     }
@@ -595,7 +605,11 @@ mod tests {
         let run = reader(&mut module, |e| {
             e.ldsfld(a);
         });
-        let value = run_method_explained_with(&run, &[], &mut StaticStore::new(), init()).unwrap();
+        let value = Run::method(&run)
+            .statics(&mut StaticStore::new())
+            .options(init())
+            .explained()
+            .unwrap();
         assert_eq!(value, Value::I32(5));
     }
 
@@ -618,15 +632,21 @@ mod tests {
         // With init_types on: reading `Sp` runs `Vm::.cctor` (writing `Base`,
         // marking `Vm` initialized); `Sp` is then a known implicit zero.
         let mut statics = StaticStore::new();
-        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        let value = Run::method(&run)
+            .statics(&mut statics)
+            .options(init())
+            .explained()
+            .unwrap();
         assert_eq!(value, Value::I32(0));
         assert_eq!(statics.get(&base), Value::I32(100));
 
         // Off (the default), `Vm` is never initialized, so `Sp` stays `Unknown`
         // (we must not fabricate a zero a `.cctor` might have overwritten) and the
         // run can't fold.
-        let off =
-            run_method_explained_with(&run, &[], &mut StaticStore::new(), VmOptions::default());
+        let off = Run::method(&run)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained();
         assert!(off.is_err());
     }
 
@@ -651,7 +671,11 @@ mod tests {
         });
 
         let mut statics = StaticStore::new();
-        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        let value = Run::method(&run)
+            .statics(&mut statics)
+            .options(init())
+            .explained()
+            .unwrap();
         assert_eq!(value, Value::I32((1..=200).sum()));
         assert!(statics.is_initialized(&acc));
     }

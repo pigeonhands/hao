@@ -9,8 +9,8 @@
 //! can't model it, or refuse it outright. Loading the real library (behind the
 //! embedder's own trust decision) is the handler's business, not the VM's.
 //!
-//! With no handler registered (the default), a native method is simply
-//! unevaluable, exactly as before this hook existed.
+//! With no handler registered (the default), a call to a native method is
+//! unevaluable.
 //!
 //! ```
 //! use hao_vm::{ExternCall, ExternHandler, ExternOutcome, Value};

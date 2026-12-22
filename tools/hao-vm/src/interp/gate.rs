@@ -5,7 +5,7 @@ use super::*;
 /// Whether `body` contains only opcodes the stateless interpreter can execute
 /// with no observable side effects: value computation, local arrays, control
 /// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics. It's what
-/// [`eval`] and [`eval_with_budget`] run; a body reading or writing statics
+/// [`eval`] and a [`Run::body`] without a store run; a body reading or writing statics
 /// needs [`is_interpretable_with_statics`].
 pub fn is_interpretable(body: &MethodBody) -> bool {
     interpretable(body, false, None)
@@ -13,7 +13,7 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
 
 /// Like [`is_interpretable`] but also admitting static-field reads/writes
 /// (`ldsfld`/`stsfld`): what the runners with a [`StaticStore`] run
-/// ([`run_method`] and its variants, [`eval_with_statics`]), so whether a
+/// ([`Run::method`], or [`Run::body`] with [`Run::statics`]), so whether a
 /// method can be run at all.
 pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
     interpretable(body, true, None)

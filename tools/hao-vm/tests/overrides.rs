@@ -16,7 +16,7 @@ use hao::prelude::well_known::{
     DictionaryTMethod, HashSetTMethod, ListTMethod, StringMethod, SystemType, WellKnownMethod,
 };
 use hao::prelude::*;
-use hao_vm::{run_method_with_options, StaticStore, Value, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmOptions};
 
 struct Fixture {
     module: Module,
@@ -168,7 +168,10 @@ impl Fixture {
                 .with_body(emit.finish()),
         );
         let mut statics = StaticStore::new();
-        let value = run_method_with_options(&entry, &[], &mut statics, VmOptions::default());
+        let value = Run::method(&entry)
+            .statics(&mut statics)
+            .options(VmOptions::default())
+            .value();
         (value, statics.get(&self.log))
     }
 }

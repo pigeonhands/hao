@@ -10,8 +10,8 @@ use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, SystemType, WellKnownMethod};
 use hao::prelude::*;
 use hao_vm::{
-    run_method_explained_with, DefaultIntrinsics, EnvProvider, Host, Limit, StaticStore, Value,
-    VmError, VmLimits, VmOptions,
+    DefaultIntrinsics, EnvProvider, Host, Limit, Run, StaticStore, Value, VmError, VmLimits,
+    VmOptions,
 };
 
 fn tight(limits: VmLimits) -> VmOptions<'static> {
@@ -36,16 +36,14 @@ fn step_budget_caps_a_nonterminating_loop() {
         ),
     );
 
-    let err = run_method_explained_with(
-        &looper,
-        &[],
-        &mut StaticStore::new(),
-        tight(VmLimits {
+    let err = Run::method(&looper)
+        .statics(&mut StaticStore::new())
+        .options(tight(VmLimits {
             steps: 10_000,
             ..VmLimits::default()
-        }),
-    )
-    .unwrap_err();
+        }))
+        .explained()
+        .unwrap_err();
     assert!(
         matches!(err, VmError::LimitExceeded(Limit::Steps)),
         "a non-terminating loop must hit the step budget, got {err:?}"
@@ -71,28 +69,24 @@ fn array_length_limit_caps_a_big_allocation() {
     );
 
     // A cap below the requested length must bail, not allocate.
-    let err = run_method_explained_with(
-        &big,
-        &[],
-        &mut StaticStore::new(),
-        tight(VmLimits {
+    let err = Run::method(&big)
+        .statics(&mut StaticStore::new())
+        .options(tight(VmLimits {
             array_len: 10,
             ..VmLimits::default()
-        }),
-    )
-    .unwrap_err();
+        }))
+        .explained()
+        .unwrap_err();
     assert!(
         matches!(err, VmError::LimitExceeded(Limit::ArrayLen)),
         "an over-cap newarr must hit the array-length limit, got {err:?}"
     );
 
     // With a generous cap the same method folds to the length.
-    let ok = run_method_explained_with(
-        &big,
-        &[],
-        &mut StaticStore::new(),
-        tight(VmLimits::default()),
-    );
+    let ok = Run::method(&big)
+        .statics(&mut StaticStore::new())
+        .options(tight(VmLimits::default()))
+        .explained();
     assert_eq!(ok.ok(), Some(Value::I32(100)));
 }
 
@@ -121,16 +115,15 @@ fn call_depth_limit_caps_runaway_recursion() {
         })
     });
 
-    let err = run_method_explained_with(
-        &rec,
-        &[Value::I32(0)],
-        &mut StaticStore::new(),
-        tight(VmLimits {
+    let err = Run::method(&rec)
+        .args(&[Value::I32(0)])
+        .statics(&mut StaticStore::new())
+        .options(tight(VmLimits {
             call_depth: 8,
             ..VmLimits::default()
-        }),
-    )
-    .unwrap_err();
+        }))
+        .explained()
+        .unwrap_err();
     assert!(
         matches!(err, VmError::LimitExceeded(Limit::CallDepth)),
         "runaway recursion must hit the call-depth limit, got {err:?}"
@@ -166,7 +159,11 @@ fn processor_count_reads_the_environment_host() {
 
     // The default environment reports one processor.
     assert_eq!(
-        run_method_explained_with(&cpus, &[], &mut StaticStore::new(), VmOptions::default()).ok(),
+        Run::method(&cpus)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained()
+            .ok(),
         Some(Value::I32(1))
     );
 
@@ -180,7 +177,11 @@ fn processor_count_reads_the_environment_host() {
         ..VmOptions::default()
     };
     assert_eq!(
-        run_method_explained_with(&cpus, &[], &mut StaticStore::new(), opts).ok(),
+        Run::method(&cpus)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .explained()
+            .ok(),
         Some(Value::I32(8))
     );
 }
@@ -212,7 +213,10 @@ fn a_branch_on_the_processor_count_runs_by_default() {
         ),
     );
     assert_eq!(
-        run_method_explained_with(&guarded, &[], &mut StaticStore::new(), VmOptions::default())
+        Run::method(&guarded)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .explained()
             .ok(),
         Some(Value::I32(42))
     );
@@ -261,9 +265,15 @@ fn a_type_initializer_past_the_call_depth_stops_the_run() {
         },
         ..VmOptions::default()
     };
-    let deep = run_method_explained_with(&read, &[], &mut StaticStore::new(), options(8));
+    let deep = Run::method(&read)
+        .statics(&mut StaticStore::new())
+        .options(options(8))
+        .explained();
     assert_eq!(deep.unwrap(), Value::I32(5));
-    let shallow = run_method_explained_with(&read, &[], &mut StaticStore::new(), options(1));
+    let shallow = Run::method(&read)
+        .statics(&mut StaticStore::new())
+        .options(options(1))
+        .explained();
     assert!(
         matches!(shallow, Err(VmError::LimitExceeded(Limit::CallDepth))),
         "{shallow:?}"

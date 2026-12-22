@@ -4,7 +4,7 @@
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::well_known::{StringMethod, SystemType};
 use hao::prelude::*;
-use hao_vm::{run_method, run_method_explained_with, StaticStore, Value, VmOptions};
+use hao_vm::{run_method, Run, StaticStore, Value, VmOptions};
 
 fn module() -> Module {
     Module::new("Delegates", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -73,7 +73,10 @@ fn a_delegate_over_a_static_method_invokes_it() {
         init_types: true,
         ..VmOptions::default()
     };
-    let result = run_method_explained_with(&call, &[], &mut StaticStore::new(), opts);
+    let result = Run::method(&call)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained();
     assert_eq!(result.ok(), Some(Value::I32(42)));
 }
 

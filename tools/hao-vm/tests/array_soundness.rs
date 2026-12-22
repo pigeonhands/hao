@@ -5,7 +5,7 @@
 use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_vm::interp::{eval_with_statics, StaticStore};
+use hao_vm::interp::StaticStore;
 use hao_vm::value::Value;
 use hao_vm::Emulator;
 
@@ -142,7 +142,9 @@ fn a_concrete_run_narrows_fields_and_statics() {
         e.ldsfld(small.clone()).ret();
     });
     assert_eq!(
-        eval_with_statics(&body, &[], &mut StaticStore::new()),
+        hao_vm::Run::body(&body)
+            .statics(&mut StaticStore::new())
+            .value(),
         Some(Value::I32(-0x8000))
     );
 }

@@ -28,7 +28,7 @@
 //! use std::cell::Cell;
 //! use std::rc::Rc;
 //! use hao::dotnet::il::{Emitter, OpCode};
-//! use hao_vm::{builtin_step, eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+//! use hao_vm::{builtin_step, Run, Value, Vm, VmOptions};
 //!
 //! // int Inc(int x) => x + 1;
 //! let body = Emitter::build(|e| {
@@ -47,7 +47,8 @@
 //!     builtin_step(insn, emu, ctx)
 //! });
 //! let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
-//! let out = eval_with_statics_options(&body, &[Value::I32(41)], &mut StaticStore::new(), opts);
+//! let args = [Value::I32(41)];
+//! let out = Run::body(&body).args(&args).options(opts).value();
 //! assert_eq!(out, Some(Value::I32(42)));
 //! assert_eq!(adds.get(), 1);
 //! ```
@@ -63,7 +64,7 @@ use crate::interp::{Ctx, Step};
 /// [`OpCodeHandle::Disabled`] slot). Either way the run stops and
 /// [`VmReport::missing`](crate::VmReport::missing) records the opcode (the
 /// "with some info" trail); the policy only changes how
-/// [`run_method_explained_with`](crate::run_method_explained_with) reports it.
+/// [`Run::explained`](crate::Run::explained) reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[non_exhaustive]

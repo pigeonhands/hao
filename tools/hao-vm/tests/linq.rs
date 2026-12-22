@@ -8,7 +8,7 @@ use hao::prelude::well_known::{
     SystemType,
 };
 use hao::prelude::*;
-use hao_vm::{run_method_with_options, StaticStore, Value, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmOptions};
 
 /// A module with a static `List<int> Trace` the lambdas append to, delegate
 /// types for them, and the members the tests call.
@@ -141,7 +141,10 @@ impl Fixture {
                 .with_body(emit.finish()),
         );
         let mut statics = StaticStore::new();
-        let value = run_method_with_options(&entry, &[], &mut statics, VmOptions::default());
+        let value = Run::method(&entry)
+            .statics(&mut statics)
+            .options(VmOptions::default())
+            .value();
         let trace = statics
             .get(&trace)
             .with_native(|l: &hao_vm::List| l.items.clone())

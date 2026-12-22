@@ -5,7 +5,7 @@
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::well_known::{DictionaryTMethod, HashSetTMethod, ListTMethod};
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, Limit, StaticStore, Value, VmError, VmLimits, VmOptions};
+use hao_vm::{Limit, Run, StaticStore, Value, VmError, VmLimits, VmOptions};
 
 fn module() -> Module {
     Module::new("Work", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -19,7 +19,10 @@ fn run(method: &Entry<Method>, steps: usize) -> Result<Value, VmError> {
         },
         ..VmOptions::default()
     };
-    run_method_explained_with(method, &[], &mut StaticStore::new(), opts)
+    Run::method(method)
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .explained()
 }
 
 fn entry(holder: &Entry<TypeDef>, body: impl FnOnce(&mut Emitter)) -> Entry<Method> {

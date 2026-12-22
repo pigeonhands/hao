@@ -3,7 +3,7 @@
 
 use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::*;
-use hao_vm::interp::{eval_with_statics, StaticStore};
+use hao_vm::interp::StaticStore;
 use hao_vm::value::Value;
 
 fn module() -> Module {
@@ -40,7 +40,9 @@ fn callee_with_unsupported_opcode_bails() {
         ..Default::default()
     };
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        hao_vm::Run::body(&caller)
+            .statics(&mut StaticStore::new())
+            .value(),
         None
     );
 }
@@ -80,7 +82,9 @@ fn ref_argument_writes_back_to_the_callers_local() {
         },
     };
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        hao_vm::Run::body(&caller)
+            .statics(&mut StaticStore::new())
+            .value(),
         Some(Value::I32(20))
     );
 }
@@ -105,7 +109,9 @@ fn ldind_and_stind_through_a_local_pointer() {
         ..Default::default()
     };
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        hao_vm::Run::body(&caller)
+            .statics(&mut StaticStore::new())
+            .value(),
         Some(Value::I32(21))
     );
 }
@@ -113,7 +119,11 @@ fn ldind_and_stind_through_a_local_pointer() {
 #[test]
 fn newarr_zero_fills_by_element_type() {
     let mut module = module();
-    let run = |body: MethodBody| eval_with_statics(&body, &[], &mut StaticStore::new());
+    let run = |body: MethodBody| {
+        hao_vm::Run::body(&body)
+            .statics(&mut StaticStore::new())
+            .value()
+    };
     let long = hao::managed_body! {
         module: &mut module,
         result: i64,

@@ -16,8 +16,8 @@ use hao::dotnet::il::{Emitter, OpCode};
 use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::*;
 use hao_vm::{
-    builtin_step, eval_with_statics_options, run_method, run_method_with_options, ExternCall,
-    ExternHandler, ExternOutcome, Host, StaticStore, Value, Vm, VmOptions,
+    builtin_step, run_method, ExternCall, ExternHandler, ExternOutcome, Host, Run, StaticStore,
+    Value, Vm, VmOptions,
 };
 
 fn main() {
@@ -41,7 +41,11 @@ fn sandboxing() {
             vm: Some(vm),
             ..VmOptions::default()
         };
-        eval_with_statics_options(&doubler, &[Value::I32(21)], &mut StaticStore::new(), opts)
+        Run::body(&doubler)
+            .args(&[Value::I32(21)])
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .value()
     };
     println!("  full():        Double(21) => {:?}", run(&Vm::full()));
     // Disabling `mul` means the run can't take it, so nothing folds.
@@ -87,7 +91,11 @@ fn changing_opcode_behaviour() {
         vm: Some(&decorated),
         ..VmOptions::default()
     };
-    let out = eval_with_statics_options(&incr, &[Value::I32(41)], &mut StaticStore::new(), opts);
+    let out = Run::body(&incr)
+        .args(&[Value::I32(41)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     println!(
         "  override add:  Inc(41) => {:?} ({} add(s) seen)",
         out,
@@ -100,7 +108,11 @@ fn changing_opcode_behaviour() {
         vm: Some(&traced),
         ..VmOptions::default()
     };
-    let _ = eval_with_statics_options(&incr, &[Value::I32(41)], &mut StaticStore::new(), opts);
+    let _ = Run::body(&incr)
+        .args(&[Value::I32(41)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
 }
 
 /// Resolve a native call through an [`ExternHandler`].
@@ -125,7 +137,10 @@ fn native_calls() {
     };
     println!(
         "  canned 42:     Caller() => {:?}",
-        run_method_with_options(&caller, &[], &mut StaticStore::new(), opts)
+        Run::method(&caller)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .value()
     );
     let _ = module; // keep the module (and `caller`'s backing) alive
 

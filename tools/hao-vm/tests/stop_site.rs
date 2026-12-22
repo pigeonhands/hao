@@ -4,7 +4,7 @@
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::well_known::DictionaryTMethod;
 use hao::prelude::*;
-use hao_vm::{run_method_reported_with, StaticStore, StopSite, Value, VmOptions};
+use hao_vm::{Run, StaticStore, StopSite, Value, VmOptions};
 
 fn module() -> (Module, Entry<TypeDef>) {
     let mut module = Module::new("Stops", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -40,9 +40,12 @@ fn branch(holder: &Entry<TypeDef>) -> Entry<Method> {
 }
 
 fn stop(method: &Entry<Method>, args: &[Value]) -> StopSite {
-    let (value, report) =
-        run_method_reported_with(method, args, &mut StaticStore::new(), VmOptions::default())
-            .unwrap();
+    let (value, report) = Run::method(method)
+        .args(args)
+        .statics(&mut StaticStore::new())
+        .options(VmOptions::default())
+        .reported()
+        .unwrap();
     assert_eq!(value, None);
     *report.stop.expect("the run stops")
 }
@@ -135,13 +138,12 @@ fn an_unknown_result_that_nothing_uses_does_not_stop_the_run() {
             e.ldarg(0).call(same).op(OpCode::Pop).ldc_i4(5).ret();
         }),
     );
-    let (value, report) = run_method_reported_with(
-        &outer,
-        &[Value::Unknown],
-        &mut StaticStore::new(),
-        VmOptions::default(),
-    )
-    .unwrap();
+    let (value, report) = Run::method(&outer)
+        .args(&[Value::Unknown])
+        .statics(&mut StaticStore::new())
+        .options(VmOptions::default())
+        .reported()
+        .unwrap();
     assert_eq!(value, Some(Value::I32(5)));
     assert!(report.stop.is_none());
 }

@@ -5,7 +5,7 @@
 use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{InvalidOperationExceptionMethod, SystemType};
 use hao::prelude::*;
-use hao_vm::{run_method_explained_with, StaticStore, Value, VmError, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmError, VmOptions};
 
 struct Fixture {
     module: Module,
@@ -54,7 +54,10 @@ impl Fixture {
             init_types: true,
             ..VmOptions::default()
         };
-        run_method_explained_with(method, &[], statics, opts)
+        Run::method(method)
+            .statics(statics)
+            .options(opts)
+            .explained()
     }
 }
 

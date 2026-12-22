@@ -8,7 +8,7 @@ use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::constants::Constants;
 use hao_obf::Obfuscator;
-use hao_vm::{eval_with_statics, StaticStore, Value};
+use hao_vm::{Run, StaticStore, Value};
 
 const SECRET: &str = "hello secret world";
 
@@ -84,11 +84,11 @@ fn vm_interprets_hao_obf_string_decoder() {
             let Some(decode_body) = decode.body.as_ref() else {
                 continue;
             };
-            if let Some(Value::Str(s)) = eval_with_statics(
-                decode_body,
-                &[Value::Str(encoded.as_str().into())],
-                &mut StaticStore::new(),
-            ) {
+            if let Some(Value::Str(s)) = Run::body(decode_body)
+                .args(&[Value::Str(encoded.as_str().into())])
+                .statics(&mut StaticStore::new())
+                .value()
+            {
                 recovered = s.to_string();
             }
         }

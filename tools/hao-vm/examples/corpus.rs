@@ -36,8 +36,8 @@ use hao::dotnet::module::resolver::PathAssemblyResolver;
 use hao::dotnet::module::ModuleLoadOptions;
 use hao::prelude::*;
 use hao_vm::{
-    run_method_reported_with, Host, LoadedDependencies, ObjectState, StaticStore, Value, VmError,
-    VmLimits, VmOptions, VmReport,
+    Host, LoadedDependencies, ObjectState, Run, StaticStore, Value, VmError, VmLimits, VmOptions,
+    VmReport,
 };
 
 struct Arguments {
@@ -256,7 +256,11 @@ fn run(
         ..VmOptions::default()
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        run_method_reported_with(method, args, &mut StaticStore::new(), opts)
+        Run::method(method)
+            .args(args)
+            .statics(&mut StaticStore::new())
+            .options(opts)
+            .reported()
     }));
     match result {
         Err(payload) => {

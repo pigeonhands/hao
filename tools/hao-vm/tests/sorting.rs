@@ -5,7 +5,7 @@
 use hao::dotnet::il::{Emitter, MemberToken, OpCode};
 use hao::prelude::well_known::{ArrayMethod, ExceptionMethod, ListTMethod, SystemType};
 use hao::prelude::*;
-use hao_vm::{run_method_with_options, StaticStore, Value, VmOptions};
+use hao_vm::{Run, StaticStore, Value, VmOptions};
 
 struct Fixture {
     module: Module,
@@ -84,7 +84,10 @@ impl Fixture {
 
     fn run(&self, ret: TypeSig, body: MethodBody) -> Option<Value> {
         let entry = self.method("Entry", ret, vec![], body);
-        run_method_with_options(&entry, &[], &mut StaticStore::new(), VmOptions::default())
+        Run::method(&entry)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions::default())
+            .value()
     }
 }
 
@@ -363,7 +366,10 @@ fn an_exception_from_a_comparison_is_wrapped_after_its_finally() {
     body.ldloc(result).ret();
     let entry = f.method("Entry", TypeSig::STRING, vec![], body.finish());
     let mut statics = StaticStore::new();
-    let value = run_method_with_options(&entry, &[], &mut statics, VmOptions::default());
+    let value = Run::method(&entry)
+        .statics(&mut statics)
+        .options(VmOptions::default())
+        .value();
     assert_eq!(
         value,
         Some(Value::Str(

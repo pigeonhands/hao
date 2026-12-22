@@ -140,7 +140,18 @@ fn budget_stops_infinite_loop() {
         e.mark(head);
         e.branch(OpCode::Br, head);
     });
-    assert_eq!(eval_with_budget(&body, &[], 10_000), None);
+    assert_eq!(
+        Run::body(&body)
+            .options(VmOptions {
+                limits: VmLimits {
+                    steps: 10_000,
+                    ..VmLimits::default()
+                },
+                ..VmOptions::default()
+            })
+            .value(),
+        None
+    );
 }
 
 #[test]
@@ -305,24 +316,25 @@ fn reads_manifest_resource_through_provider() {
 
     // With a provider, the first resource byte is read.
     let mut statics = StaticStore::new();
-    let got = run_method_with_options(
-        &first_byte,
-        &[],
-        &mut statics,
-        VmOptions {
+    let got = Run::method(&first_byte)
+        .statics(&mut statics)
+        .options(VmOptions {
             host: Host {
                 intrinsics: &DefaultIntrinsics::default().with_resources(&Res),
                 ..Host::default()
             },
             ..VmOptions::default()
-        },
-    );
+        })
+        .value();
     assert_eq!(got, Some(Value::I32(7)));
 
     // Without one, the resource stream is `Unknown` and the read can't fold.
     let mut statics = StaticStore::new();
     assert_eq!(
-        run_method_with_options(&first_byte, &[], &mut statics, VmOptions::default()),
+        Run::method(&first_byte)
+            .statics(&mut statics)
+            .options(VmOptions::default())
+            .value(),
         None
     );
 }
@@ -368,11 +380,11 @@ fn static_fields_shared_across_runs() {
     assert!(!is_interpretable(&reader));
     assert!(is_interpretable_with_statics(&reader));
     // Before the writer runs, the static is unknown.
-    assert_eq!(eval_with_statics(&reader, &[], &mut statics), None);
+    assert_eq!(Run::body(&reader).statics(&mut statics).value(), None);
     // Run the writer, then the reader sees 42 and folds to 43.
-    eval_with_statics(&writer, &[], &mut statics);
+    Run::body(&writer).statics(&mut statics).value();
     assert_eq!(
-        eval_with_statics(&reader, &[], &mut statics),
+        Run::body(&reader).statics(&mut statics).value(),
         Some(Value::I32(43))
     );
 }
@@ -414,7 +426,7 @@ fn executes_in_module_static_call() {
     // the stateful mode — a call is not itself a static access.)
     assert_eq!(eval(&caller, &[]), Some(Value::I32(42)));
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        Run::body(&caller).statics(&mut StaticStore::new()).value(),
         Some(Value::I32(42))
     );
 }
@@ -568,7 +580,7 @@ fn constructs_object_and_reads_field() {
     // `eval` folds the same value as the stateful path.
     assert_eq!(eval(&caller, &[]), Some(Value::I32(42)));
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        Run::body(&caller).statics(&mut StaticStore::new()).value(),
         Some(Value::I32(42))
     );
 }
@@ -632,7 +644,7 @@ fn object_mutation_visible_through_this() {
         ..Default::default()
     };
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        Run::body(&caller).statics(&mut StaticStore::new()).value(),
         Some(Value::I32(42))
     );
 }
@@ -789,12 +801,18 @@ fn bailing_void_call_abandons_evaluation() {
     };
     // With x unknown, Bad bails; the caller must abandon rather than return 1.
     assert_eq!(
-        eval_with_statics(&caller, &[Value::Unknown], &mut StaticStore::new()),
+        Run::body(&caller)
+            .args(&[Value::Unknown])
+            .statics(&mut StaticStore::new())
+            .value(),
         None
     );
     // With x known, Bad interprets cleanly and the caller folds to 1.
     assert_eq!(
-        eval_with_statics(&caller, &[Value::I32(1)], &mut StaticStore::new()),
+        Run::body(&caller)
+            .args(&[Value::I32(1)])
+            .statics(&mut StaticStore::new())
+            .value(),
         Some(Value::I32(1))
     );
 }
@@ -864,7 +882,7 @@ fn nested_struct_field_via_ldflda() {
     };
     // newobj of an in-module type runs under the stateful mode.
     assert_eq!(
-        eval_with_statics(&body, &[], &mut StaticStore::new()),
+        Run::body(&body).statics(&mut StaticStore::new()).value(),
         Some(Value::I32(42))
     );
 }
@@ -1058,7 +1076,7 @@ fn value_type_local_default_and_byref_mutation() {
     };
     // In-module (instance) calls run in the stateful mode.
     assert_eq!(
-        eval_with_statics(&caller, &[], &mut StaticStore::new()),
+        Run::body(&caller).statics(&mut StaticStore::new()).value(),
         Some(Value::I32(2))
     );
 }
@@ -1423,18 +1441,16 @@ fn file_read_is_gated_by_the_io_handler() {
     };
     // With a handler installed, the real bytes flow through: dst[0] == 42.
     assert_eq!(
-        run_method_with_options(
-            &first,
-            &[],
-            &mut StaticStore::new(),
-            VmOptions {
+        Run::method(&first)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions {
                 host: Host {
                     intrinsics: &DefaultIntrinsics::default().with_io(&io),
                     ..Host::default()
                 },
                 ..VmOptions::default()
-            },
-        ),
+            })
+            .value(),
         Some(Value::I32(42))
     );
     // Sandboxed (the default, io: None): the read yields Unknown, so indexing
@@ -1469,18 +1485,16 @@ fn file_read_all_text_decodes() {
         data: b"hello",
     };
     assert_eq!(
-        run_method_with_options(
-            &load,
-            &[],
-            &mut StaticStore::new(),
-            VmOptions {
+        Run::method(&load)
+            .statics(&mut StaticStore::new())
+            .options(VmOptions {
                 host: Host {
                     intrinsics: &DefaultIntrinsics::default().with_io(&io),
                     ..Host::default()
                 },
                 ..VmOptions::default()
-            },
-        ),
+            })
+            .value(),
         Some(Value::Str("hello".into()))
     );
 }

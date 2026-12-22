@@ -15,8 +15,7 @@ fn main() {
     use hao::dotnet::signature::{MethodSig, TypeSig};
     use hao::prelude::*;
     use hao_vm::{
-        run_method_with_options, ExternCall, ExternHandler, ExternOutcome, Host, StaticStore,
-        Value, VmOptions,
+        ExternCall, ExternHandler, ExternOutcome, Host, Run, StaticStore, Value, VmOptions,
     };
 
     // A handler that really runs each resolved P/Invoke via the `native` crate —
@@ -74,7 +73,11 @@ fn main() {
         },
         ..VmOptions::default()
     };
-    let out = run_method_with_options(&caller, &[Value::I32(-5)], &mut StaticStore::new(), opts);
+    let out = Run::method(&caller)
+        .args(&[Value::I32(-5)])
+        .statics(&mut StaticStore::new())
+        .options(opts)
+        .value();
     println!("AbsPlusOne(-5) via real libc abs => {out:?}"); // Some(I32(6))
     assert_eq!(out, Some(Value::I32(6)));
     let _ = module; // keep the module (and `caller`'s backing) alive
