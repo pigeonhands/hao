@@ -13,8 +13,9 @@
 //! use, so it *cannot* allocate or call) and for overriding or tracing specific
 //! opcodes. Dispatch is one lookup in a table with a slot per opcode.
 //!
-//! Build one from a preset — [`Vm::full`] (every opcode enabled) or
-//! [`Vm::sandbox`] (full minus allocation and calls) — and adjust it with
+//! Build one from a preset — [`Vm::full`] (every opcode enabled),
+//! [`Vm::empty`] (none, to [`enable`](Vm::enable) an allow-list on) or
+//! [`Vm::sandbox`] (the computation opcodes only) — and adjust it with
 //! [`Vm::override_op`], [`Vm::disable`] and [`Vm::inspect`]. What a run does when
 //! it reaches a [`Disabled`](OpCodeHandle::Disabled) opcode is set separately by
 //! the [`OnMissing`] policy on [`VmOptions`](crate::VmOptions), so one VM can run
@@ -123,6 +124,50 @@ fn slot(op: OpCode) -> usize {
     }
 }
 
+/// Every opcode: the one-byte ones, then the `0xFE`-prefixed ones.
+fn all_opcodes() -> impl Iterator<Item = OpCode> {
+    (0..=0xFFu16)
+        .chain(0xFE00..=0xFEFF)
+        .filter_map(OpCode::from_repr)
+}
+
+/// Whether `op` only computes on values, locals, arguments and storage the
+/// method already holds: what [`Vm::sandbox`] enables.
+fn computes_on_what_it_was_given(op: OpCode) -> bool {
+    use crate::opcodes;
+    if matches!(op, OpCode::Newarr) {
+        return false;
+    }
+    opcodes::is_value(op)
+        || opcodes::is_array(op)
+        || opcodes::is_branch(op)
+        || opcodes::is_pointer_read(op)
+        || opcodes::is_pointer_write(op)
+        || opcodes::is_checked_conversion(op)
+        || opcodes::is_exception_flow(op)
+        || matches!(
+            op,
+            OpCode::Ret
+                | OpCode::Ldloca
+                | OpCode::Ldloca_S
+                | OpCode::Ldfld
+                | OpCode::Stfld
+                | OpCode::Sizeof
+                | OpCode::Isinst
+                | OpCode::Castclass
+                | OpCode::Unbox
+                | OpCode::Unbox_Any
+                | OpCode::Cpblk
+                | OpCode::Initblk
+                | OpCode::Ckfinite
+                | OpCode::Volatile
+                | OpCode::Readonly
+                | OpCode::Unaligned
+                | OpCode::No
+                | OpCode::Break
+        )
+}
+
 impl Vm {
     /// Every opcode uses its built-in semantics — equivalent to running without
     /// a VM at all (the plain interpreter). The starting point for overrides.
@@ -133,18 +178,74 @@ impl Vm {
         }
     }
 
-    /// A computation-only sandbox for running untrusted IL: the allocation and
-    /// call opcodes (`newarr`, `newobj`, `call`, `callvirt`) are disabled, so the
-    /// method can do arithmetic, locals/arguments and control flow but **cannot**
-    /// allocate or invoke anything — it cannot exhaust memory or escape into
-    /// other code. Combine with a tight [`VmLimits`](crate::VmLimits) for the
-    /// step budget. Reaching a disabled opcode follows the on-missing policy.
+    /// No opcode is available: the starting point for an allow-list, built
+    /// up with [`enable`](Self::enable) and [`enable_all`](Self::enable_all).
+    /// An opcode a later version of the VM learns stays off.
+    ///
+    /// ```
+    /// use hao::dotnet::il::{Emitter, OpCode};
+    /// use hao_vm::Vm;
+    ///
+    /// // int Inc(int x) => x + 1;
+    /// let body = Emitter::build(|e| {
+    ///     e.ldarg(0).ldc_i4(1).op(OpCode::Add).ret();
+    /// });
+    /// let vm = Vm::empty().enable_all([OpCode::Ldarg_0, OpCode::Ldc_I4_1, OpCode::Ret]);
+    /// assert_eq!(vm.can_run(&body), Err(OpCode::Add));
+    /// assert_eq!(vm.enable(OpCode::Add).can_run(&body), Ok(()));
+    /// ```
+    pub fn empty() -> Self {
+        Vm {
+            handles: vec![OpCodeHandle::Disabled; SLOTS],
+            inspector: None,
+        }
+    }
+
+    /// A computation-only sandbox for running untrusted IL: an allow-list of
+    /// the opcodes that compute on what the method was given. It can do
+    /// arithmetic, comparisons and conversions, load constants (string
+    /// literals included), use its locals and arguments, branch and handle
+    /// exceptions, test and unbox types, and read and write the arrays,
+    /// objects and pointers passed to it.
+    ///
+    /// Everything else is off, so the method **cannot** invoke or allocate:
+    /// no `call`, `callvirt`, `calli`, `jmp` or `newobj`, no `constrained.`
+    /// call, no function pointer (`ldftn`, `ldvirtftn`), no `newarr`,
+    /// `localloc`, `box` or `initobj`, and no static field (whose first use
+    /// could run a type initializer). Combine with a tight
+    /// [`VmLimits`](crate::VmLimits) for the step budget. Reaching a disabled
+    /// opcode follows the on-missing policy; [`disabled`](Self::disabled)
+    /// lists them.
+    ///
+    /// ```
+    /// use hao::dotnet::il::OpCode;
+    /// use hao_vm::Vm;
+    ///
+    /// let off: Vec<OpCode> = Vm::sandbox().disabled().collect();
+    /// assert!(off.contains(&OpCode::Calli) && off.contains(&OpCode::Localloc));
+    /// assert!(!off.contains(&OpCode::Mul));
+    /// ```
     pub fn sandbox() -> Self {
-        Self::full()
-            .disable(OpCode::Newarr)
-            .disable(OpCode::Newobj)
-            .disable(OpCode::Call)
-            .disable(OpCode::Callvirt)
+        Self::empty().enable_all(all_opcodes().filter(|op| computes_on_what_it_was_given(*op)))
+    }
+
+    /// Turn one opcode on, with its built-in semantics.
+    pub fn enable(mut self, op: OpCode) -> Self {
+        self.handles[slot(op)] = OpCodeHandle::Default;
+        self
+    }
+
+    /// [`enable`](Self::enable) each of `ops`.
+    pub fn enable_all(mut self, ops: impl IntoIterator<Item = OpCode>) -> Self {
+        for op in ops {
+            self.handles[slot(op)] = OpCodeHandle::Default;
+        }
+        self
+    }
+
+    /// The opcodes this VM refuses, in encoding order.
+    pub fn disabled(&self) -> impl Iterator<Item = OpCode> + '_ {
+        all_opcodes().filter(|op| matches!(self.handle(*op), OpCodeHandle::Disabled))
     }
 
     /// Replace one opcode's handling with `f`. `f` may call

@@ -49,8 +49,18 @@ fn sandboxing() {
         "  disable(mul):  Double(21) => {:?}",
         run(&Vm::full().disable(OpCode::Mul))
     );
-    // Vm::sandbox() is the ready-made preset: full() minus allocation and calls.
+    // Vm::sandbox() is the ready-made allow-list: computation only.
     println!("  sandbox():     Double(21) => {:?}", run(&Vm::sandbox()));
+    // Vm::empty() enables nothing: an allow-list names every opcode it permits.
+    let allow_list = Vm::empty().enable_all([OpCode::Ldarg_0, OpCode::Ldc_I4_2, OpCode::Ret]);
+    println!(
+        "  empty() + 3:   can_run => {:?}",
+        allow_list.can_run(&doubler)
+    );
+    println!(
+        "  ... + mul:     Double(21) => {:?}",
+        run(&allow_list.enable(OpCode::Mul))
+    );
 }
 
 /// Override an opcode (delegating to the built-in semantics) or trace every one —

@@ -260,8 +260,20 @@ to keep a static write, so whatever its purity it gives no value, and reports
 A `Vm` decides, per opcode, how a run handles it, and you install it through
 `VmOptions::vm` (the default, `None`, is the plain interpreter — every opcode enabled). This
 makes sandboxing *structural*: disable the opcodes untrusted IL must not use and it
-physically cannot reach them — no after-the-fact limit knob to get wrong. `Vm::sandbox()` is a
-ready-made preset (full minus allocation and calls); or disable individual opcodes:
+physically cannot reach them — no after-the-fact limit knob to get wrong. Three presets start a
+`Vm`:
+
+- `Vm::full()` enables every opcode; take some away with `disable`.
+- `Vm::empty()` enables none; build an allow-list with `enable` and `enable_all`, so an opcode
+  you didn't think of stays off.
+- `Vm::sandbox()` is the ready-made allow-list of computation: arithmetic, constants, locals and
+  arguments, branches, exception flow, type tests, and reads and writes of the arrays, objects
+  and pointers the method was given. It has no way to invoke (`call`, `callvirt`, `calli`,
+  `jmp`, `newobj`, a `constrained.` call, `ldftn`/`ldvirtftn`), to allocate (`newarr`,
+  `localloc`, `box`, `initobj`) or to touch a static field. `Vm::sandbox().disabled()` lists
+  what is off.
+
+Disabling one opcode:
 
 ```rust
 use hao::dotnet::il::{Emitter, OpCode};

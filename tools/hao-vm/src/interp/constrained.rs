@@ -85,13 +85,28 @@ fn rewrite(
 }
 
 /// `constrained. T` followed by its `callvirt`: the call made as `T` asks,
-/// then the step after it. Hooks and observers see only the prefix.
+/// then the step after it. Debug hooks and observers see only the prefix;
+/// the call runs through the installed [`Vm`]'s handle for it, so a VM that
+/// disables or overrides the call opcode does so here too.
 pub(super) fn step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
     let pc = ctx.pc;
     let next = ctx.code.get(pc + 1)?;
+    if let Some(vm) = ctx.opts.vm {
+        if matches!(vm.handle(next.opcode), OpCodeHandle::Disabled) {
+            ctx.report.missing = Some(next.opcode);
+            return None;
+        }
+    }
     let call = rewrite(insn, next, emu, ctx.statics)?;
     ctx.pc = pc + 1;
-    let step = step::builtin_step_inner(&call, emu, ctx);
+    let step = match ctx.opts.vm.map(|vm| vm.handle(call.opcode)) {
+        None | Some(OpCodeHandle::Default) => step::builtin_step_inner(&call, emu, ctx),
+        Some(OpCodeHandle::Handler(handler)) => Some(handler(&call, emu, ctx)),
+        Some(OpCodeHandle::Disabled) => {
+            ctx.report.missing = Some(call.opcode);
+            None
+        }
+    };
     ctx.pc = pc;
     Some(match step? {
         Step::Advance => Step::Jump(pc + 2),

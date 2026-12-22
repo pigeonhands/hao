@@ -54,7 +54,8 @@
 //! one. Install it through [`VmOptions::vm`] (the default, `None`, is the plain
 //! interpreter — every opcode enabled).
 //!
-//! Sandbox untrusted IL by disabling the opcodes it must not use; reaching a
+//! Sandbox untrusted IL by enabling only the opcodes it may use
+//! ([`Vm::empty`], [`Vm::sandbox`]) or disabling the ones it must not; reaching a
 //! disabled opcode stops the run and is recorded in [`VmReport::missing`]. Here a
 //! VM that forbids multiplication declines a body that multiplies:
 //!
@@ -76,8 +77,10 @@
 //! let out = eval_with_statics_options(&body, &[Value::I32(21)], &mut StaticStore::new(), opts);
 //! assert_eq!(out, None);
 //!
-//! // `Vm::sandbox()` is a ready-made preset: full() minus allocation and calls.
-//! let _sandbox = Vm::sandbox();
+//! // `Vm::sandbox()` is the ready-made allow-list: computation only, with no
+//! // opcode that invokes, allocates or touches a static.
+//! assert_eq!(Vm::sandbox().can_run(&body), Ok(()));
+//! assert!(Vm::sandbox().disabled().any(|opcode| opcode == OpCode::Call));
 //! ```
 //!
 //! Trace or decorate without changing semantics: [`Vm::inspect`] observes every
