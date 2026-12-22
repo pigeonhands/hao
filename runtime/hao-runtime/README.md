@@ -143,7 +143,8 @@ let runtime = Runtime::mono(&MonoOptions {
   ```
   A `call` on the main thread runs inline; one made before the main thread is known, before
   anything pumps the queue, or after `shut_down` returns a `DispatchError` instead of waiting
-  forever.
+  forever. A thread that learns the main thread's id records it with
+  `QUEUE.set_main_thread_id(thread)`, so calls are taken before the first pump.
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
   with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is

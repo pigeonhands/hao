@@ -43,8 +43,10 @@
 //! - A `call` before the main thread is known is refused
 //!   ([`DispatchError::MainThreadUnknown`]): it could be the main thread
 //!   asking, and would then wait for itself. Record the main thread with
-//!   [`set_main_thread`](MainThreadQueue::set_main_thread) at start-up; the
-//!   first [`pump`](MainThreadQueue::pump) records it otherwise.
+//!   [`set_main_thread`](MainThreadQueue::set_main_thread) at start-up, or
+//!   from another thread with
+//!   [`set_main_thread_id`](MainThreadQueue::set_main_thread_id); the first
+//!   [`pump`](MainThreadQueue::pump) records it otherwise.
 //! - Work handed over before anything pumps the queue is refused
 //!   ([`DispatchError::PumpNotInstalled`]).
 //! - After [`shut_down`](MainThreadQueue::shut_down) nothing is accepted
@@ -73,7 +75,8 @@ pub enum DispatchError {
     PumpNotInstalled,
     /// [`call`](MainThreadQueue::call) was made before the main thread was
     /// known, when it can't be told whether the caller is that thread and
-    /// would wait for itself. See [`MainThreadQueue::set_main_thread`].
+    /// would wait for itself. See [`MainThreadQueue::set_main_thread`] and
+    /// [`MainThreadQueue::set_main_thread_id`].
     #[error("the main thread isn't known yet, so a call can't safely wait for it")]
     MainThreadUnknown,
     /// The queue was shut down: the closure was refused, or dropped unrun.
@@ -133,7 +136,31 @@ impl MainThreadQueue {
     /// so a [`call`](Self::call) made there before the first frame runs inline
     /// instead of being refused.
     pub fn set_main_thread(&self) {
-        self.main_thread.get_or_init(|| std::thread::current().id());
+        self.set_main_thread_id(std::thread::current().id());
+    }
+
+    /// Records `thread` as the main thread, if none is recorded yet. For code
+    /// that learns which thread is the engine's main thread while running on
+    /// another one: from then on a [`call`](Self::call) on `thread` runs
+    /// inline, and one from any other thread is queued for it, before the
+    /// first [`pump`](Self::pump) has run.
+    ///
+    /// ```
+    /// use hao_runtime::dispatch::MainThreadQueue;
+    ///
+    /// static QUEUE: MainThreadQueue = MainThreadQueue::new();
+    ///
+    /// // The engine's main thread, as some other thread came to know it.
+    /// let main_thread = std::thread::current().id();
+    /// std::thread::spawn(move || QUEUE.set_main_thread_id(main_thread))
+    ///     .join()
+    ///     .unwrap();
+    ///
+    /// assert!(QUEUE.is_main_thread());
+    /// assert_eq!(QUEUE.call(|| 6 * 7), Ok(42));
+    /// ```
+    pub fn set_main_thread_id(&self, thread: ThreadId) {
+        self.main_thread.get_or_init(|| thread);
     }
 
     /// Whether the calling thread is the recorded main thread; `false` while
@@ -337,6 +364,34 @@ mod tests {
         queue.set_main_thread();
         // No pump is installed: queued, this would never run.
         assert_eq!(queue.call(|| 7), Ok(7));
+    }
+
+    #[test]
+    fn a_main_thread_recorded_by_id_from_another_thread_takes_calls_before_a_pump() {
+        let queue = Arc::new(MainThreadQueue::new());
+        let main_thread = std::thread::current().id();
+        let recording_queue = queue.clone();
+        std::thread::spawn(move || recording_queue.set_main_thread_id(main_thread))
+            .join()
+            .unwrap();
+        assert!(queue.is_main_thread());
+        // No pump has run: on the main thread the call runs inline.
+        assert_eq!(queue.call(|| 7), Ok(7));
+        // From another thread it is queued for the recorded thread.
+        queue.mark_pump_installed();
+        let ran_on = pump_until_done(&queue, |queue| queue.call(|| std::thread::current().id()));
+        assert_eq!(ran_on, Ok(main_thread));
+    }
+
+    #[test]
+    fn the_first_recorded_main_thread_stays() {
+        let queue = MainThreadQueue::new();
+        queue.set_main_thread();
+        let other_thread = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+        queue.set_main_thread_id(other_thread);
+        assert!(queue.is_main_thread());
     }
 
     #[test]

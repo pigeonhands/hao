@@ -18,10 +18,10 @@
 //!   that can't start until the caller returns. A caller can therefore batch
 //!   many main-thread operations into one round trip by `call`ing a closure
 //!   that makes them, even when each operation goes through `call` on its own.
-//! - The main thread is the one that started the runtime, known from
-//!   [`on_init`](crate::on_init) on; in a game the mod was injected into
-//!   after that, it is known once a frame has been pumped, and a [`call`]
-//!   from another thread is refused until then.
+//! - The main thread is the one that started the runtime, known to every
+//!   thread as soon as the runtime has started; in a game the mod was
+//!   injected into after that, it is known once a frame has been pumped, and
+//!   a [`call`] from another thread is refused until then.
 //! - After [`shutdown`](crate::shutdown) nothing is accepted, and no [`call`]
 //!   is left waiting.
 //! - A panic in a queued job is caught and logged and the remaining jobs
@@ -65,11 +65,11 @@ pub(crate) fn shut_down() {
     QUEUE.shut_down();
 }
 
-/// Records the calling thread as Unity's main thread when it is the one that
-/// started the runtime.
+/// Records the thread that started the runtime, when it is known, as Unity's
+/// main thread. Any thread can do this.
 pub(crate) fn adopt_init_thread() {
-    if hao_il2cpp_runtime::init_thread() == Some(std::thread::current().id()) {
-        QUEUE.set_main_thread();
+    if let Some(init_thread) = hao_il2cpp_runtime::init_thread() {
+        QUEUE.set_main_thread_id(init_thread);
     }
 }
 
