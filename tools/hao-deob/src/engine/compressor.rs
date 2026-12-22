@@ -27,8 +27,9 @@
 use std::io::Read;
 
 use flate2::read::DeflateDecoder;
-use hao::prelude::well_known::{SystemIoCompressionType, SystemReflectionType, WellKnown};
+use hao::prelude::well_known::{AssemblyMethod, SystemIoCompressionType, WellKnown};
 
+use crate::engine::il_shape::is_reflection_invoke;
 use crate::engine::keystream::{recover_lcg, Lcg};
 use crate::prelude::*;
 
@@ -178,17 +179,13 @@ fn recognize(module: &Module) -> Option<(String, Lcg)> {
         let Some(callee) = insn.callee() else {
             continue;
         };
-        let on_assembly = declared_on(callee, SystemReflectionType::Assembly);
-        if on_assembly && callee.name_is("GetManifestResourceStream") {
+        let known = callee.well_known_method();
+        if known == Some(AssemblyMethod::GetManifestResourceStream.into()) {
             got_resource = true;
             resource_name = last_string.clone();
-        } else if on_assembly && callee.name_is("Load") {
+        } else if known == Some(AssemblyMethod::LoadBytes.into()) {
             got_load = true;
-        } else if callee.name_is("Invoke")
-            && (declared_on(callee, SystemReflectionType::MethodBase)
-                || declared_on(callee, SystemReflectionType::MethodInfo)
-                || declared_on(callee, SystemReflectionType::ConstructorInfo))
-        {
+        } else if is_reflection_invoke(callee) {
             got_invoke = true;
         } else if callee.is_ctor() && declared_on(callee, SystemIoCompressionType::DeflateStream) {
             got_deflate = true;
@@ -227,6 +224,7 @@ fn raw_inflate(data: &[u8], max_bytes: usize) -> std::result::Result<Vec<u8>, St
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use hao::prelude::well_known::SystemReflectionType;
     use hao::prelude::*;
 
     #[test]

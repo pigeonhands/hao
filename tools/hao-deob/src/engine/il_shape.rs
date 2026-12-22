@@ -1,6 +1,9 @@
 //! Small instruction-shape predicates the recognisers share.
 
-use hao::dotnet::il::{Const, Instruction, SlotAccess};
+use hao::dotnet::il::{Const, Instruction, MemberToken, SlotAccess};
+use hao::prelude::well_known::{
+    ConstructorInfoMethod, MethodBaseMethod, SystemReflectionType, WellKnownMethod,
+};
 
 /// Whether `insn` is `ldc.i4 value`, in any encoding.
 pub(crate) fn is_i4(insn: &Instruction, value: i32) -> bool {
@@ -28,6 +31,29 @@ pub(crate) fn loaded_arg(insn: &Instruction) -> Option<u16> {
     match insn.arg_access() {
         Some((SlotAccess::Load, arg)) => Some(arg),
         Some((SlotAccess::Store | SlotAccess::Address, _)) | None => None,
+    }
+}
+
+/// Whether `callee` is the reflection `Invoke` of a method or constructor, in
+/// either overload (the `BindingFlags`-carrying ones pass
+/// `DoNotWrapExceptions`).
+pub(crate) fn is_reflection_invoke(callee: &MemberToken) -> bool {
+    match callee.well_known_method() {
+        Some(
+            WellKnownMethod::MethodBase(
+                MethodBaseMethod::Invoke | MethodBaseMethod::InvokeWithBinder,
+            )
+            | WellKnownMethod::ConstructorInfo(
+                ConstructorInfoMethod::Invoke | ConstructorInfoMethod::InvokeWithBinder,
+            ),
+        ) => true,
+        // `MethodInfo` declares no `Invoke` of its own, but a reference may
+        // still name it as the declaring type.
+        Some(_) | None => {
+            callee.name_is("Invoke")
+                && callee.declaring_type().and_then(|t| t.well_known())
+                    == Some(SystemReflectionType::MethodInfo.into())
+        }
     }
 }
 

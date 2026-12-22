@@ -1,14 +1,12 @@
 //! Recognising the interpreter's helper methods by the shape of their bodies.
 
 use super::classify::*;
+use crate::engine::il_shape::is_reflection_invoke;
 use crate::engine::vm::{classify_elem, is_i4, loaded_arg, sig_is_object, ElemKind};
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{
-    ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod, SystemReflectionType, SystemType,
-    WellKnown, WellKnownMethod,
-};
+use hao::prelude::well_known::{FieldInfoMethod, SystemType, WellKnown, WellKnownMethod};
 
 /// Resolves a call instruction to the interpreter helper it invokes, by the
 /// **shape** of that helper's body. `None` for non-calls and unrecognized calls.
@@ -60,23 +58,10 @@ pub(super) fn classify_helper(md: &Method) -> Option<Helper> {
                         is_static: has_ldnull,
                     })
                 }
-                // Either overload: the `BindingFlags`-carrying ones pass
-                // `DoNotWrapExceptions`.
-                WellKnownMethod::MethodBase(
-                    MethodBaseMethod::Invoke | MethodBaseMethod::InvokeWithBinder,
-                )
-                | WellKnownMethod::ConstructorInfo(
-                    ConstructorInfoMethod::Invoke | ConstructorInfoMethod::InvokeWithBinder,
-                ) => return Some(Helper::Invoke),
                 _ => {}
             }
         }
-        // `MethodInfo` declares no `Invoke` of its own, but a reference may
-        // still name it as the declaring type.
-        if callee.name_is("Invoke")
-            && callee.declaring_type().and_then(|t| t.well_known())
-                == Some(SystemReflectionType::MethodInfo.into())
-        {
+        if is_reflection_invoke(callee) {
             return Some(Helper::Invoke);
         }
     }
