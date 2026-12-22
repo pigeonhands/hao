@@ -180,7 +180,7 @@ impl<'m> ModuleWriter<'m> {
         }
         owners.sort_by_key(|(owner, gp)| (owner.encode(), gp.get().number));
         for (owner, gp) in &owners {
-            self.generic_params.add(gp);
+            self.generic_params.add_owned(gp, "GenericParam")?;
             let g = gp.get();
             let row = GenericParamTableRow {
                 number: g.number,

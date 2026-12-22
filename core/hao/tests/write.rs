@@ -659,3 +659,19 @@ fn modulepe_carries_pe_and_round_trips() {
     std::fs::write(dir.join("Sample.dll"), &written).unwrap();
     assert_eq!(run(&dir), sample.expected_output);
 }
+
+#[test]
+fn a_generic_param_listed_by_two_owners_is_an_error() {
+    let mut module = Module::new("Shared", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let first = module.add_type(TypeDef::new(TypeAttributes::Public, "NS", "First`1", None));
+    let second = module.add_type(TypeDef::new(TypeAttributes::Public, "NS", "Second`1", None));
+    let parameter = Entry::new(GenericParam {
+        name: "T".into(),
+        ..Default::default()
+    });
+    first.get_mut().generic_params.push(parameter.clone());
+    second.get_mut().generic_params.push(parameter);
+
+    let error = module.write().unwrap_err().to_string();
+    assert!(error.contains("GenericParam"), "{error}");
+}
