@@ -379,9 +379,17 @@ mod tests {
     use super::*;
     use std::sync::{atomic::AtomicUsize, Arc, Barrier};
 
-    // One test: the queue and the initialised flag are process-global.
+    /// Held by each test that uses what this module keeps for the process:
+    /// the queue and the flags.
+    static PROCESS_STATE: Mutex<()> = Mutex::new(());
+
+    fn process_state() -> std::sync::MutexGuard<'static, ()> {
+        PROCESS_STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn every_callback_is_queued_for_the_drain_or_handed_back() {
+        let _state = process_state();
         const THREADS: usize = 8;
         const PER_THREAD: usize = 200;
         let handed_back = Arc::new(AtomicUsize::new(0));
@@ -412,10 +420,12 @@ mod tests {
             THREADS * PER_THREAD
         );
         assert!(take_callbacks_once().is_empty());
+        INITIALIZED.store(false, Ordering::SeqCst);
     }
 
     #[test]
     fn a_failed_init_hook_can_be_tried_again() {
+        let _state = process_state();
         // This process has no `il2cpp_init` to hook.
         let library = Library::current().unwrap();
         assert!(matches!(hook_init(&library), Err(Error::NotFound(_))));
@@ -433,6 +443,7 @@ mod tests {
     /// `il2cpp_domain_get` aborts here, as every function not replaced does.
     #[test]
     fn the_runtime_has_started_once_the_core_library_is_set() {
+        let _state = process_state();
         let with_corlib = |corlib: unsafe extern "C" fn() -> crate::Ptr| {
             let mut api = crate::Api::aborting_for_tests();
             api.il2cpp_get_corlib = corlib;
