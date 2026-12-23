@@ -143,8 +143,10 @@ pub(super) fn field_receiver(
 }
 
 /// The in-module method a call token targets, resolving a generic instantiation
-/// (`MethodSpec`) to its definition. Type arguments are irrelevant here — the
-/// decrypter dispatches on a numeric tag, not `typeof(T)`.
+/// (`MethodSpec`, or a `MemberRef` on a generic type) to its definition. The
+/// type arguments aren't part of the answer: a call takes them from the token
+/// itself. `None` for a method of another assembly, and for a token that
+/// names no method.
 pub fn callee_method(
     token: &MemberToken,
 ) -> Option<hao::dotnet::entries::Entry<hao::dotnet::entries::Method>> {

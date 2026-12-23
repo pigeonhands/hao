@@ -1136,6 +1136,7 @@ Runnable, each building its module in memory with `hao`:
 | `purity`     | pure runs: stop on unmodeled calls, effects, environment reads, and (`ArgumentsOnly`) on state that outlives the run |
 | `debug`      | the `DebugHook` a debugger is built on                                |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
+| `pinvoke_native` | marshals an `ExternCall` into the `native` crate, to make the real call (`native` feature) |
 | `external`   | the `ExternalModules` hook that runs the code of other assemblies     |
 | `convert`    | Rust values as VM arguments (`IntoVmValue`, `IntoVmObject`)           |
 | `intrinsics` | the BCL members modeled directly, one submodule per .NET namespace, behind the `Intrinsics` trait (crate-internal) |

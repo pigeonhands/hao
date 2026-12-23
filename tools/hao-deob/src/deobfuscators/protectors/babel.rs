@@ -3,9 +3,10 @@
 //! Babel's V1 string decrypter is a self-contained `string Decrypt(string, int)`
 //! that XORs each char of its argument with the key (`c ^ k`) — a pure function of
 //! its two literal arguments — so hao reverses it by *executing* the decrypter
-//! through the shared [`generic_engine`]. The later V2/V2_16 forms read a key from an
-//! embedded resource; those fold once the VM can read manifest resources (the
-//! pass is a no-op on them until then, leaving their calls untouched).
+//! through the shared [`generic_engine`]. The later V2/V2_16 forms read their key from
+//! an embedded resource, which the engine serves from the module
+//! ([`ModuleResources`](crate::engine::module_host::ModuleResources)), so they fold
+//! the same way.
 
 use crate::deobfuscators::group::generic_engine;
 use crate::detect;
@@ -40,8 +41,8 @@ impl Deobfuscator for Babel {
         options: &RunOptions,
         progress: &mut dyn Progress,
     ) -> Result<bool> {
-        // Executes the string decrypter over its literal arguments (and, once the
-        // VM can read resources, the resource-keyed V2 forms too).
+        // Executes the string decrypter over its literal arguments, reading a
+        // resource-keyed form's key from the module.
         generic_engine().deobfuscate_with_options(module, options, progress)
     }
 }

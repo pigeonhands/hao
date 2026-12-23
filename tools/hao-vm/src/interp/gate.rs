@@ -8,11 +8,16 @@ use super::{eval, Run, StaticStore};
 use crate::external::ExternalModules;
 use crate::{intrinsics, opcodes};
 
-/// Whether `body` contains only opcodes the stateless interpreter can execute
-/// with no observable side effects: value computation, local arrays, control
-/// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics. It's what
-/// [`eval`] and a [`Run::body`] without a store run; a body reading or writing statics
-/// needs [`is_interpretable_with_statics`].
+/// Whether `body` contains only instructions a run without a static store
+/// executes: computation, arrays, objects and their fields, boxing, reads
+/// through pointers, calls, control flow and exception handling. It's what
+/// [`eval`] and a [`Run::body`] without a store run; a body that uses the
+/// module's static fields or writes through a pointer needs
+/// [`is_interpretable_with_statics`].
+///
+/// This looks at `body` alone. A call is admitted whatever it calls: a method
+/// of the module is checked when the call runs, and so is what to do about a
+/// BCL method that isn't modeled.
 pub fn is_interpretable(body: &MethodBody) -> bool {
     interpretable(body, false, None)
 }

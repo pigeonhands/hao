@@ -212,8 +212,8 @@ pub(crate) fn is_pointer_write(op: OpCode) -> bool {
 }
 
 /// Whether the emulator models `op`'s semantics faithfully (not just its stack
-/// effect): the value, array and pointer classes above, plus the checked
-/// conversions (an out-of-range source yields `Unknown` rather than a value).
+/// effect): the value, array and pointer classes above, plus the
+/// [checked conversions](is_checked_conversion).
 pub(crate) fn is_emulated(op: OpCode) -> bool {
     is_value(op)
         || is_array(op)

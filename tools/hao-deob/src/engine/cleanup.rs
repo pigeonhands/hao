@@ -131,7 +131,7 @@ fn is_foldable_unary(op: OpCode) -> bool {
 
 /// Replaces `stloc N` with `pop` whenever local `N` is never loaded anywhere in
 /// the method (so the store is dead but the value on the stack must still be
-/// discarded). A following [`remove_push_pop`] then drops the producer too.
+/// discarded). A following [`remove_dead_pure_values`] then drops the producer too.
 ///
 /// A **pinned** local (a `fixed`-statement pointer, `TypeSig::Pinned`) is skipped
 /// even when never loaded: its store is what keeps the pointed-at object from
