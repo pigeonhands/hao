@@ -11,18 +11,19 @@ use super::{
 };
 use crate::{
     dotnet::md::calculator::{CalculateTableSize, SizeCalculator},
-    error::Result,
+    error::{HaoError, Result},
     io::ReadData,
 };
 
-/// Calls `$callback! { plain: [...] custom_read: [...] }` with every row type
-/// hao writes as `Row { column, ... }`, columns in on-disk order. A column
-/// tagged `@list` is a member run-list start.
+/// Calls `$callback! { plain: [...] single_row: [...] custom_read: [...] }`
+/// with every row type hao writes as `Row { column, ... }`, columns in on-disk
+/// order. A column tagged `@list` is a member run-list start.
 ///
-/// `plain` rows are read column by column; `custom_read` rows have a
-/// hand-written reader in [`tables`](super::tables) (a row-count check, or a
-/// column that only some stream versions have) and list just the columns
-/// that are written.
+/// `plain` rows are read column by column. So are `single_row` rows, given as
+/// `Row { column, ... } in table: "error"`, once the header's `table` is known
+/// to have exactly one row. `custom_read` rows have a hand-written reader in
+/// [`tables`](super::tables) (a column that only some stream versions have)
+/// and list just the columns that are written.
 macro_rules! for_each_row_columns {
     ($callback:ident) => {
         $callback! {
@@ -64,9 +65,13 @@ macro_rules! for_each_row_columns {
                 MethodSpecTableRow { method, instantiation }
                 GenericParamConstraintTableRow { owner, constraint }
             ]
-            custom_read: [
+            single_row: [
                 ModulesTableRow { generation, name, mvid, enc_id, enc_base_id }
+                    in module: "Module table should have exactly one entry"
                 AssemblyTableRow { hash_alg_id, major_version, minor_version, build_number, revision_number, flags, public_key, name, locale }
+                    in assembly: "Assembly table should have exactly one entry"
+            ]
+            custom_read: [
                 GenericParamTableRow { number, flags, owner, name }
             ]
         }
@@ -156,9 +161,14 @@ fn width_of<Row, Column: ColumnWidth>(
 
 macro_rules! row_readers {
     (
-        plain: [$($row:ident { $($field:ident $(@$list:ident)?),* })*]
+        plain: [$($plain:ident $plain_columns:tt)*]
+        single_row: [$($single:ident $single_columns:tt in $table:ident: $error:literal)*]
         custom_read: [$($custom_read:tt)*]
-    ) => {$(
+    ) => {
+        $(row_readers!(@row $plain $plain_columns);)*
+        $(row_readers!(@row $single $single_columns in $table: $error);)*
+    };
+    (@row $row:ident { $($field:ident $(@$list:ident)?),* } $(in $table:ident: $error:literal)?) => {
         impl<'a> CalculateTableSize<$row> for SizeCalculator<'a> {
             fn calculate_table_size_bytes(&self) -> usize {
                 0 $(+ width_of(|row: &$row| &row.$field, self))*
@@ -167,11 +177,14 @@ macro_rules! row_readers {
 
         impl<'a> ReadData<$row> for TablesStreamReader<'a> {
             fn read(&mut self) -> Result<$row> {
+                $(if self.header.table_locations.$table.rows != 1 {
+                    return Err(HaoError::BadImageFormat($error));
+                })?
                 Ok($row {
                     $($field: self.read()?,)*
                 })
             }
         }
-    )*};
+    };
 }
 for_each_row_columns!(row_readers);

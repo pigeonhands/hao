@@ -143,8 +143,12 @@ pub(crate) trait ValidateRow {
 /// order [`for_each_row_columns`] lists. A column tagged `@list` is a member
 /// run-list start, validated with the one-past-the-end sentinel allowed.
 macro_rules! rows {
-    (plain: [$($plain:tt)*] custom_read: [$($custom_read:tt)*]) => {
-        rows! { @rows $($plain)* $($custom_read)* }
+    (
+        plain: [$($plain:tt)*]
+        single_row: [$($single:ident $single_columns:tt in $table:ident: $error:literal)*]
+        custom_read: [$($custom_read:tt)*]
+    ) => {
+        rows! { @rows $($plain)* $($single $single_columns)* $($custom_read)* }
     };
     (@rows $($row:ident { $($field:ident $(@$list:ident)?),* })*) => {$(
         impl WriteRow for $row {

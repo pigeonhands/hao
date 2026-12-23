@@ -30,33 +30,6 @@ pub struct ModulesTableRow {
     pub enc_base_id: GuidStreamOffset,
 }
 
-impl<'a> CalculateTableSize<ModulesTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u16>()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + GuidStreamOffset::streams_offset_size(self.flags).byte_size()
-            + GuidStreamOffset::streams_offset_size(self.flags).byte_size()
-            + GuidStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<ModulesTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<ModulesTableRow> {
-        if self.header.table_locations.module.rows != 1 {
-            return Err(crate::error::HaoError::BadImageFormat(
-                "Module table should have exactly one entry",
-            ));
-        }
-        Ok(ModulesTableRow {
-            generation: self.read()?,
-            name: self.read()?,
-            mvid: self.read()?,
-            enc_id: self.read()?,
-            enc_base_id: self.read()?,
-        })
-    }
-}
-
 /// A row of the TypeRef table (ECMA-335 §II.22.38): a type defined in another
 /// module or assembly.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -453,42 +426,6 @@ pub struct AssemblyTableRow {
     pub name: StringsStreamOffset,
     /// Culture, e.g. `en-US`, in #Strings; empty for neutral.
     pub locale: StringsStreamOffset,
-}
-
-impl<'a> CalculateTableSize<AssemblyTableRow> for SizeCalculator<'a> {
-    fn calculate_table_size_bytes(&self) -> usize {
-        self.size_of_prim::<u32>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<u16>()
-            + self.size_of_prim::<AssemblyFlags>()
-            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
-    }
-}
-
-impl<'a> ReadData<AssemblyTableRow> for TablesStreamReader<'a> {
-    fn read(&mut self) -> Result<AssemblyTableRow> {
-        if self.header.table_locations.assembly.rows != 1 {
-            return Err(crate::error::HaoError::BadImageFormat(
-                "Assembly table should have exactly one entry",
-            ));
-        }
-
-        Ok(AssemblyTableRow {
-            hash_alg_id: self.read()?,
-            major_version: self.read()?,
-            minor_version: self.read()?,
-            build_number: self.read()?,
-            revision_number: self.read()?,
-            flags: AssemblyFlags::from_bits_retain(self.read()?),
-            public_key: self.read()?,
-            name: self.read()?,
-            locale: self.read()?,
-        })
-    }
 }
 
 /// A row of the AssemblyProcessor table (ECMA-335 §II.22.4). Unused: the
