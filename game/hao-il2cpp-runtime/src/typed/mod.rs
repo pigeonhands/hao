@@ -4,6 +4,8 @@ mod element_type;
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) mod fake_metadata;
 #[cfg(target_arch = "x86_64")]
+mod field_values;
+#[cfg(target_arch = "x86_64")]
 mod generic;
 mod hook;
 mod method;
@@ -13,6 +15,8 @@ mod native_arguments;
 mod native_layout;
 #[cfg(target_arch = "x86_64")]
 mod native_signature;
+#[cfg(target_arch = "x86_64")]
+mod native_value;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests;
 mod values;

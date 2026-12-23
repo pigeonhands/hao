@@ -71,7 +71,7 @@ impl Il2Cpp {
     }
 
     /// The error for a type that could not be laid out.
-    fn no_native_layout(&self, il2cpp_type: Ptr) -> Error {
+    pub(super) fn no_native_layout(&self, il2cpp_type: Ptr) -> Error {
         let name = (!il2cpp_type.is_null())
             .then(|| self.type_name(il2cpp_type))
             .flatten();

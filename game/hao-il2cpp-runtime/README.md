@@ -70,6 +70,26 @@ fn print_arguments(il2cpp: &'static Il2Cpp) -> Result<()> {
 alignment and each instance field's offset, size and C type, and `Il2Cpp::native_type` the C
 type of any `Il2CppType*`. These are x86-64 only, like `hook_generic`.
 
+Fields can be used at a type that is only known when the mod runs: `Field::value_type` gives the
+C type and the kind of value, `Field::read_value` reads it as a `native::Value`, and
+`Field::write_value` writes one, a struct whole and at its real size. A value of another type or
+size is an `Error::Value`; nothing is converted or cut short.
+
+```rust,no_run
+use hao_il2cpp_runtime::{Class, Object, Result};
+
+/// Prints every instance field `class` declares, as `object` has it.
+///
+/// # Safety
+/// `object` must be an instance of `class`.
+unsafe fn print_fields(class: Class, object: Object) -> Result<()> {
+    for field in class.fields().filter(|field| !field.is_static()) {
+        println!("{} = {:?}", field.name(), unsafe { field.read_value(Some(object)) }?);
+    }
+    Ok(())
+}
+```
+
 A method's signature is also available in parts, not only as the string: `Method::name`,
 `is_instance`, `return_type_name`, and `parameters` (each a `Parameter` with its `name` and
 `type_name`, or `parameter_type_name(i)` / `parameter_name(i)`). `signature` is built from these.
@@ -188,5 +208,5 @@ exports. The `reflect` feature adds facet reflection roots, as in [hao](../hao#r
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-runtime` loads the game's Il2Cpp runtime
 into the test process, hooks `String.Concat` and `Int32.Parse` with raw and typed hooks, reads
-static fields, arrays and the class hierarchy, and checks Unity struct and enum types. Without the
-variable that test skips; the others hook functions of the test process itself.
+static fields, arrays and the class hierarchy, and checks Unity struct and enum types; another test
+reads and writes fields of every kind. Without the variable those tests skip; the others hook functions of the test process itself.

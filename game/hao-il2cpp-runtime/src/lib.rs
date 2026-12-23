@@ -735,7 +735,8 @@ impl Field {
     /// Writes this static field's value. Only for a field whose value is
     /// stored in it, such as a number or a struct. The runtime takes an
     /// object or a pointer itself, not the address of one as this passes:
-    /// [`Field::write_object`] stores an object.
+    /// [`Field::write_object`] stores an object, and [`Field::write_value`] a
+    /// pointer.
     ///
     /// # Safety
     /// As for [`Field::read_static`], and the field must not be of a

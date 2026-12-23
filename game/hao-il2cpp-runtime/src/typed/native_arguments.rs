@@ -60,7 +60,10 @@ impl Il2Cpp {
     ///
     /// # Safety
     /// `il2cpp_type` is a live `Il2CppType*` of this runtime.
-    unsafe fn native_type_and_kind(&self, il2cpp_type: Ptr) -> Result<(Type, NativeKind)> {
+    pub(super) unsafe fn native_type_and_kind(
+        &self,
+        il2cpp_type: Ptr,
+    ) -> Result<(Type, NativeKind)> {
         let api = self.api();
         // SAFETY: by this function's contract. Null is an error here.
         let native_type = unsafe { self.native_type(il2cpp_type) }?;
