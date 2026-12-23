@@ -6,6 +6,7 @@ use crate::{dotnet::entries::*, sync::Shared};
 mod bodies;
 mod load;
 mod lookup;
+pub(crate) use lookup::namespace_boundaries;
 
 pub use load::{ModuleLoadOptions, DEFAULT_MAX_TABLE_ROWS};
 

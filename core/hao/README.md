@@ -275,6 +275,21 @@ is referenced on.
 (or a Godot .NET export's `data_*` folder) and its bundled Mono. Assemblies referencing `mscorlib` are written the same way, and the tests
 run a patched .NET Framework build with Mono when it is installed.
 
+`PathAssemblyResolver::find_method` loads an assembly by name and finds one method in it, such as
+the one a mod is about to hook. A method with overloads needs its parameter count, and the error
+says which of the names was wrong:
+
+```rust
+use hao::dotnet::module::resolver::{MethodLookupError, PathAssemblyResolver};
+use hao::prelude::*;
+
+fn hit_with_damage(game: &std::path::Path) -> Result<Entry<Method>, MethodLookupError> {
+    let mut resolver = PathAssemblyResolver::for_game(game);
+    // `Hit(int damage)` of the class `State` nested in `Game.Player`.
+    resolver.find_method("Assembly-CSharp", "Game.Player+State", "Hit", Some(1))
+}
+```
+
 ## C# output
 
 ```rust

@@ -4,6 +4,16 @@
 use super::*;
 use crate::dotnet::md::streams::tables_stream::ManifestResourceFlags;
 
+/// Every way to read a top-level type's full name as a namespace and a name:
+/// split at the last dot (the usual `Namespace.Name`), then at each earlier
+/// one, then no namespace at all, as names may contain dots.
+pub(crate) fn namespace_boundaries(full_name: &str) -> impl Iterator<Item = (&str, &str)> {
+    full_name
+        .rmatch_indices('.')
+        .map(|(dot, _)| (&full_name[..dot], &full_name[dot + 1..]))
+        .chain([("", full_name)])
+}
+
 impl Module {
     /// The module's file name, e.g. `Example.dll`. This copies it;
     /// [`with_name`](Self::with_name) reads it in place.
@@ -230,10 +240,7 @@ impl Module {
             Some((top_level, nested_names)) => (top_level, Some(nested_names)),
             None => (full_name, None),
         };
-        let top_level = top_level
-            .rmatch_indices('.')
-            .map(|(dot, _)| (&top_level[..dot], &top_level[dot + 1..]))
-            .chain([("", top_level)])
+        let top_level = namespace_boundaries(top_level)
             .find_map(|namespace_and_name| self.find_type(namespace_and_name))?;
         match nested_names {
             Some(nested_names) => top_level.find_nested_type_path(nested_names.split('/')),

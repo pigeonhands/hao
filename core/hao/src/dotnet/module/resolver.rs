@@ -3,11 +3,17 @@
 //! [`Module::from_path`](crate::Module::from_path) resolves dependencies with a
 //! [`PathAssemblyResolver`]; pass your own [`AssemblyResolver`] to
 //! [`Module::load_dependencies`] to control where they come from.
+//! [`PathAssemblyResolver::find_method`] loads an assembly by name to find one
+//! method in it.
 
 use std::{
     fmt::Debug,
     path::{Path, PathBuf},
 };
+
+mod method_lookup;
+
+pub use method_lookup::MethodLookupError;
 
 use super::ModuleLoadOptions;
 use crate::{
@@ -215,6 +221,15 @@ impl PathAssemblyResolver {
             .max_by_key(|p| framework_version_key(p))
     }
 
+    /// The module already loaded for `assembly_name`. Assembly names compare
+    /// case-insensitively, as references do.
+    fn cached(&self, assembly_name: &str) -> Option<&Shared<Module>> {
+        self.loaded
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(assembly_name))
+            .map(|(_, module)| module)
+    }
+
     fn find_path_for(&self, assembly_name: &str) -> Option<PathBuf> {
         self.search_paths
             .iter()
@@ -280,12 +295,7 @@ fn framework_version_key(path: &Path) -> (Vec<u32>, bool, Vec<std::result::Resul
 impl AssemblyResolver for PathAssemblyResolver {
     fn load(&mut self, reference: &AssemblyRef) -> Result<AssemblyLoadResult> {
         let assembly_name = reference.name.as_str();
-        // Assembly names compare case-insensitively, as references do.
-        if let Some((_, module)) = self
-            .loaded
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(assembly_name))
-        {
+        if let Some(module) = self.cached(assembly_name) {
             return Ok(AssemblyLoadResult::Loaded(module.clone()));
         }
 
