@@ -185,7 +185,8 @@ edited graph and `into_body` flattens without cloning the instructions. See
 
 `MethodBody::disassemble` renders a body as ILAsm-style text with offsets, locals and exception
 regions, and an `Instruction` displays as one line of it. `MethodBody::il_offsets` gives the
-byte offset each instruction is written at, `OpCode::from_name` looks an opcode up by its
+byte offset each instruction is written at and `written_il_offsets` adds the size of the written
+code (the offset of a label at the end of the body), `OpCode::from_name` looks an opcode up by its
 mnemonic (`"ldarg.0"`), and `MethodBody::calls_with_arguments` recovers the constant arguments
 of every call site.
 

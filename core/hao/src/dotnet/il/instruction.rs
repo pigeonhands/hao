@@ -457,7 +457,33 @@ impl Instruction {
     }
 }
 
-/// Byte offset of every instruction, plus one extra for the end of the code.
+/// Byte offset of every instruction, plus one extra for the end of the code:
+/// `instructions.len() + 1` entries.
+///
+/// Each instruction is sized in the form it is stored in. A body is not
+/// always written in that form: writing widens a short form whose operand
+/// doesn't fit (a `br.s` over more than 127 bytes, an `ldloc.s` of local
+/// 300), which moves everything after it. So these are the offsets of a body
+/// as written only when nothing in it needs widening, as is the case for
+/// instructions read from a module and not edited since. For the offsets a
+/// body is written with, use
+/// [`MethodBody::written_il_offsets`](super::MethodBody::written_il_offsets).
+///
+/// ```
+/// use hao::dotnet::il::{instruction_offsets, Instruction, Label, MethodBody, OpCode};
+///
+/// // `br.s` over 200 one-byte `nop`s: 2 bytes as stored, 5 once written.
+/// let mut instructions = vec![Instruction::branch(OpCode::Br_S, Label(201))];
+/// instructions.extend((0..200).map(|_| Instruction::simple(OpCode::Nop)));
+/// instructions.push(Instruction::ret());
+///
+/// let stored = instruction_offsets(&instructions);
+/// assert_eq!((stored[1], stored[202]), (2, 203));
+///
+/// let body = MethodBody { instructions, ..Default::default() };
+/// let written = body.written_il_offsets().unwrap();
+/// assert_eq!((written.instruction_offsets[1], written.code_size), (5, 206));
+/// ```
 pub fn instruction_offsets(instructions: &[Instruction]) -> Vec<u32> {
     let mut offsets = Vec::with_capacity(instructions.len() + 1);
     let mut offset = 0;

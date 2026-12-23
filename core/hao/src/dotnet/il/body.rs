@@ -206,6 +206,10 @@ impl MethodBody {
     /// whose operand doesn't fit (a `br.s` over more than 127 bytes), and the
     /// offsets account for that.
     ///
+    /// [`written_il_offsets`](Self::written_il_offsets) gives the same
+    /// offsets together with the size of the written code, which is the
+    /// offset of a label one past the last instruction.
+    ///
     /// Fails when a branch targets a label past the end of the body.
     ///
     /// ```
@@ -221,11 +225,7 @@ impl MethodBody {
     /// assert_eq!(body.il_offsets().unwrap(), [0, 5]);
     /// ```
     pub fn il_offsets(&self) -> Result<Vec<u32>> {
-        // The written offsets end with the total code size; drop it so the
-        // result lines up one-to-one with the instructions.
-        let mut offsets = body_il_offsets(self)?;
-        offsets.truncate(self.instructions.len());
-        Ok(offsets)
+        Ok(self.written_il_offsets()?.instruction_offsets)
     }
 
     /// The index of the instruction that begins at IL byte `offset` of the
@@ -233,8 +233,12 @@ impl MethodBody {
     /// instruction starts exactly there (e.g. `offset` is mid-instruction or
     /// past the end). Useful for following a raw branch target or a PDB
     /// sequence point back to an instruction.
+    ///
+    /// This works out the whole body's offsets on each call; to look up many
+    /// offsets, keep [`written_il_offsets`](Self::written_il_offsets) and use
+    /// its [`instruction_at`](WrittenIlOffsets::instruction_at).
     pub fn instruction_at_offset(&self, offset: u32) -> Result<Option<usize>> {
-        Ok(self.il_offsets()?.binary_search(&offset).ok())
+        Ok(self.written_il_offsets()?.instruction_at(offset))
     }
 }
 

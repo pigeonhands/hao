@@ -52,6 +52,7 @@ mod reader;
 mod slots;
 mod stack;
 mod writer;
+mod written_offsets;
 
 pub use crate::callchain;
 pub use crate::managed_body;
@@ -78,3 +79,4 @@ pub use slots::SlotAccess;
 pub(crate) use stack::stack_effect;
 pub use stack::{compute_max_stack, stack_heights, StackError};
 pub(crate) use writer::{body_il_offsets, encode_body, BodyEncoder};
+pub use written_offsets::WrittenIlOffsets;
