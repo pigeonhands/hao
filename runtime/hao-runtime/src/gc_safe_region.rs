@@ -14,10 +14,11 @@
 //!
 //! This crate keeps to that model on a host's threads:
 //!
-//! - **At rest, a host thread is GC-safe.** Mono leaves a thread in that
-//!   state when it starts on it or attaches it, and CoreCLR treats a thread
-//!   outside managed code that way. A host thread may block for as long as
-//!   it likes.
+//! - **At rest, a host thread is GC-safe.** Mono leaves the thread it starts
+//!   on in that state, this crate leaves a thread it attaches to Mono
+//!   ([`attach_thread`](Runtime::attach_thread), or the first call here on
+//!   it) in it, and CoreCLR treats a thread outside managed code that way. A
+//!   host thread may block for as long as it likes.
 //! - **A call into managed code is GC-unsafe for its length.** On CoreCLR
 //!   the `[UnmanagedCallersOnly]` helper a call goes through makes the
 //!   switch. On Mono a method is called through its code pointer, which

@@ -8,13 +8,19 @@
 //! from GC-unsafe to GC-safe, and aborts the process if the thread was
 //! GC-safe already.
 //!
-//! Mono leaves a thread GC-safe when it attaches it, so that is the state of
-//! a host thread at rest. Everything here follows from that:
+//! Mono leaves the thread that started it GC-safe, and a thread it attaches
+//! GC-unsafe. A host thread that has been attached goes back to its own work
+//! and may wait there for as long as it likes, so attaching one moves it to
+//! GC-safe too ([`GcRegionApi::leave_thread_safe`]). That is the state of a
+//! host thread at rest, and everything here follows from it:
 //!
 //! - A method called through its code pointer runs with no transition of
 //!   its own, so [`Mono::in_managed_code`] makes the thread GC-unsafe for
 //!   the length of the call, together with the reading of object addresses
 //!   before it and the rooting or copying of the result after it.
+//! - The runtime's own functions are entered GC-unsafe as well: a lookup, a
+//!   compilation or an allocation can wait for one of the runtime's locks,
+//!   which it does by moving to GC-safe itself.
 //! - Native code that managed code called without a transition (a hook's
 //!   detour) is GC-unsafe while it runs. [`Mono::in_gc_safe_region`] makes
 //!   it GC-safe for a wait.
@@ -53,6 +59,25 @@ impl GcRegionApi {
                 enter_unsafe: *library.get("mono_threads_enter_gc_unsafe_region").ok()?,
                 exit_unsafe: *library.get("mono_threads_exit_gc_unsafe_region").ok()?,
             })
+        }
+    }
+
+    /// Makes the calling thread GC-safe for good, if it is not already: the
+    /// next stretch of managed code makes it GC-unsafe for its own length.
+    ///
+    /// # Safety
+    /// The thread is attached, and no managed frame is on its stack.
+    #[inline(never)]
+    pub(super) unsafe fn leave_thread_safe(&self) {
+        let mut stack_mark: Ptr = std::ptr::null_mut();
+        // Entering a GC-safe region from one aborts; a null cookie from the
+        // move the other way says the thread was GC-unsafe already.
+        let was_safe = unsafe { (self.enter_unsafe)(&mut stack_mark) };
+        if was_safe.is_null() {
+            // The cookie is dropped: nothing leaves this region.
+            unsafe { (self.enter_safe)(&mut stack_mark) };
+        } else {
+            unsafe { (self.exit_unsafe)(was_safe, &mut stack_mark) };
         }
     }
 }

@@ -1118,6 +1118,96 @@ extern "C" fn wait_for_a_collection(context: usize) {
     wait.collected.store(true, Ordering::SeqCst);
 }
 
+/// A thread the crate attached and that then waits outside the runtime is
+/// GC-safe, as the thread that started Mono is: a collection on another
+/// thread does not wait for it. The two would wait for each other for good,
+/// so the test runs in a process that is given a minute.
+#[test]
+fn an_attached_thread_that_waits_does_not_hold_up_a_collection() {
+    const IN_CHILD: &str = "HAO_MONO_ATTACHED_WAIT_CHILD";
+    const TEST: &str = "an_attached_thread_that_waits_does_not_hold_up_a_collection";
+    if std::env::var_os(IN_CHILD).is_none() {
+        run_in_child_processes(TEST, IN_CHILD, 3);
+        return;
+    }
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoWaits", &calls_assembly("MonoWaits"))
+        .unwrap();
+    let collect = runtime
+        .method_pointer("MonoWaits", "Native.Calls", "Collect")
+        .unwrap() as usize;
+    // One thread that has only been attached, one that has also made a call.
+    for calls_first in [false, true] {
+        let (attached, is_attached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let waiting = runtime.clone();
+        let waiter = std::thread::spawn(move || {
+            waiting.attach_thread();
+            if calls_first {
+                // SAFETY: `Native.Calls::Collect()`.
+                unsafe { waiting.invoke(collect, &[]) }.unwrap();
+            }
+            attached.send(()).unwrap();
+            released.recv().unwrap();
+            // It can still run managed code.
+            unsafe { waiting.invoke(collect, &[]) }.unwrap();
+        });
+        is_attached.recv().unwrap();
+        // SAFETY: as above.
+        unsafe { runtime.invoke(collect, &[]) }.unwrap();
+        release.send(()).unwrap();
+        waiter.join().unwrap();
+    }
+}
+
+/// Loading, looking up, compiling and allocating can wait for one of the
+/// runtime's locks, where Mono aborts on a thread that is GC-safe. Several threads
+/// do it at once, each attached by its first call, one of them the thread
+/// that started Mono.
+#[test]
+fn threads_look_up_and_compile_methods_at_the_same_time() {
+    const IN_CHILD: &str = "HAO_MONO_CONTENTION_CHILD";
+    const TEST: &str = "threads_look_up_and_compile_methods_at_the_same_time";
+    if std::env::var_os(IN_CHILD).is_none() {
+        run_in_child_processes(TEST, IN_CHILD, 10);
+        return;
+    }
+    let Some(runtime) = mono() else { return };
+    let start = std::sync::Barrier::new(6);
+    let use_the_runtime = |thread: usize| {
+        let assembly = format!("MonoContended{thread}");
+        let image = first_use_assembly(&assembly);
+        start.wait();
+        runtime.load_assembly_bytes(&assembly, &image).unwrap();
+        // Makes a class of every type in the assembly.
+        let types = runtime.type_names(&assembly).unwrap();
+        assert_eq!(types.len(), LAZY_CLASSES + 1);
+        for class in 0..LAZY_CLASSES {
+            let type_name = format!("Native.Lazy{class}");
+            for method in ["Number", "Fraction", "Text", "Thing", "NumberOf", "Take"] {
+                runtime
+                    .method_pointer(&assembly, &type_name, method)
+                    .unwrap();
+            }
+            let text = runtime.new_managed_string(&type_name).unwrap();
+            assert!(!text.is_null());
+            let number = runtime
+                .method_pointer(&assembly, &type_name, "Number")
+                .unwrap();
+            // SAFETY: `static int Number()`.
+            assert_eq!(unsafe { runtime.invoke(number as usize, &[]) }.unwrap(), 7);
+        }
+    };
+    std::thread::scope(|scope| {
+        for thread in 1..6 {
+            let use_the_runtime = &use_the_runtime;
+            scope.spawn(move || use_the_runtime(thread));
+        }
+        use_the_runtime(0);
+    });
+}
+
 /// Native code that managed code called without a transition waits for a
 /// thread that collects. Outside a GC-safe region the two wait for each
 /// other for good, so the test runs in a process that is given a minute.

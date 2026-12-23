@@ -286,6 +286,13 @@ impl Runtime {
 
     /// Lets the calling thread run managed code. Needed for Mono on threads it
     /// didn't start, a no-op on CoreCLR. Binding calls do this automatically.
+    ///
+    /// The thread can then wait for anything without holding up a collection:
+    /// it only counts as running managed code during a call made through this
+    /// crate (see [`gc_safe_region`]). Call a
+    /// [`method_pointer`](Self::method_pointer) with [`call`](Self::call) or
+    /// [`invoke`](Self::invoke), not through a transmuted function pointer,
+    /// which tells Mono nothing.
     pub fn attach_thread(&self) {
         self.0.attach_thread()
     }

@@ -190,11 +190,20 @@ fn cstr(ptr: *const c_char) -> String {
 /// the domain lock, and aborts the process when another thread holds that lock
 /// at the time. A thread whose current domain is `domain` needs nothing.
 ///
+/// A thread attached here is left GC-safe (see [`gc_region`]), the state of
+/// a host thread outside a call, so that it may go on to wait for something.
+///
 /// # Safety
-/// `domain` is a live domain of the runtime `api` was resolved from.
-unsafe fn attach_to_domain(api: &Api, domain: Ptr) {
+/// `domain` is a live domain of the runtime `api` and `gc_regions` were
+/// resolved from.
+unsafe fn attach_to_domain(api: &Api, gc_regions: Option<&gc_region::GcRegionApi>, domain: Ptr) {
     if unsafe { (api.domain_get)() } != domain {
         unsafe { (api.thread_attach)(domain) };
+        if let Some(gc_regions) = gc_regions {
+            // SAFETY: the thread was attached just now, by native code, so
+            // no managed frame of it relies on it being GC-unsafe.
+            unsafe { gc_regions.leave_thread_safe() };
+        }
     }
 }
 
@@ -300,10 +309,11 @@ impl Mono {
                 "no Mono runtime is running in this process".into(),
             ));
         }
-        unsafe { attach_to_domain(&api, domain) };
+        let gc_regions = gc_region::GcRegionApi::resolve(&library);
+        unsafe { attach_to_domain(&api, gc_regions.as_ref(), domain) };
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
-            gc_regions: gc_region::GcRegionApi::resolve(&library),
+            gc_regions,
             _library: library,
             api: Box::new(api),
             domain,
@@ -361,7 +371,7 @@ impl Mono {
             static ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         if !ATTACHED.with(std::cell::Cell::get) {
-            unsafe { attach_to_domain(&self.api, self.domain) };
+            unsafe { attach_to_domain(&self.api, self.gc_regions.as_ref(), self.domain) };
             ATTACHED.with(|attached| attached.set(true));
         }
     }

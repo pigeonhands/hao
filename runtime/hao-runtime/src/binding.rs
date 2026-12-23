@@ -34,9 +34,10 @@
 //!   vector registers. Using an integer call for these reads or passes the
 //!   wrong register.
 //!
-//! For any other shape, transmute [`resolve`](Binding::resolve)'s address to
-//! an `extern "C" fn` with the real Rust types (and call
-//! [`Runtime::attach_thread`] first on a thread Mono didn't start).
+//! For any other shape, pass [`resolve`](Binding::resolve)'s address to
+//! [`Runtime::call`] with the real Rust types. On Mono it also attaches the
+//! thread and has the collector count it as running managed code for the
+//! length of the call, which a call through a transmuted pointer does not.
 //!
 //! Every `call*` attaches the calling thread to the runtime before calling
 //! (once per thread on Mono; nothing on CoreCLR).

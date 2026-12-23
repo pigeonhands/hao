@@ -6,6 +6,10 @@ use super::{Mono, Ptr};
 use crate::error::{Error, Result};
 use crate::invoke::InvokeArg;
 
+// Whatever enters the runtime does so GC-unsafe (`gc_region`), as managed
+// code would: looking up a class, compiling a method or allocating can wait
+// for one of the runtime's locks, and Mono aborts when the thread that waits
+// is GC-safe.
 impl crate::backend::RuntimeBackend for Mono {
     fn assemblies_loaded(&self) -> Option<u64> {
         self.assemblies_loaded
@@ -33,11 +37,11 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     fn load_assembly(&self, path: &Path) -> Result<()> {
-        Mono::load_assembly(self, path)
+        self.in_managed_code(|| Mono::load_assembly(self, path))
     }
 
     fn load_assembly_bytes(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        Mono::load_assembly_bytes(self, name, bytes)
+        self.in_managed_code(|| Mono::load_assembly_bytes(self, name, bytes))
     }
 
     fn function_pointer(
@@ -46,7 +50,7 @@ impl crate::backend::RuntimeBackend for Mono {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        Mono::function_pointer(self, assembly, type_name, method)
+        self.in_managed_code(|| Mono::function_pointer(self, assembly, type_name, method))
     }
 
     fn method_pointer(
@@ -55,7 +59,7 @@ impl crate::backend::RuntimeBackend for Mono {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        Mono::method_pointer(self, assembly, type_name, method)
+        self.in_managed_code(|| Mono::method_pointer(self, assembly, type_name, method))
     }
 
     #[cfg(feature = "hao")]
@@ -66,7 +70,9 @@ impl crate::backend::RuntimeBackend for Mono {
         method: &str,
         param_count: i32,
     ) -> Result<*const c_void> {
-        Mono::corlib_method_pointer(self, namespace, type_name, method, param_count)
+        self.in_managed_code(|| {
+            Mono::corlib_method_pointer(self, namespace, type_name, method, param_count)
+        })
     }
 
     fn find_method(
@@ -76,7 +82,7 @@ impl crate::backend::RuntimeBackend for Mono {
         method: &str,
         param_count: i32,
     ) -> Result<*const c_void> {
-        Mono::find_method(self, assembly, type_name, method, param_count)
+        self.in_managed_code(|| Mono::find_method(self, assembly, type_name, method, param_count))
     }
 
     fn find_method_by_parameter_types(
@@ -87,13 +93,15 @@ impl crate::backend::RuntimeBackend for Mono {
         param_count: i32,
         leading_parameter_types: &[&str],
     ) -> Result<*const c_void> {
-        self.find_method_typed(
-            assembly,
-            type_name,
-            method,
-            param_count,
-            leading_parameter_types,
-        )
+        self.in_managed_code(|| {
+            self.find_method_typed(
+                assembly,
+                type_name,
+                method,
+                param_count,
+                leading_parameter_types,
+            )
+        })
     }
 
     fn method_handle(
@@ -104,34 +112,36 @@ impl crate::backend::RuntimeBackend for Mono {
         param_count: i32,
         leading_parameter_types: &[&str],
     ) -> Result<usize> {
-        Mono::method_handle(
-            self,
-            assembly,
-            type_name,
-            method,
-            param_count,
-            leading_parameter_types,
-        )
+        self.in_managed_code(|| {
+            Mono::method_handle(
+                self,
+                assembly,
+                type_name,
+                method,
+                param_count,
+                leading_parameter_types,
+            )
+        })
     }
 
     fn object_method(&self, object: usize, method: &str, param_count: i32) -> Result<usize> {
-        Mono::object_method(self, object, method, param_count)
+        self.in_managed_code(|| Mono::object_method(self, object, method, param_count))
     }
 
     fn invoke_method(&self, method: usize, this: usize, args: &[InvokeArg<'_>]) -> Result<usize> {
-        self.invoke(method, this, args)
+        self.in_managed_code(|| self.invoke(method, this, args))
     }
 
     fn unbox(&self, boxed: usize) -> Result<usize> {
-        Mono::unbox(self, boxed)
+        self.in_managed_code(|| Mono::unbox(self, boxed))
     }
 
     fn new_object(&self, assembly: &str, type_name: &str) -> Result<usize> {
-        Mono::new_object(self, assembly, type_name)
+        self.in_managed_code(|| Mono::new_object(self, assembly, type_name))
     }
 
     fn warm_enumerate(&self) -> Result<()> {
-        Mono::warm_enumerate(self)
+        self.in_managed_code(|| Mono::warm_enumerate(self))
     }
 
     fn enumerate(&self, object: usize) -> Result<Vec<usize>> {
@@ -139,23 +149,24 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     fn type_names(&self, assembly: &str) -> Result<Vec<String>> {
-        Mono::type_names(self, assembly)
+        self.in_managed_code(|| Mono::type_names(self, assembly))
     }
 
     fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
-        Mono::method_names(self, assembly, type_name)
+        self.in_managed_code(|| Mono::method_names(self, assembly, type_name))
     }
 
     fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
-        Mono::field_offset(self, assembly, type_name, field)
+        self.in_managed_code(|| Mono::field_offset(self, assembly, type_name, field))
     }
 
     fn new_managed_string(&self, value: &str) -> Result<usize> {
-        self.attach_thread();
         let utf16: Vec<u16> = value.encode_utf16().collect();
         let length = i32::try_from(utf16.len())
             .map_err(|_| Error::Other("the string is too long for a System.String".into()))?;
-        let string = unsafe { (self.api.string_new_utf16)(self.domain, utf16.as_ptr(), length) };
+        let string = self.in_managed_code(|| unsafe {
+            (self.api.string_new_utf16)(self.domain, utf16.as_ptr(), length)
+        });
         if string.is_null() {
             return Err(Error::Other("mono_string_new_utf16 failed".into()));
         }
@@ -271,13 +282,13 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     unsafe fn object_handle_from_address(&self, object_address: usize) -> Result<isize> {
-        self.attach_thread();
-        Ok(self.object_handle(object_address as u64))
+        Ok(self.in_managed_code(|| self.object_handle(object_address as u64)))
     }
 
     fn object_handle_target_address(&self, handle: isize) -> Result<usize> {
-        self.attach_thread();
-        Ok(unsafe { (self.api.gchandle_get_target)(handle as u32) } as usize)
+        let target =
+            self.in_managed_code(|| unsafe { (self.api.gchandle_get_target)(handle as u32) });
+        Ok(target as usize)
     }
 
     fn clone_object_handle(&self, handle: isize) -> Result<isize> {
