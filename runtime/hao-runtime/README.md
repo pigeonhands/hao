@@ -170,6 +170,8 @@ let runtime = Runtime::mono(&MonoOptions {
   taken out of it where the collector cannot move it unseen. `ObjectHandle::read_object_field`
   reads a reference field (at an offset from `field_offset`) into a new handle and
   `write_object_field` stores one through the collector's write barrier;
+  `read_object_field_checked` and `write_object_field_checked` do so at an offset that may be
+  wrong, with memory that can't be read as an error;
   `enumerate_objects` walks an array, a `List<T>` or any other `IEnumerable` and roots each
   element; `is_same_object` is `Object.ReferenceEquals` on two handles.
 
@@ -226,6 +228,33 @@ let runtime = Runtime::mono(&MonoOptions {
       texture.with_pinned_address(|address| unsafe {
           *((address + version) as *mut i32) += 1;
       })
+  }
+  ```
+- `new_string_handle` makes a `System.String` from Rust text and roots it as it is made.
+  `with_objects_held` runs several steps that go from handles to addresses and back while the
+  collector moves none of the objects: on Mono from any thread, on CoreCLR in a raw detour only
+  (anywhere else it is an error, and `with_pinned_address` is the way).
+
+  ```rust
+  use hao_runtime::{InvokeArg, MethodHandle, ObjectHandle, Result, Runtime};
+
+  /// Calls `string Player.Greet(string name)` on Mono, where `greet` is its method handle.
+  fn greet(
+      runtime: &Runtime,
+      greet: MethodHandle,
+      player: &ObjectHandle,
+      name: &str,
+  ) -> Result<ObjectHandle> {
+      let name = runtime.new_string_handle(name)?;
+      runtime.with_objects_held(|| {
+          let arguments = [InvokeArg::Object(name.target_address()?)];
+          // SAFETY: `Greet` is a method of the player and takes one string; no address is used
+          // outside this closure.
+          unsafe {
+              let greeting = runtime.invoke_method(greet, player.target_address()?, &arguments)?;
+              ObjectHandle::from_object_address(runtime, greeting)
+          }
+      })?
   }
   ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
@@ -487,13 +516,15 @@ operation.
 | `SharedObjectHandle`, `free_handles_on`, `free_pending_handles` | yes | yes |
 | `can_call_here` | `false` in a raw detour before `warm_try_call` has run | always `true` |
 | `ObjectHandle::read_object_field`, `write_object_field` | yes, inside managed code; the store is a managed reference store | yes, on the attached thread; the store is `mono_gc_wbarrier_set_field`, unsupported on a Mono that does not export it |
+| `ObjectHandle::read_object_field_checked`, `write_object_field_checked` | yes | yes |
 | `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |
 | `rethrow_entry` | yes; `warm_try_call` compiles it for a raw detour | yes |
-| `new_managed_string`, `read_managed_string` | yes | yes |
+| `new_managed_string`, `new_string_handle`, `read_managed_string` | yes | yes |
+| `with_objects_held` | in a raw detour, until the next call into managed code; an error on any other thread | on any thread |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |
 | `hook_method`, `hook_method_raw` | x86-64 | no |

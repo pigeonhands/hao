@@ -44,6 +44,8 @@
 //! On CoreCLR a thread in cooperative mode can make these calls once
 //! [`Runtime::warm_try_call`](crate::Runtime::warm_try_call) has run.
 
+use std::mem::size_of;
+
 use super::ObjectHandle;
 use crate::{Error, Result};
 
@@ -114,6 +116,65 @@ impl ObjectHandle {
                 .0
                 .write_object_field(self.raw, field_offset, value.raw)
         }
+    }
+
+    /// As [`read_object_field`](Self::read_object_field), for an offset that
+    /// may be wrong: a field that is not in readable memory is
+    /// [`Error::Memory`] instead of a crash. The check is made while the
+    /// object is held in place, and costs a second trip into the runtime.
+    ///
+    /// Only the memory is checked. What is there is still taken for a
+    /// reference.
+    ///
+    /// ```no_run
+    /// use hao_runtime::{ObjectHandle, Result};
+    ///
+    /// /// A field at an offset someone typed in.
+    /// fn follow(object: &ObjectHandle, typed_offset: usize) -> Result<ObjectHandle> {
+    ///     // SAFETY: whoever typed the offset vouches that a reference is there.
+    ///     unsafe { object.read_object_field_checked(typed_offset) }
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`read_object_field`](Self::read_object_field), except that the
+    /// offset may lead to memory that is not mapped.
+    pub unsafe fn read_object_field_checked(&self, field_offset: usize) -> Result<ObjectHandle> {
+        self.check_reference_field(field_offset)?;
+        // SAFETY: the caller's contract, and the field is readable.
+        unsafe { self.read_object_field(field_offset) }
+    }
+
+    /// As [`write_object_field`](Self::write_object_field), for an offset
+    /// that may be wrong (see
+    /// [`read_object_field_checked`](Self::read_object_field_checked)).
+    /// `None` stores `null`.
+    ///
+    /// # Safety
+    /// As for [`write_object_field`](Self::write_object_field), except that
+    /// the offset may lead to memory that is not mapped.
+    pub unsafe fn write_object_field_checked(
+        &self,
+        field_offset: usize,
+        value: Option<&ObjectHandle>,
+    ) -> Result<()> {
+        self.check_reference_field(field_offset)?;
+        let null = Self::null(&self.runtime);
+        // SAFETY: the caller's contract, and the field is mapped.
+        unsafe { self.write_object_field(field_offset, value.unwrap_or(&null)) }
+    }
+
+    /// Whether the reference-sized field at `field_offset` can be read.
+    fn check_reference_field(&self, field_offset: usize) -> Result<()> {
+        if self.raw == 0 {
+            return Err(Error::Memory("field access through a null handle".into()));
+        }
+        self.with_pinned_address(|address| {
+            let field = address.checked_add(field_offset).ok_or_else(|| {
+                Error::Memory(format!("{field_offset:#x} is not the offset of a field"))
+            })?;
+            crate::memory::check_readable(field, size_of::<usize>())
+        })?
     }
 
     /// Walks the handle's object as a `System.Collections.IEnumerable` (an

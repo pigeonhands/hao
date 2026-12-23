@@ -116,4 +116,45 @@ impl CoreClr {
         }
         Ok(object)
     }
+
+    /// `Marshal.PtrToStringUni(IntPtr, int)`'s entry point, looked up on
+    /// first use, which a thread in cooperative mode cannot do.
+    pub(super) fn string_from_utf16(&self) -> Result<usize> {
+        if let Some(&entry) = self.string_from_utf16.get() {
+            return Ok(entry);
+        }
+        if crate::gc_mode::is_cooperative() {
+            return Err(Error::Other(
+                "making a string needs Runtime::warm_try_call to have run before the thread \
+                 entered cooperative mode"
+                    .into(),
+            ));
+        }
+        let entry = self.find_method_from_loaded(
+            "System.Private.CoreLib",
+            "System.Runtime.InteropServices.Marshal",
+            "PtrToStringUni",
+            2,
+            &["System.IntPtr", "System.Int32"],
+        )? as usize;
+        Ok(*self.string_from_utf16.get_or_init(|| entry))
+    }
+
+    /// A `GCHandle` to a new `System.String` holding `text`, made before the
+    /// thread leaves managed code. The length is passed, so a NUL in `text`
+    /// does not end the string.
+    pub fn new_string_handle(&self, text: &str) -> Result<isize> {
+        let entry = self.string_from_utf16()?;
+        // One unit more than the text, so that the pointer is not dangling
+        // for an empty one (`PtrToStringUni` refuses null).
+        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let length = i32::try_from(units.len() - 1)
+            .map_err(|_| Error::Other("the text is too long for a System.String".into()))?;
+        let handle =
+            self.call_returning_handle(entry, &[units.as_ptr() as u64, length as u32 as u64])?;
+        if handle == 0 {
+            return Err(Error::Other("the runtime made no string".into()));
+        }
+        Ok(handle)
+    }
 }

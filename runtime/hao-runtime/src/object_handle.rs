@@ -78,6 +78,7 @@
 use crate::{Result, Runtime};
 
 pub mod contents;
+mod new_string;
 pub mod pinned;
 pub mod shared;
 #[cfg(test)]

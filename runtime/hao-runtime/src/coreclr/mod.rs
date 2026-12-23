@@ -183,6 +183,8 @@ pub(crate) struct CoreClr {
     enumerate: OnceLock<usize>,
     // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
     alloc_string: OnceLock<usize>,
+    // `Marshal.PtrToStringUni(IntPtr, int)`, JIT-compiled and cached on first use.
+    string_from_utf16: OnceLock<usize>,
     // The loader's helpers a cooperative-mode thread calls directly, JIT-compiled
     // and cached by `warm_try_call` off such a thread.
     cooperative: OnceLock<CooperativeHelpers>,
@@ -228,6 +230,7 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            string_from_utf16: OnceLock::new(),
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
             handle_calls: Default::default(),
@@ -268,6 +271,7 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            string_from_utf16: OnceLock::new(),
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
             handle_calls: Default::default(),
@@ -614,6 +618,10 @@ impl crate::backend::RuntimeBackend for CoreClr {
         )
     }
 
+    fn new_string_handle(&self, text: &str) -> Result<isize> {
+        CoreClr::new_string_handle(self, text)
+    }
+
     fn new_managed_string(&self, value: &str) -> Result<usize> {
         self.alloc_string(value)
     }
@@ -779,6 +787,10 @@ impl crate::backend::RuntimeBackend for CoreClr {
         context: *mut c_void,
     ) -> Result<()> {
         unsafe { CoreClr::in_gc_safe_region(self, callback, context) }
+    }
+
+    fn can_hold_objects(&self) -> bool {
+        crate::gc_mode::is_cooperative()
     }
 
     fn can_call_here(&self) -> bool {

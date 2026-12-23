@@ -79,11 +79,12 @@ impl CoreClr {
     }
 
     /// JIT-compiles and caches the loader's `Coop*` helpers, `FreeHandle`,
-    /// `Identity`, `Rethrow`, the object helpers and the pinning helpers, so
+    /// `Identity`, `Rethrow`, the object helpers, the pinning helpers and the
+    /// runtime's own `Marshal.PtrToStringUni`, so
     /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float),
     /// [`try_call_void_with_float`](Self::try_call_void_with_float), the
-    /// handle and string calls, the operations on a handle's object and
-    /// pinning work from a cooperative-mode thread.
+    /// handle and string calls, the operations on a handle's object, pinning
+    /// and [`new_string_handle`](Self::new_string_handle) work from a cooperative-mode thread.
     /// Resolution goes through the `[UnmanagedCallersOnly]` loader helpers, so
     /// this MUST be called off such a thread (e.g. at init, like
     /// [`warm_enumerate`](Self::warm_enumerate)). Idempotent.
@@ -107,6 +108,11 @@ impl CoreClr {
         self.identity_entry()?;
         self.object_helpers()?;
         self.pin_helpers()?;
+        // A trimmed framework can lack it, which only costs
+        // `new_string_handle`.
+        if let Err(error) = self.string_from_utf16() {
+            tracing::debug!("no strings can be made in cooperative mode: {error}");
+        }
         self.rethrow_entry().map(drop)
     }
 

@@ -182,6 +182,14 @@ impl crate::backend::RuntimeBackend for Mono {
         Ok(string as usize)
     }
 
+    fn new_string_handle(&self, text: &str) -> Result<isize> {
+        // One stretch, so that nothing moves the string before it is rooted.
+        self.in_managed_code(|| {
+            let string = crate::backend::RuntimeBackend::new_managed_string(self, text)?;
+            Ok(self.object_handle(string as u64))
+        })
+    }
+
     // Each direct call is one stretch of managed code (`gc_region`): the
     // thread is GC-unsafe from the reading of a handle's object, through the
     // call, to the storing of the result in a handle or its copying. In

@@ -35,6 +35,12 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         true
     }
 
+    /// Whether [`in_managed_code`](Self::in_managed_code) keeps the collector
+    /// from moving objects on the calling thread.
+    fn can_hold_objects(&self) -> bool {
+        true
+    }
+
     /// Runs `managed_work`, a call of a method through its code pointer,
     /// with the calling thread in the state the runtime expects of a thread
     /// running managed code. Here: as it is.
@@ -176,6 +182,11 @@ pub(crate) trait RuntimeBackend: Send + Sync {
 
     fn resume_gc(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// A new handle to a new `System.String` holding `text`.
+    fn new_string_handle(&self, _text: &str) -> Result<isize> {
+        Err(self.unsupported("new_string_handle"))
     }
 
     fn warm_enumerate(&self) -> Result<()>;
