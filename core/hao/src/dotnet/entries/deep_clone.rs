@@ -15,8 +15,36 @@ fn fresh<T: Clone>(entry: &Entry<T>) -> Entry<T> {
 
 impl Entry<TypeDef> {
     /// Makes this type the declaring type of the fields, methods and nested
-    /// types it lists.
-    pub(crate) fn adopt_members(&self) {
+    /// types it lists, as [`Module::add_type`](crate::Module::add_type) and
+    /// [`add_nested_type`](Self::add_nested_type) do for the type they add.
+    ///
+    /// Call it on a type entry built by hand (its member lists filled
+    /// directly, then wrapped with [`Entry::new`]) before the type is used:
+    /// a field or method that names no declaring type can't be referenced
+    /// from IL or found from its members. Properties and events hold no
+    /// reference to their type, so there is nothing to set on them. Only
+    /// the listed members change; a nested type's own members are adopted
+    /// by calling this on the nested type.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    ///
+    /// let mut ty = TypeDef::new(TypeAttributes::Public, "Demo", "Counter", None);
+    /// ty.fields.push(Entry::new(Field::public_static(
+    ///     "Count",
+    ///     FieldSig { ty: TypeSig::INT32 },
+    /// )));
+    /// let ty = Entry::new(ty);
+    /// assert!(ty.get().fields[0].get().declaring_type.upgrade().is_none());
+    ///
+    /// ty.adopt_members();
+    /// assert_eq!(ty.get().fields[0].get().declaring_type.upgrade(), Some(ty.clone()));
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// module.types.push(ty);
+    /// assert!(module.write().is_ok());
+    /// ```
+    pub fn adopt_members(&self) {
         let weak = self.downgrade();
         let ty = self.get();
         for field in &ty.fields {

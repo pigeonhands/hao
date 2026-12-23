@@ -199,7 +199,8 @@ and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericPar
 `Module::add_type` and `add_nested_type` make the added type the declaring type of the members
 it lists. To add a copy of an existing type, pass `TypeDef::deep_clone()`, which copies every
 member into new entries; a plain `clone()` shares them with the original and can't be written
-beside it.
+beside it. A type entry built by hand (member lists filled directly, then `Entry::new`) gets the
+same back references from `Entry<TypeDef>::adopt_members`.
 
 Alongside `add_static_class`, `Module::add_delegate` authors a `MulticastDelegate` subclass
 (a runtime-implemented `.ctor` plus `Invoke`), and `TypeDef::new_delegate` builds the same type
