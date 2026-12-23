@@ -169,7 +169,7 @@ mod tests {
     use native::abi::{CallPlan, RetPlan};
 
     use super::*;
-    use crate::{api::Api, typed::element};
+    use crate::{api::Api, typed::element, NativeKind};
 
     /// What the stand-in functions read behind an `Il2CppType*`.
     struct FakeType {
@@ -204,6 +204,8 @@ mod tests {
     struct FakeMethod {
         is_instance: bool,
         parameters: Vec<*const FakeType>,
+        /// The type whose class declares the method, if that matters.
+        declaring_type: *const FakeType,
         return_type: *const FakeType,
     }
 
@@ -374,6 +376,19 @@ mod tests {
     unsafe extern "C" fn method_get_param(method: Ptr, index: u32) -> Ptr {
         unsafe { &*(method as *const FakeMethod) }.parameters[index as usize] as Ptr
     }
+    /// Parameters are named `first`, `second` and `later`.
+    unsafe extern "C" fn method_get_param_name(_method: Ptr, index: u32) -> *const c_char {
+        [c"first", c"second"]
+            .get(index as usize)
+            .unwrap_or(&c"later")
+            .as_ptr()
+    }
+    unsafe extern "C" fn method_get_class(method: Ptr) -> Ptr {
+        match unsafe { (*(method as *const FakeMethod)).declaring_type.as_ref() } {
+            Some(declaring_type) => declaring_type.class as Ptr,
+            None => std::ptr::null_mut(),
+        }
+    }
     unsafe extern "C" fn method_get_return_type(method: Ptr) -> Ptr {
         unsafe { &*(method as *const FakeMethod) }.return_type as Ptr
     }
@@ -402,6 +417,8 @@ mod tests {
         api.il2cpp_method_is_instance = method_is_instance;
         api.il2cpp_method_get_param_count = method_get_param_count;
         api.il2cpp_method_get_param = method_get_param;
+        api.il2cpp_method_get_param_name = method_get_param_name;
+        api.il2cpp_method_get_class = method_get_class;
         api.il2cpp_method_get_return_type = method_get_return_type;
         leak(Il2Cpp::new(api, native::Library::current().unwrap()))
     }
@@ -422,11 +439,21 @@ mod tests {
         parameters: &[*const FakeType],
         return_type: *const FakeType,
     ) -> Method {
+        method_of(std::ptr::null(), is_instance, parameters, return_type)
+    }
+
+    fn method_of(
+        declaring_type: *const FakeType,
+        is_instance: bool,
+        parameters: &[*const FakeType],
+        return_type: *const FakeType,
+    ) -> Method {
         Method {
             il2cpp: il2cpp(),
             ptr: (leak(FakeMethod {
                 is_instance,
                 parameters: parameters.to_vec(),
+                declaring_type,
                 return_type,
             }) as *const FakeMethod)
                 .cast_mut()
@@ -573,6 +600,104 @@ mod tests {
             .unwrap();
         assert_eq!(signature.args(), [Type::Pointer]);
         assert_eq!(signature.ret(), &Type::Void);
+    }
+
+    #[test]
+    fn each_native_argument_has_its_name_type_and_kind() {
+        let vector = vector3();
+        let color = enum_of("Color", element::U1);
+        let list = class_of("List", false, &[], 0, 0);
+        let player = class_of("Player", false, &[], 0, 0);
+        let parameters = [
+            (primitive(element::BOOLEAN), NativeKind::Boolean),
+            (primitive(element::CHAR), NativeKind::Integer),
+            (primitive(element::I8), NativeKind::Integer),
+            (primitive(element::I), NativeKind::Integer),
+            (color, NativeKind::Integer),
+            (primitive(element::R4), NativeKind::Float),
+            (primitive(element::R8), NativeKind::Float),
+            (primitive(element::PTR), NativeKind::Address),
+            (primitive(element::FNPTR), NativeKind::Address),
+            (by_reference(vector), NativeKind::Address),
+            (
+                by_reference(primitive(element::BOOLEAN)),
+                NativeKind::Address,
+            ),
+            (by_reference(list), NativeKind::Address),
+            (primitive(element::STRING), NativeKind::Object),
+            (primitive(element::SZARRAY), NativeKind::Object),
+            (list, NativeKind::Object),
+            (vector, NativeKind::Struct),
+        ];
+        let types: Vec<_> = parameters.iter().map(|&(ty, _)| ty).collect();
+        let probe = method_of(player, true, &types, primitive(element::VOID));
+        let arguments = probe.native_arguments().unwrap();
+
+        let kinds: Vec<_> = arguments.iter().map(|argument| argument.kind).collect();
+        let expected: Vec<_> = std::iter::once(NativeKind::Object)
+            .chain(parameters.iter().map(|&(_, kind)| kind))
+            .collect();
+        assert_eq!(kinds, expected);
+        let names: Vec<_> = arguments[..4]
+            .iter()
+            .map(|argument| argument.name.as_str())
+            .collect();
+        assert_eq!(names, ["this", "first", "second", "later"]);
+
+        // The types are the signature's, up to the trailing `MethodInfo*`.
+        let signature = probe.native_signature().unwrap();
+        let (method_info, passed) = signature.args().split_last().unwrap();
+        assert_eq!(method_info, &Type::Pointer);
+        let types: Vec<_> = arguments
+            .into_iter()
+            .map(|argument| argument.native_type)
+            .collect();
+        assert_eq!(types, passed);
+    }
+
+    #[test]
+    fn this_of_a_value_type_is_an_address() {
+        let length = method_of(vector3(), true, &[], primitive(element::R4));
+        let arguments = length.native_arguments().unwrap();
+        assert_eq!(arguments.len(), 1);
+        assert_eq!(arguments[0].name, "this");
+        assert_eq!(arguments[0].native_type, Type::Pointer);
+        assert_eq!(arguments[0].kind, NativeKind::Address);
+
+        let shared = method_of(vector3(), false, &[], primitive(element::R4));
+        assert_eq!(shared.native_arguments().unwrap(), []);
+    }
+
+    #[test]
+    fn a_native_return_has_its_type_and_kind() {
+        let vector = vector3();
+        for (return_type, kind) in [
+            (primitive(element::VOID), NativeKind::Nothing),
+            (primitive(element::BOOLEAN), NativeKind::Boolean),
+            (enum_of("Color", element::I4), NativeKind::Integer),
+            (primitive(element::R8), NativeKind::Float),
+            (by_reference(vector), NativeKind::Address),
+            (primitive(element::OBJECT), NativeKind::Object),
+            (vector, NativeKind::Struct),
+        ] {
+            let probe = method(false, &[], return_type);
+            let returned = probe.native_return().unwrap();
+            assert_eq!(returned.kind, kind);
+            assert_eq!(
+                &returned.native_type,
+                probe.native_signature().unwrap().ret(),
+                "{kind:?}"
+            );
+        }
+        let typed_reference = primitive(0x16);
+        assert!(matches!(
+            method(false, &[], typed_reference).native_return(),
+            Err(Error::NoNativeLayout(name)) if name == "element 0x16"
+        ));
+        assert!(matches!(
+            method(false, &[typed_reference], vector).native_arguments(),
+            Err(Error::NoNativeLayout(_))
+        ));
     }
 
     #[test]

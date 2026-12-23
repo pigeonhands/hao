@@ -889,7 +889,9 @@ impl MethodHook {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub use typed::{native_abi_flavor, ValueField, ValueLayout};
+pub use typed::{
+    native_abi_flavor, NativeArgument, NativeKind, NativeReturn, ValueField, ValueLayout,
+};
 pub use typed::{ElementType, VoidBlockHook};
 #[cfg(target_arch = "x86_64")]
 pub use typed::{GenericHookMeta, GenericParam, ParamSlot};

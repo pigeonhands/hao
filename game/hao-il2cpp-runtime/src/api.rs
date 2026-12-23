@@ -83,6 +83,7 @@ api! {
     il2cpp_string_new: fn(*const c_char) -> Ptr;
     il2cpp_string_chars: fn(Ptr) -> *const u16;
     il2cpp_string_length: fn(Ptr) -> i32;
+    il2cpp_method_get_class: fn(Ptr) -> Ptr;
     il2cpp_method_get_param_count: fn(Ptr) -> u32;
     il2cpp_method_get_param: fn(Ptr, u32) -> Ptr;
     il2cpp_method_get_param_name: fn(Ptr, u32) -> *const c_char;

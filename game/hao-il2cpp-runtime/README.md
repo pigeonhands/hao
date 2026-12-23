@@ -48,7 +48,25 @@ The same description is there to use directly: `Method::native_signature` is the
 a method's compiled code (`this` first for an instance method, each parameter as the C type it
 is passed as, the trailing `MethodInfo*`, and the return type) as a `native::Signature`, from
 which `native::abi::CallPlan` with `native_abi_flavor()` places every argument and says whether
-the result comes back through a hidden pointer. `Class::value_layout` gives a value type's size,
+the result comes back through a hidden pointer. `Method::native_arguments` lists the same
+arguments (without the `MethodInfo*`) with each one's name and what it is, and
+`Method::native_return` does so for the result: a `bool`, an integer, a float, a managed
+object, an address that is not an object's (a `ref` parameter, a pointer) or a struct by value:
+
+```rust,no_run
+use hao_il2cpp_runtime::{Il2Cpp, Result};
+
+fn print_arguments(il2cpp: &'static Il2Cpp) -> Result<()> {
+    let heal = il2cpp.class("Assembly-CSharp", "Game", "PlayerHealth")?.method("Heal", 2)?;
+    for argument in heal.native_arguments()? {
+        println!("{}: {:?} as {:?}", argument.name, argument.kind, argument.native_type);
+    }
+    println!("returns {:?}", heal.native_return()?.kind);
+    Ok(())
+}
+```
+
+`Class::value_layout` gives a value type's size,
 alignment and each instance field's offset, size and C type, and `Il2Cpp::native_type` the C
 type of any `Il2CppType*`. These are x86-64 only, like `hook_generic`.
 
