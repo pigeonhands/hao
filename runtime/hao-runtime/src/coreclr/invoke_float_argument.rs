@@ -51,7 +51,7 @@ impl CoreClr {
         integer_args: &[u64],
         value: V,
     ) -> Result<()> {
-        crate::float_argument_call::check_integer_count(integer_args)?;
+        crate::calls::float_argument_call::check_integer_count(integer_args)?;
         let float = V::ARGUMENT as usize;
         if !crate::gc_mode::is_cooperative() {
             let helper = self.float_argument_helper(V::ARGUMENT, integer_args.len())?;
@@ -65,7 +65,9 @@ impl CoreClr {
             None => {
                 // SAFETY: the caller of `Runtime::try_call_void_*` guarantees
                 // `ptr` takes these integers and then a `V`.
-                unsafe { crate::float_argument_call::call_directly(ptr, integer_args, value) }
+                unsafe {
+                    crate::calls::float_argument_call::call_directly(ptr, integer_args, value)
+                }
             }
         }
     }

@@ -132,8 +132,6 @@
 pub mod attach;
 pub mod binding;
 pub mod bindings;
-pub mod call;
-pub mod caught_exception;
 pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
@@ -141,28 +139,21 @@ mod declare_bindings;
 mod direct_call;
 pub mod dispatch;
 mod error;
-mod float_argument_call;
 pub mod gc_mode;
 pub mod gc_safe_region;
-pub mod handle_call;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
-pub mod invoke;
-#[cfg(feature = "mono")]
-mod invoked_method;
 pub mod jit;
 #[cfg(target_arch = "x86_64")]
 mod jit_code_header;
-mod managed_call;
-pub mod managed_method;
 pub mod math;
 pub mod memory;
 #[cfg(any(feature = "coreclr", feature = "mono"))]
 pub mod native_signature;
 pub mod object_handle;
-pub mod original_call;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
+mod calls;
 #[cfg(feature = "coreclr")]
 mod loader;
 #[cfg(feature = "mono")]
@@ -177,23 +168,32 @@ mod runtime;
 
 pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
+#[doc(no_inline)]
 pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
+#[cfg(feature = "mono")]
+pub(crate) use calls::invoked_method;
+pub use calls::{call, caught_exception, handle_call, invoke, managed_method, original_call};
+#[doc(no_inline)]
 pub use caught_exception::{CaughtException, HandleCallOutcome};
 pub use dispatch::{DispatchError, MainThreadQueue, Stall};
 pub use error::{Error, Result};
+#[doc(no_inline)]
 pub use handle_call::{
     HandleCallArgument, HandleCallArgumentKind, HandleCallResult, HandleCallResultKind,
     MAX_HANDLE_CALL_ARGUMENTS,
 };
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, KeptCode, MethodHook, Original};
+#[doc(no_inline)]
 pub use invoke::{InvokeArg, MethodHandle};
+#[doc(no_inline)]
 pub use managed_method::{CallTarget, ManagedMethodName};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 pub use object_handle::{
     free_handles_on, free_pending_handles, ObjectHandle, PinnedObjectHandle, SharedObjectHandle,
 };
+#[doc(no_inline)]
 pub use original_call::{
     HookedType, OriginalArgument, OriginalCall, OriginalOutcome, OriginalResult,
 };
