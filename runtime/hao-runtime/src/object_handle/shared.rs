@@ -117,9 +117,7 @@ pub fn free_pending_handles() -> usize {
 /// As [`free_pending_handles`], for a call that frees what waits in passing:
 /// leaves the handles to the main thread when it was asked to free them.
 pub(crate) fn free_pending_handles_in_passing() {
-    if !PENDING.is_queued.load(Ordering::Acquire) {
-        PENDING.free();
-    }
+    PENDING.free_in_passing();
 }
 
 /// Handles waiting to be freed, and who was asked to free them.
@@ -184,6 +182,13 @@ impl PendingHandles {
         });
     }
 
+    /// Frees the list unless the main thread was asked to.
+    fn free_in_passing(&self) {
+        if !self.is_queued.load(Ordering::Acquire) {
+            self.free();
+        }
+    }
+
     /// Frees the listed handles whose runtime the calling thread can call.
     fn free(&self) -> usize {
         if self.count.load(Ordering::Acquire) == 0 {
@@ -241,6 +246,22 @@ mod tests {
         // The next one dropped needs a closure of its own.
         pending.free_later(handle(&runtime));
         assert_eq!(runs.load(Ordering::Relaxed), 2);
+        queue.run_pending();
+        assert_eq!(live_handles(&backend), 0);
+    }
+
+    #[test]
+    fn a_call_leaves_the_handles_to_the_main_thread_that_was_asked() {
+        let (runtime, backend) = table_runtime(true);
+        let (pending, queue) = pending_and_queue();
+        pending.free_later(handle(&runtime));
+        pending.free_in_passing();
+        assert_eq!(live_handles(&backend), 0);
+
+        queue.mark_pump_installed();
+        pending.free_later(handle(&runtime));
+        pending.free_in_passing();
+        assert_eq!(live_handles(&backend), 1);
         queue.run_pending();
         assert_eq!(live_handles(&backend), 0);
     }
