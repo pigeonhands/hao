@@ -3,11 +3,13 @@
 mod backend;
 mod catching_call;
 mod catching_helper;
+mod element_type;
 mod gc_region;
 mod handle_call;
 mod invoke;
 mod invoked_method;
 mod lookup;
+mod native_signature;
 mod object_access;
 mod pinning;
 mod startup;
@@ -125,6 +127,9 @@ pub(crate) struct Mono {
     rethrow: OnceLock<usize>,
     /// What looks into a method's signature, when this Mono has it.
     signatures: Option<invoked_method::SignatureApi>,
+    /// What finds a method by its code and a struct's fields, when this Mono
+    /// has it.
+    described_code: Option<native_signature::DescribedCodeApi>,
     /// The methods called through the runtime's invoke by name.
     invoked_methods: invoked_method::InvokedMethods,
 }
@@ -357,6 +362,7 @@ impl Mono {
             assemblies_loaded: count_assembly_loads(&library),
             gc_regions,
             signatures: invoked_method::SignatureApi::resolve(&library),
+            described_code: native_signature::DescribedCodeApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -402,6 +408,7 @@ impl Mono {
             assemblies_loaded: count_assembly_loads(&library),
             gc_regions: gc_region::GcRegionApi::resolve(&library),
             signatures: invoked_method::SignatureApi::resolve(&library),
+            described_code: native_signature::DescribedCodeApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,

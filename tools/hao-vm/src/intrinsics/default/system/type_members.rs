@@ -207,7 +207,8 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         | T::GetEnumUnderlyingType
         | T::GetIsPrimitive
         | T::GetIsLayoutSequential
-        | T::GetIsFunctionPointer => {
+        | T::GetIsFunctionPointer
+        | T::GetIsByRefLike => {
             return Some(Intrinsic::Unhandled);
         }
         _ => {}
@@ -322,7 +323,8 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         | T::GetEnumUnderlyingType
         | T::GetIsPrimitive
         | T::GetIsLayoutSequential
-        | T::GetIsFunctionPointer => unreachable!("answered before the receiver"),
+        | T::GetIsFunctionPointer
+        | T::GetIsByRefLike => unreachable!("answered before the receiver"),
     }))
 }
 

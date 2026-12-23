@@ -424,6 +424,28 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("invoked_method"))
     }
 
+    /// The method with compiled code at `code`: how its arguments and result
+    /// are passed, as far as [`crate::native_signature`] needs it.
+    #[cfg(feature = "hao")]
+    fn describe_method_of_code(
+        &self,
+        _code: usize,
+    ) -> Result<crate::native_signature::DescribedMethod> {
+        Err(self.unsupported("native_signature"))
+    }
+
+    /// The layout of the struct that [`describe_method_of_code`] or this
+    /// function named.
+    ///
+    /// [`describe_method_of_code`]: Self::describe_method_of_code
+    #[cfg(feature = "hao")]
+    fn describe_struct(
+        &self,
+        _structure: crate::native_signature::StructHandle,
+    ) -> Result<crate::native_signature::DescribedStruct> {
+        Err(self.unsupported("native_signature"))
+    }
+
     /// This backend as CoreCLR, whose invoke helpers and hooks have no
     /// counterpart elsewhere.
     #[cfg(feature = "coreclr")]

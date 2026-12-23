@@ -52,6 +52,7 @@ mod stub;
 use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
 pub use callback::{HookCallback, Original};
+pub(crate) use kept_code::method_of_code;
 pub use kept_code::KeptCode;
 
 use crate::{

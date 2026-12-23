@@ -454,6 +454,15 @@ let runtime = Runtime::mono(&MonoOptions {
       Ok((code()?, kept))
   }
   ```
+- `Runtime::native_signature` is how such a method is called: the
+  [`native::Signature`](https://docs.rs/native) of its compiled code, with structs by value laid out
+  as this runtime laid them out. It takes an address, so no assembly file is read and overloads don't
+  matter. `Runtime::returned_ref_type` is what a method returning a `ref` points to:
+
+  ```rust,ignore
+  let teleport = runtime.method_pointer("Game", "Game.Player", "Teleport")? as usize;
+  let signature = runtime.native_signature(teleport)?; // (Pointer, {F32, F32, F32}, I32) -> Void
+  ```
 - `memory` reads and writes fields by address, with an address that leads nowhere as an error.
   `read_at` and `write_at` take the type at compile time, `read_value_at` and `write_value_at` a
   [`native::Type`](https://docs.rs/native) and `Value` picked at run time:
@@ -671,6 +680,7 @@ operation.
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_managed` | yes, up to 16 arguments of any kind; from a raw detour, for a shape not warmed before, up to 6 integers and objects (and a last float for a `void` method) | yes, up to 16 arguments of any kind (64 for a method given by name); an exception is an error |
 | `keep_compiled_code` | yes, on x86-64 | nothing to keep: a method is compiled once |
+| `native_signature`, `returned_ref_type` | x86-64; not for a generic method or one of a generic type | yes, unless the signature names a type parameter |
 | `OriginalCall` | up to 16 integers, floats and objects, and 16-byte structs of integers (`decimal`) | also any struct by value, returned or passed, and up to 64 arguments, for a method given by name |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |

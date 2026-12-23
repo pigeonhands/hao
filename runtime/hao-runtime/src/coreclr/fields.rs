@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 /// The two packed words of the runtime's field descriptor (`FieldDesc`) that
 /// follow its enclosing-type pointer: the same layout on every CoreCLR this
 /// backend hosts.
-struct FieldDescriptor {
+pub(super) struct FieldDescriptor {
     /// Member token (24 bits), then flags; bit 24 marks a static field.
     flags: u32,
     /// The offset (27 bits) from the first instance field, then the type code.
@@ -28,7 +28,7 @@ impl FieldDescriptor {
 
     /// # Safety
     /// `descriptor` is a live field descriptor (a `RuntimeFieldHandle.Value`).
-    unsafe fn read(descriptor: *const c_void) -> Self {
+    pub(super) unsafe fn read(descriptor: *const c_void) -> Self {
         let words = (descriptor as *const u8).add(size_of::<usize>()) as *const u32;
         Self {
             flags: words.read_unaligned(),
@@ -36,15 +36,21 @@ impl FieldDescriptor {
         }
     }
 
-    /// The field's offset from the object's address: its descriptor offset
-    /// plus the object header (the method-table pointer) the instance fields
-    /// follow. `None` for a static or unplaced field.
+    /// The field's offset from the object's address: its
+    /// [`offset_in_fields`](Self::offset_in_fields) plus the object header
+    /// (the method-table pointer) the instance fields follow.
     fn instance_offset(&self) -> Option<usize> {
+        Some(self.offset_in_fields()? + size_of::<usize>())
+    }
+
+    /// The field's offset from the first instance field, which is its offset
+    /// in the value of a struct. `None` for a static or unplaced field.
+    pub(super) fn offset_in_fields(&self) -> Option<usize> {
         let offset = self.offset_and_type & Self::OFFSET_MASK;
         if self.flags & Self::STATIC != 0 || offset > Self::LAST_REAL_OFFSET {
             return None;
         }
-        Some(offset as usize + size_of::<usize>())
+        Some(offset as usize)
     }
 }
 

@@ -14,7 +14,7 @@ keywords = ["dotnet", "coreclr", "mono", "hosting", "interop"]
 thiserror.workspace = true
 facet = { workspace = true, optional = true }
 tracing.workspace = true
-hao = { version = "0.0.25", path = "../../core/hao", optional = true }
+hao = { version = "0.0.25", path = "../../core/hao", features = ["native"], optional = true }
 native.workspace = true
 
 # `attach` and `hook` (the `coreclr` feature) and `rewrite::intercept_assembly`
@@ -51,6 +51,10 @@ required-features = ["coreclr"]
 
 [[example]]
 name = "generate_and_call"
+required-features = ["coreclr"]
+
+[[example]]
+name = "native_signature"
 required-features = ["coreclr"]
 
 [[example]]

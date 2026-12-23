@@ -16,6 +16,8 @@ mod object_access;
 mod objects;
 mod pinning;
 mod rethrow;
+#[cfg(target_arch = "x86_64")]
+mod signature_reader;
 
 use std::{
     ffi::c_void,
@@ -209,6 +211,8 @@ pub(crate) struct CoreClr {
     methods: MethodCache,
     #[cfg(target_arch = "x86_64")]
     hook_targets: OnceLock<crate::hook::TargetLookup>,
+    #[cfg(target_arch = "x86_64")]
+    signature_reader: OnceLock<signature_reader::SignatureReader>,
 }
 
 // The ComponentActivator delegates are thread safe.
@@ -242,6 +246,8 @@ impl CoreClr {
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
+            #[cfg(target_arch = "x86_64")]
+            signature_reader: OnceLock::new(),
             _coreclr: Some(coreclr),
         })
     }
@@ -283,6 +289,8 @@ impl CoreClr {
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
+            #[cfg(target_arch = "x86_64")]
+            signature_reader: OnceLock::new(),
             _coreclr: None,
         })
     }
@@ -795,6 +803,22 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn can_call_here(&self) -> bool {
         !crate::gc_mode::is_cooperative() || self.is_warm()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn describe_method_of_code(
+        &self,
+        code: usize,
+    ) -> Result<crate::native_signature::DescribedMethod> {
+        CoreClr::describe_method_of_code(self, code)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn describe_struct(
+        &self,
+        structure: crate::native_signature::StructHandle,
+    ) -> Result<crate::native_signature::DescribedStruct> {
+        CoreClr::describe_struct(self, structure)
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {

@@ -8,6 +8,7 @@ use std::{
 
 use native::Library;
 
+use super::element_type::*;
 use super::{cstr, Mono, Ptr};
 use crate::error::{Error, Result};
 use crate::invoked_method::{InvokedMethod, PassedType};
@@ -16,15 +17,15 @@ use crate::{ManagedMethodName, MethodHandle};
 /// Mono's functions for looking into a signature and the types in it.
 #[derive(Clone, Copy)]
 pub(super) struct SignatureApi {
-    is_instance: unsafe extern "C" fn(Ptr) -> c_int,
-    return_type: unsafe extern "C" fn(Ptr) -> Ptr,
-    type_kind: unsafe extern "C" fn(Ptr) -> c_int,
-    type_is_by_ref: unsafe extern "C" fn(Ptr) -> c_int,
-    class_of_type: unsafe extern "C" fn(Ptr) -> Ptr,
-    class_is_value_type: unsafe extern "C" fn(Ptr) -> c_int,
-    class_is_enum: unsafe extern "C" fn(Ptr) -> c_int,
-    class_enum_base_type: unsafe extern "C" fn(Ptr) -> Ptr,
-    class_value_size: unsafe extern "C" fn(Ptr, *mut u32) -> i32,
+    pub(super) is_instance: unsafe extern "C" fn(Ptr) -> c_int,
+    pub(super) return_type: unsafe extern "C" fn(Ptr) -> Ptr,
+    pub(super) type_kind: unsafe extern "C" fn(Ptr) -> c_int,
+    pub(super) type_is_by_ref: unsafe extern "C" fn(Ptr) -> c_int,
+    pub(super) class_of_type: unsafe extern "C" fn(Ptr) -> Ptr,
+    pub(super) class_is_value_type: unsafe extern "C" fn(Ptr) -> c_int,
+    pub(super) class_is_enum: unsafe extern "C" fn(Ptr) -> c_int,
+    pub(super) class_enum_base_type: unsafe extern "C" fn(Ptr) -> Ptr,
+    pub(super) class_value_size: unsafe extern "C" fn(Ptr, *mut u32) -> i32,
 }
 
 impl SignatureApi {
@@ -222,7 +223,7 @@ impl Mono {
     }
 
     /// The full name of the type `ty`.
-    fn type_name(&self, ty: Ptr) -> String {
+    pub(super) fn type_name(&self, ty: Ptr) -> String {
         // SAFETY: the caller has the type from the runtime, which makes the
         // name for this call.
         unsafe {
@@ -235,29 +236,3 @@ impl Mono {
         }
     }
 }
-
-// The element types of ECMA-335 II.23.1.16, as `mono_type_get_type` gives
-// them.
-const VOID: c_int = 0x01;
-const BOOLEAN: c_int = 0x02;
-const CHAR: c_int = 0x03;
-const I1: c_int = 0x04;
-const U1: c_int = 0x05;
-const I2: c_int = 0x06;
-const U2: c_int = 0x07;
-const I4: c_int = 0x08;
-const U4: c_int = 0x09;
-const I8: c_int = 0x0a;
-const U8: c_int = 0x0b;
-const R4: c_int = 0x0c;
-const R8: c_int = 0x0d;
-const STRING: c_int = 0x0e;
-const POINTER: c_int = 0x0f;
-const VALUE_TYPE: c_int = 0x11;
-const CLASS: c_int = 0x12;
-const ARRAY: c_int = 0x14;
-const GENERIC_INSTANCE: c_int = 0x15;
-const NATIVE_INT: c_int = 0x18;
-const NATIVE_UINT: c_int = 0x19;
-const OBJECT: c_int = 0x1c;
-const SZARRAY: c_int = 0x1d;

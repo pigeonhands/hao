@@ -44,6 +44,20 @@ impl crate::backend::RuntimeBackend for Mono {
         self.in_managed_code(|| Mono::load_assembly_bytes(self, name, bytes))
     }
 
+    fn describe_method_of_code(
+        &self,
+        code: usize,
+    ) -> Result<crate::native_signature::DescribedMethod> {
+        self.in_managed_code(|| Mono::describe_method_of_code(self, code))
+    }
+
+    fn describe_struct(
+        &self,
+        structure: crate::native_signature::StructHandle,
+    ) -> Result<crate::native_signature::DescribedStruct> {
+        self.in_managed_code(|| Mono::describe_struct(self, structure))
+    }
+
     fn invoked_method(
         &self,
         name: &crate::ManagedMethodName,

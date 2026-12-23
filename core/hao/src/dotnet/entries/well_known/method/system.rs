@@ -137,6 +137,9 @@ pub enum TypeMethod {
     GetEnumUnderlyingType,
     #[sig(virtual "GetFields" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::FieldInfo }])]
     GetFieldsBF,
+    /// Whether the type is a `ref struct`.
+    #[sig(virtual "get_IsByRefLike" () -> bool)]
+    GetIsByRefLike,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]

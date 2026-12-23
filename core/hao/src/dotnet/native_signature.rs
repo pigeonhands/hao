@@ -131,7 +131,8 @@
 //! are the ones it was measured to use; Mono's own choices (for a struct
 //! holding an object reference in particular) aren't described. One
 //! difference in how Mono calls a method is known and can't be told from a
-//! signature alone: a *static* method that returns a struct through a hidden
+//! signature alone (`hao-runtime`'s `Runtime::native_signature` asks the
+//! running Mono instead, and needs none of this): a *static* method that returns a struct through a hidden
 //! pointer and whose first parameter is an object reference takes that
 //! first argument before the hidden pointer, as an instance method takes
 //! `this`. For such a method on Mono, build the signature again with the
@@ -338,41 +339,59 @@ impl MethodSig {
         flavor: Flavor,
         has_this: bool,
     ) -> Result<()> {
-        if signature.conv() != CallConv::SysV64 {
+        let Some(index) = misplaced_stack_argument_for(signature, flavor) else {
             return Ok(());
-        }
-        let plan = CallPlan::new(signature, flavor);
-        let mut next_free = 0;
-        for (index, argument) in plan.args.iter().enumerate() {
-            let on_stack = argument
-                .pieces()
-                .iter()
-                .filter_map(|piece| match piece.loc {
-                    Loc::Stack(at) => Some((at, at + u32::from(piece.size))),
-                    Loc::Gpr(_) | Loc::Sse(_) => None,
-                    _ => None,
-                });
-            let Some((start, end)) = on_stack.reduce(|(start, end), (piece_start, piece_end)| {
-                (start.min(piece_start), end.max(piece_end))
-            }) else {
-                continue;
-            };
-            if start != next_free {
-                let type_name = index
-                    .checked_sub(usize::from(has_this))
-                    .and_then(|param| self.params.get(param))
-                    .map(|param| type_sig_full_name(param, &|named| named.full_name()))
-                    .unwrap_or_default();
-                return Err(HaoError::NotNative {
-                    type_name,
-                    reason: "it is aligned to 16 bytes and passed on the stack after another argument, where the runtime puts it at the next 8 bytes and a native signature at the next 16"
-                        .to_owned(),
-                });
-            }
-            next_free = end.next_multiple_of(8);
-        }
-        Ok(())
+        };
+        let type_name = index
+            .checked_sub(usize::from(has_this))
+            .and_then(|param| self.params.get(param))
+            .map(|param| type_sig_full_name(param, &|named| named.full_name()))
+            .unwrap_or_default();
+        Err(HaoError::NotNative {
+            type_name,
+            reason: MISPLACED_STACK_ARGUMENT.to_owned(),
+        })
     }
+}
+
+/// Why a method with a [`misplaced_stack_argument`] has no native signature.
+pub const MISPLACED_STACK_ARGUMENT: &str = "it is aligned to 16 bytes and passed on the stack after another argument, where the runtime puts it at the next 8 bytes and a native signature at the next 16";
+
+/// The index of the first argument that `signature`, made for a managed
+/// method, puts on the stack somewhere other than the next 8 bytes, which is
+/// where the runtime puts every stack argument. A native signature moves one
+/// aligned to 16 bytes up to a multiple of 16, so it doesn't describe such a
+/// method.
+pub fn misplaced_stack_argument(signature: &Signature) -> Option<usize> {
+    misplaced_stack_argument_for(signature, Flavor::host())
+}
+
+fn misplaced_stack_argument_for(signature: &Signature, flavor: Flavor) -> Option<usize> {
+    if signature.conv() != CallConv::SysV64 {
+        return None;
+    }
+    let plan = CallPlan::new(signature, flavor);
+    let mut next_free = 0;
+    for (index, argument) in plan.args.iter().enumerate() {
+        let on_stack = argument
+            .pieces()
+            .iter()
+            .filter_map(|piece| match piece.loc {
+                Loc::Stack(at) => Some((at, at + u32::from(piece.size))),
+                Loc::Gpr(_) | Loc::Sse(_) => None,
+                _ => None,
+            });
+        let Some((start, end)) = on_stack.reduce(|(start, end), (piece_start, piece_end)| {
+            (start.min(piece_start), end.max(piece_end))
+        }) else {
+            continue;
+        };
+        if start != next_free {
+            return Some(index);
+        }
+        next_free = end.next_multiple_of(8);
+    }
+    None
 }
 
 /// Whether `flavor` is one of Windows's, where a `thiscall` function pointer
@@ -514,7 +533,7 @@ fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize
     if depth > MAX_NESTING {
         return Err(not_native("its fields nest too deeply".to_owned()));
     }
-    if let Some(runtime_defined) = runtime_defined(&type_name) {
+    if let Some(runtime_defined) = runtime_defined_struct(&type_name) {
         return runtime_defined.map_err(|reason| not_native(reason.to_owned()));
     }
     let definition = value_type.resolve().ok_or_else(|| {
@@ -784,7 +803,10 @@ fn reference_first_offsets(
 /// The native type of a value type the runtime lays out or passes by rules
 /// of its own, whatever fields it declares, or why it has none. `None` for
 /// every other type.
-fn runtime_defined(type_name: &str) -> Option<std::result::Result<Type, &'static str>> {
+///
+/// `type_name` is the namespace and name, with no type arguments:
+/// `System.Int128`, `System.Numerics.Vector`1`.
+pub fn runtime_defined_struct(type_name: &str) -> Option<std::result::Result<Type, &'static str>> {
     Some(match type_name {
         "System.Int128" | "System.UInt128" => {
             if cfg!(target_pointer_width = "64") {

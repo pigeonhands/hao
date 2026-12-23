@@ -78,7 +78,7 @@ impl Runtime {
 
 /// The handle of the method that `code` is an address in the compiled code
 /// of.
-fn method_of_code(clr: &CoreClr, code: usize) -> Result<usize> {
+pub(crate) fn method_of_code(clr: &CoreClr, code: usize) -> Result<usize> {
     // What the runtime names the frames of a stack trace with. It knows
     // precompiled code too.
     let from_code = clr.method_pointer(

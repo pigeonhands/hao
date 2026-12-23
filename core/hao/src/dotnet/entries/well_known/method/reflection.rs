@@ -55,6 +55,9 @@ pub enum MethodBaseMethod {
     /// an exception the method throws isn't wrapped.
     #[sig(virtual "Invoke" (object, { SystemReflectionType::BindingFlags }, { SystemReflectionType::Binder }, [object], { SystemGlobalizationType::CultureInfo }) -> object)]
     InvokeWithBinder,
+    /// Whether the method is a generic method, instantiated or not.
+    #[sig(virtual "get_IsGenericMethod" () -> bool)]
+    GetIsGenericMethod,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -128,6 +131,9 @@ pub enum RuntimeMethodHandleMethod {
 pub enum RuntimeTypeHandleMethod {
     #[sig(instance "get_Value" () -> nint)]
     GetValue,
+    /// .NET 7 and later: the handle whose `Value` is the argument.
+    #[sig(static "FromIntPtr" (nint) -> { SystemType::RuntimeTypeHandle })]
+    FromIntPtr,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
