@@ -53,6 +53,64 @@ fn every_category_is_reflected() {
 }
 
 #[test]
+fn parameter_and_result_types_are_reflected() {
+    use hao::dotnet::entries::well_known::{
+        BindingFlags, ExceptionConstructor, ExceptionConstructorKind,
+    };
+    use hao::dotnet::entries::{FieldSpecialName, MemberAccessibility, MethodSpecialName};
+    use hao::dotnet::il::{
+        BranchTargetStyle, CallKind, ElemKind, InstructionFormat, ManagedLocal, ManagedMethod,
+        WrittenIlOffsets,
+    };
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+
+    // What `Module::new` takes.
+    assert_facet::<ModuleKind>();
+    assert_facet::<TargetRuntime>();
+    // Managed-body call descriptions.
+    assert_facet::<CallKind>();
+    assert_facet::<ElemKind>();
+    assert_facet::<ManagedLocal>();
+    assert_facet::<ManagedMethod>();
+    // Typed readings of flags and names.
+    assert_facet::<MemberAccessibility>();
+    assert_facet::<MethodSpecialName>();
+    assert_facet::<FieldSpecialName>();
+    // Body queries.
+    assert_facet::<WrittenIlOffsets>();
+    assert_facet::<InstructionFormat>();
+    assert_facet::<BranchTargetStyle>();
+    // Well-known catalog vocabulary.
+    assert_facet::<ExceptionConstructor>();
+    assert_facet::<ExceptionConstructorKind>();
+    assert_facet::<BindingFlags>();
+
+    let names: Vec<_> = hao::reflect::roots()
+        .iter()
+        .map(|root| root.type_identifier)
+        .collect();
+    for name in [
+        "ModuleKind",
+        "TargetRuntime",
+        "MemberAccessibility",
+        "WrittenIlOffsets",
+        "InstructionFormat",
+        "ManagedMethod",
+    ] {
+        assert!(names.contains(&name), "{name} is not a root");
+    }
+    // An enum with data reflects its variants.
+    let facet::Type::User(facet::UserType::Enum(target_runtime)) = TargetRuntime::SHAPE.ty else {
+        panic!("TargetRuntime is not reflected as an enum");
+    };
+    let variants: Vec<_> = target_runtime.variants.iter().map(|v| v.name).collect();
+    assert_eq!(
+        variants,
+        ["NetCore", "NetFramework", "NetCoreImplementation"]
+    );
+}
+
+#[test]
 fn roots_are_exposed() {
     let names: Vec<_> = hao::reflect::roots()
         .iter()

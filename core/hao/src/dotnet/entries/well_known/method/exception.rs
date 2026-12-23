@@ -134,6 +134,7 @@ macro_rules! exception_constructors {
 /// A constructor of a BCL exception type, by its exception type and its shape,
 /// so one match handles the same constructor of every exception type.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ExceptionConstructor {
     /// The exception type it constructs.
     pub exception: WellKnown,
@@ -144,6 +145,7 @@ pub struct ExceptionConstructor {
 /// The constructors of BCL exception types: the first three every type has,
 /// the rest only the argument exceptions (and `ObjectDisposedException`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum ExceptionConstructorKind {
     /// `()`: the type's default message.
     New,

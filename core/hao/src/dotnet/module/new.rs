@@ -56,6 +56,7 @@ impl ModuleKind {
 
 /// The core library new modules reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum TargetRuntime {
     /// .NET (Core) 5+, referencing `System.Runtime` with the given major version.
     NetCore(u16),

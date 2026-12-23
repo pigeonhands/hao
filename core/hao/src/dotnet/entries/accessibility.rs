@@ -24,6 +24,7 @@ use crate::dotnet::signature::MemberRefSig;
 /// `MemberAccessMask` bits or a field's `FieldAccessMask` bits, which share
 /// one encoding. A type's visibility is read and set in the same terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum MemberAccessibility {
     /// Not referenceable by name; reached only through its definition token.
     CompilerControlled,

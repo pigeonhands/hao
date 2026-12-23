@@ -20,6 +20,7 @@ use strum::{EnumString, IntoStaticStr};
 /// constructors. A method's `name` is an arbitrary string; this is the typed
 /// interpretation of it, via [`Method::special_name`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum MethodSpecialName {
     /// Instance constructor (`.ctor`).
     #[strum(serialize = ".ctor")]
@@ -39,6 +40,7 @@ impl MethodSpecialName {
 /// A field name the runtime treats specially. A field's `name` is an arbitrary
 /// string; this is the typed interpretation of it, via [`Field::special_name`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum FieldSpecialName {
     /// An enum's underlying-value backing field (`value__`).
     #[strum(serialize = "value__")]

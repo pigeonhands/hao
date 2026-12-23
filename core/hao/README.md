@@ -307,7 +307,9 @@ The `reflect` feature derives [`facet::Facet`] across the modeled metadata graph
 such as a scripting runtime can register hao's types by walking the shapes in `hao::reflect::roots`
 rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLock` but not
 `Rc`/`RefCell`. bitflags sets are reflected opaquely; read their names through
-[`bitflags::Flags::FLAGS`].
+[`bitflags::Flags::FLAGS`]. The roots also list the parameter and result types that the graph
+does not reach, such as `ModuleKind`, `TargetRuntime`, `MemberAccessibility` and
+`il::ManagedMethod` (with its `CallKind`).
 
 [`facet::Facet`]: https://docs.rs/facet
 

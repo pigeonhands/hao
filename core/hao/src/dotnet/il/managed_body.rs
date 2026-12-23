@@ -132,6 +132,7 @@ use crate::dotnet::signature::{PrimitiveType, TypeSig};
 /// The element type of an array [`ManagedLocal`], picking the `ldelem`/`stelem`
 /// opcode used to index it. [`None`](ElemKind::None) is a non-array local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum ElemKind {
     /// Not an array local; indexing it is a bug.
     None,
@@ -243,6 +244,7 @@ fn element_token(e: &Emitter, index: u16) -> MemberToken {
 /// assert_eq!(opcodes, [OpCode::Ldarg_0, OpCode::Stloc_0, OpCode::Ldloc_0, OpCode::Ret]);
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ManagedLocal {
     /// The variable's slot: a local index as passed to `ldloc`/`stloc`, or an
     /// argument index as passed to `ldarg`/`starg` when
@@ -406,6 +408,7 @@ fn is_value_type(sig: &TypeSig) -> bool {
 
 /// How a managed method is invoked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum CallKind {
     /// `call`, no receiver.
     Static,
@@ -421,6 +424,7 @@ pub enum CallKind {
 /// A managed method a [`managed_body!`](crate::managed_body) can call: its
 /// metadata token plus how to invoke it.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ManagedMethod {
     /// The method to call.
     pub token: MemberToken,

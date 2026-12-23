@@ -31,10 +31,10 @@ use crate::{
             well_known::{
                 WellKnown, WellKnownField, WellKnownMethod, WellKnownModule, WellKnownNamespace,
             },
-            ConstantValue, TypeKind,
+            ConstantValue, MemberAccessibility, TypeKind,
         },
-        il::MethodDebug,
-        module::ModuleLoadOptions,
+        il::{InstructionFormat, ManagedMethod, MethodDebug, WrittenIlOffsets},
+        module::{ModuleKind, ModuleLoadOptions, TargetRuntime},
         MetadataLoadOptions,
     },
     Module,
@@ -53,6 +53,12 @@ use crate::{
 /// so they are listed explicitly. The load-time option structs ([`ModuleLoadOptions`] and its
 /// nested [`MetadataLoadOptions`]) are parameters, not part of the stored graph,
 /// so they are listed here too for a consumer that wants to configure a load.
+/// So are the other parameter and result types of the API: what
+/// [`Module::new`] takes ([`ModuleKind`], [`TargetRuntime`]), a declared
+/// accessibility ([`MemberAccessibility`]), the offsets a body is written
+/// with ([`WrittenIlOffsets`]), how an instruction is formatted
+/// ([`InstructionFormat`]) and a callable method of a managed body
+/// ([`ManagedMethod`], with its [`CallKind`](crate::dotnet::il::CallKind)).
 pub fn roots() -> &'static [&'static Shape] {
     &[
         <Module as Facet>::SHAPE,
@@ -66,5 +72,11 @@ pub fn roots() -> &'static [&'static Shape] {
         <MethodDebug as Facet>::SHAPE,
         <ModuleLoadOptions as Facet>::SHAPE,
         <MetadataLoadOptions as Facet>::SHAPE,
+        <ModuleKind as Facet>::SHAPE,
+        <TargetRuntime as Facet>::SHAPE,
+        <MemberAccessibility as Facet>::SHAPE,
+        <WrittenIlOffsets as Facet>::SHAPE,
+        <InstructionFormat as Facet>::SHAPE,
+        <ManagedMethod as Facet>::SHAPE,
     ]
 }

@@ -89,6 +89,7 @@ bitflags! {
     /// The *type reference* for signatures is separate:
     /// [`SystemReflectionType::BindingFlags`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct BindingFlags: i32 {
         /// No flags.
         const DEFAULT = 0;
