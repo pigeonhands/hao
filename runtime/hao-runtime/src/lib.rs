@@ -258,8 +258,9 @@ impl Runtime {
 
     /// Attaches to a Mono runtime already running in this process, for a mod
     /// loaded into a Unity Mono game. `options.library` names the game's own
-    /// Mono; unset, a loaded Mono is found by its usual library names. A Mono
-    /// is never loaded here, so this fails if none is running. After this,
+    /// Mono; unset, a loaded Mono is found by its usual library names, passing
+    /// over one that is loaded but not running. A Mono is never loaded here,
+    /// so this fails if none is running. After this,
     /// assemblies can be loaded and methods called as usual. Returns the
     /// existing handle if hao already has one.
     #[cfg(feature = "mono")]

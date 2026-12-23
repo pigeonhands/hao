@@ -227,23 +227,25 @@ impl Mono {
         Self::resolve_api(library)
     }
 
-    /// The Mono library the process has already loaded — `options.library`, or
-    /// else any of the usual Mono library names — without loading one.
-    fn find_loaded(options: &MonoOptions) -> Result<(Library, Api)> {
-        let library = match &options.library {
-            Some(path) => {
-                Library::loaded(path).map_err(|e| Error::Library(path.display().to_string(), e))?
-            }
-            None => LOADED_LIBRARY_NAMES
-                .iter()
-                .find_map(|name| Library::loaded(name).ok())
-                .ok_or_else(|| {
-                    Error::NotFound(
-                        "a loaded Mono runtime library (set MonoOptions::library)".into(),
-                    )
-                })?,
-        };
-        Self::resolve_api(library)
+    /// The Mono libraries the process has already loaded: `options.library`,
+    /// or else each one that goes by a usual Mono library name. None is
+    /// loaded here.
+    fn find_loaded(options: &MonoOptions) -> Result<Vec<Library>> {
+        if let Some(path) = &options.library {
+            let library =
+                Library::loaded(path).map_err(|e| Error::Library(path.display().to_string(), e))?;
+            return Ok(vec![library]);
+        }
+        let loaded: Vec<Library> = LOADED_LIBRARY_NAMES
+            .iter()
+            .filter_map(|name| Library::loaded(name).ok())
+            .collect();
+        if loaded.is_empty() {
+            return Err(Error::NotFound(
+                "a loaded Mono runtime library (set MonoOptions::library)".into(),
+            ));
+        }
+        Ok(loaded)
     }
 
     /// Resolves the embedding API from an opened Mono library.
@@ -306,10 +308,28 @@ impl Mono {
     /// Attaches to a Mono runtime already running in this process, for a mod
     /// loaded into a Unity Mono game. `options.library` names the game's own
     /// Mono (e.g. `MonoBleedingEdge/.../libmonobdwgc-2.0.so`); without it the
-    /// usual Mono library names are tried. Only an already-loaded library is
-    /// used: attaching never loads a Mono, so it fails when none is running.
+    /// loaded libraries with a usual Mono name are tried until one has a
+    /// runtime running: a process can have a second Mono that something
+    /// loaded and never started. Only an already-loaded library is used:
+    /// attaching never loads a Mono, so it fails when none is running.
     pub fn attach(options: &MonoOptions) -> Result<Self> {
-        let (library, api) = Self::find_loaded(options)?;
+        let mut first_failure = None;
+        for library in Self::find_loaded(options)? {
+            match Self::attach_to(library) {
+                Ok(mono) => return Ok(mono),
+                Err(error) => {
+                    tracing::debug!("a loaded Mono was passed over: {error}");
+                    first_failure.get_or_insert(error);
+                }
+            }
+        }
+        Err(first_failure
+            .unwrap_or_else(|| Error::NotFound("a loaded Mono runtime library".into())))
+    }
+
+    /// Attaches to the runtime `library` is running.
+    fn attach_to(library: Library) -> Result<Self> {
+        let (library, api) = Self::resolve_api(library)?;
         let domain = unsafe { (api.get_root_domain)() };
         if domain.is_null() {
             return Err(Error::Other(

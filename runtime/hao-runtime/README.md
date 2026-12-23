@@ -479,7 +479,7 @@ let runtime = Runtime::mono(&MonoOptions {
   needed.
 - `Runtime::mono_attach` attaches to a Mono runtime already running in the process, for a mod
   loaded into a Unity Mono game (point `MonoOptions.library` at the game's own Mono, or leave it
-  unset to find a loaded Mono by its usual names). It never loads a Mono itself, so it fails when
+  unset to find a loaded Mono by its usual names, passing over one that isn't running). It never loads a Mono itself, so it fails when
   none is running. Loading assemblies and calling methods then work as usual. For a CoreCLR game,
   `attach::on_clr_init` captures the game's host as it starts (or once it has started) and
   `ClrHost::attach_detected` builds a `Runtime` on it, reading the game's .NET version off the
