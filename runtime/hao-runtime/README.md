@@ -266,9 +266,9 @@ let runtime = Runtime::mono(&MonoOptions {
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
   gets the arguments (the instance first for instance methods) and an `Original` for calling the
   original code. The closure is checked against the method's real signature, and it is called
-  through a managed stub, like a P/Invoke: it can allocate, call back into managed code and resolve
+  through a managed detour, like a P/Invoke: it can allocate, call back into managed code and resolve
   bindings while other threads collect garbage, with its object arguments pinned. An exception from
-  the original goes on to the managed caller. `hook_method_raw` installs a detour with no stub in
+  the original goes on to the managed caller. `hook_method_raw` installs one with nothing managed in
   between, for code that does none of that. This complements the pre-load IL
   rewrite (`rewrite`, the `hook_managed` example), which edits a method before it is ever compiled.
 

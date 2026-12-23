@@ -29,7 +29,8 @@ use hao::{
 };
 use hao_runtime::{
     hook::{CallOutcome, HookedCall, KeptCode},
-    jit, ObjectHandle, OriginalArgument, OriginalOutcome, OriginalResult, Runtime,
+    jit, ClrObject, ObjectHandle, Original, OriginalArgument, OriginalOutcome, OriginalResult,
+    Runtime,
 };
 use hooking::Hook;
 use native::{DataModel, Struct, Type, Value};
@@ -583,6 +584,37 @@ fn a_collection_in_the_callback_keeps_every_reference() {
     }
     hooked.remove();
     assert_eq!(call(runtime, "CallHooked", &[]) & 15, 15);
+}
+
+#[test]
+fn a_typed_closure_takes_a_struct_with_an_object_in_it() {
+    let Some(runtime) = work() else { return };
+    let _alone = one_at_a_time();
+    let hooked = runtime
+        .hook_method(
+            "Collected",
+            WORK,
+            "Hooked",
+            |text: ClrObject,
+             named: *mut c_void,
+             by_ref: *mut c_void,
+             original: Original<_, ClrObject>| {
+                let runtime = self::runtime().unwrap();
+                // SAFETY: the address of a copy of the struct.
+                let (name, number) = unsafe { *named.cast::<(ClrObject, i64)>() };
+                let name = runtime.read_managed_string(name).unwrap();
+                assert_eq!((name.as_deref(), number), (Some("field-1"), 9));
+                call(runtime, "Shake", &[]);
+                let returned = original.call((text, named, by_ref));
+                call(runtime, "Shake", &[]);
+                returned
+            },
+        )
+        .unwrap();
+    for _ in 0..5 {
+        assert_eq!(call(runtime, "CallHooked", &[]), 1 | 2 | 4 | 8 | 16);
+    }
+    hooked.remove().unwrap();
 }
 
 #[test]

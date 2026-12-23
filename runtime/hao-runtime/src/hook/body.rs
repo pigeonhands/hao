@@ -18,7 +18,7 @@
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
-use super::describe::Handles;
+use super::find_target::Handles;
 use crate::jit;
 use crate::jit_code_header::{is_jit_compiled_code_of, CODE_START_LEN as STUB_LEN};
 use crate::memory::{check_readable, read_at};

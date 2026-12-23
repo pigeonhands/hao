@@ -1,7 +1,7 @@
 #![cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 
 //! What a `hook_method` callback can receive and return, and what is refused:
-//! the hook's stub is built from the method's own signature, and the closure's
+//! the hook's detour is built from the method's own signature, and the closure's
 //! is checked against it.
 
 use std::{

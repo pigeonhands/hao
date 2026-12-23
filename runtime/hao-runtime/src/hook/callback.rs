@@ -1,47 +1,28 @@
-//! The Rust side of a hook: the closure's trampoline and `Original`.
+//! The Rust side of a hook with a typed closure: what it is called with, and
+//! [`Original`].
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::c_void,
     marker::PhantomData,
-    mem::MaybeUninit,
-    sync::OnceLock,
 };
 
-use super::stub::CallOriginal;
-use crate::call::{CallArgs, ClrAbi};
+use super::managed_detour::{passed::Passed, CallOutcome, HookedCall, RunningCall};
+use crate::{
+    call::{CallArgs, ClrAbi},
+    CaughtException,
+};
 
-/// What a hook's stub passes to its trampoline. Leaked with the hook, whose
-/// stub can still be running (or be called) after the hook is removed.
-pub(super) struct HookContext<F> {
-    pub(super) callback: F,
-    /// `type::method`, for logs.
-    pub(super) method: String,
-    /// The target returns an object, whatever the closure calls it.
-    pub(super) returns_object: bool,
-    /// Set before the hook is applied.
-    pub(super) original: OnceLock<OriginalCode>,
-}
-
-/// How to reach a hooked method's original code.
-#[derive(Clone, Copy)]
-pub(super) struct OriginalCode {
-    /// The relocated start of the method, which continues after the patch.
-    pub(super) code: usize,
-    pub(super) call: CallOriginal,
-}
-
-/// The stub's locals a call goes through.
-#[derive(Clone, Copy)]
-struct Frame {
-    /// Pins the object the original (or the callback) returned.
-    root: *mut usize,
-    /// The exception the original threw.
-    pending: *mut usize,
+/// A hook callback running on this thread.
+struct Active {
+    id: u64,
+    /// What the original threw when it was called last.
+    thrown: Option<CaughtException>,
 }
 
 thread_local! {
-    /// The hook callbacks running on this thread, innermost last.
-    static ACTIVE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The callbacks running on this thread, innermost last.
+    static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -52,20 +33,29 @@ impl ActiveCallback {
     fn enter() -> Self {
         let id = NEXT_ID.get();
         NEXT_ID.set(id + 1);
-        ACTIVE.with_borrow_mut(|active| active.push(id));
+        ACTIVE.with_borrow_mut(|active| active.push(Active { id, thrown: None }));
         Self(id)
     }
 
     fn is_running(id: u64) -> bool {
-        ACTIVE.with_borrow(|active| active.contains(&id))
+        ACTIVE.with_borrow(|active| active.iter().any(|callback| callback.id == id))
+    }
+
+    /// Replaces what the original threw last, and gives what it was. That is
+    /// dropped or thrown by the caller, outside the borrow: either can enter
+    /// managed code.
+    fn swap_thrown(id: u64, thrown: Option<CaughtException>) -> Option<CaughtException> {
+        ACTIVE.with_borrow_mut(|active| {
+            let callback = active.iter_mut().find(|callback| callback.id == id)?;
+            std::mem::replace(&mut callback.thrown, thrown)
+        })
     }
 }
 
 impl Drop for ActiveCallback {
     fn drop(&mut self) {
-        ACTIVE.with_borrow_mut(|active| {
-            active.pop();
-        });
+        let ended = ACTIVE.with_borrow_mut(Vec::pop);
+        drop(ended);
     }
 }
 
@@ -77,8 +67,7 @@ impl Drop for ActiveCallback {
 /// It belongs to the call it was passed to: it can't be sent to another thread,
 /// and using one after its callback returned panics.
 pub struct Original<Args, R> {
-    code: OriginalCode,
-    frame: Frame,
+    call: RunningCall,
     callback_id: u64,
     _signature: PhantomData<fn(Args) -> R>,
 }
@@ -101,20 +90,31 @@ impl<Args: CallArgs, R: ClrAbi> Original<Args, R> {
             ActiveCallback::is_running(self.callback_id),
             "a hook's Original was used after its callback returned"
         );
+        // SAFETY: the callback is running, so its detour's frame is live.
+        let call = unsafe { self.call.get() };
         let slots = args.slots();
-        let mut result = 0u64;
-        // SAFETY: the hook checked `Args` and `R` against the method's real
-        // signature, and the callback is running, so its stub's frame is live.
-        unsafe {
-            (self.code.call)(
-                self.code.code,
-                slots.as_ptr(),
-                &mut result,
-                self.frame.root,
-                self.frame.pending,
-            );
-            read_slot(result)
-        }
+        let arguments: Vec<*mut c_void> = slots
+            .iter()
+            .zip(call.arguments())
+            .map(|(slot, passed)| match passed {
+                // The closure has the address of a struct.
+                Passed::Struct(_) => *slot as *mut c_void,
+                Passed::Nothing
+                | Passed::Boolean
+                | Passed::Primitive(_)
+                | Passed::Object
+                | Passed::ByRef
+                | Passed::Pointer => std::ptr::from_ref(slot).cast_mut().cast(),
+            })
+            .collect();
+        // SAFETY: the hook checked `Args` against the method's signature.
+        let thrown = unsafe { call.call_original_with(arguments.as_ptr()) }.err();
+        let failed = thrown.is_some();
+        drop(ActiveCallback::swap_thrown(self.callback_id, thrown));
+        let result = if failed { 0 } else { call.result_slot() };
+        // SAFETY: the hook checked `R` against what the method returns, and
+        // zero is a value of every `ClrAbi` type.
+        unsafe { read_slot(result) }
     }
 }
 
@@ -142,96 +142,70 @@ unsafe fn read_slot<R: ClrAbi>(slot: u64) -> R {
 /// the same arguments, so its result is returned instead — even if the callback
 /// had already called the original before panicking.
 pub trait HookCallback<Args, R>: Send + Sync + 'static {
-    /// The function a hook's stub calls, taking the hook's context and the
-    /// stub's two locals before the arguments.
+    /// Calls the closure with an argument from the low bytes of each slot.
+    ///
+    /// # Safety
+    /// `slots` has a valid value for each of `Args`.
     #[doc(hidden)]
-    fn trampoline() -> usize;
+    unsafe fn call_with(&self, slots: &[u64], original: Original<Args, R>) -> R;
 }
 
 /// Runs `callback` for one call of a hooked method.
-unsafe fn run<F, Args: CallArgs + Copy, R: ClrAbi>(
-    context: *const HookContext<F>,
-    frame: Frame,
-    args: Args,
-    callback: impl FnOnce(&F, Original<Args, R>) -> R,
-) -> R {
-    // SAFETY: the stub was built with the address of its hook's leaked context.
-    let context = unsafe { &*context };
-    // The stub's unmanaged call left cooperative mode, whatever an enclosing
-    // hook on this thread had marked.
-    let _preemptive = crate::gc_mode::PreemptiveScope::enter();
-    let code = *context
-        .original
-        .get()
-        .expect("set before applying the hook");
+///
+/// # Safety
+/// `Args` and `R` were checked against the method's signature.
+pub(super) unsafe fn run<Args: CallArgs, R: ClrAbi>(
+    callback: &impl HookCallback<Args, R>,
+    call: &mut HookedCall<'_>,
+) -> CallOutcome {
+    let slots: Vec<u64> = (0..call.arguments().len())
+        .map(|index| call.argument_slot(index))
+        .collect();
     let active = ActiveCallback::enter();
-    let original = || Original {
-        code,
-        frame,
+    let original = Original {
+        call: call.running(),
         callback_id: active.0,
         _signature: PhantomData,
     };
-    let hooked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        callback(&context.callback, original())
-    }));
-    let result = hooked.unwrap_or_else(|_| {
-        tracing::error!(
-            "hao-runtime: the hook callback for {} panicked; running the original",
-            context.method
-        );
-        original().call(args)
-    });
-    if context.returns_object {
-        let mut object = MaybeUninit::<usize>::zeroed();
-        // SAFETY: the hook checked that `R` is pointer-sized; `root` is the
-        // running stub's local.
-        unsafe {
-            object.as_mut_ptr().cast::<R>().write(result);
-            frame.root.write(object.assume_init());
-        }
+    // SAFETY: the slots hold the method's arguments, which `Args` stand for.
+    let result = unsafe { callback.call_with(&slots, original) };
+    if let Some(thrown) = ActiveCallback::swap_thrown(active.0, None) {
+        return CallOutcome::Throw(thrown);
     }
-    result
+    let mut slot = 0u64;
+    const { assert!(size_of::<R>() <= 8, "a ClrAbi type is at most 8 bytes") };
+    // SAFETY: the value fits the slot.
+    unsafe { (&raw mut slot).cast::<R>().write_unaligned(result) };
+    call.set_result_slot(slot);
+    CallOutcome::ReturnOriginal
 }
 
-macro_rules! arity {
-    ($trampoline:ident; $($t:ident $v:ident),*) => {
+macro_rules! callback {
+    ($($t:ident)*) => {
         impl<F, $($t: ClrAbi,)* R: ClrAbi> HookCallback<($($t,)*), R> for F
         where
             F: Fn($($t,)* Original<($($t,)*), R>) -> R + Send + Sync + 'static,
         {
-            fn trampoline() -> usize {
-                $trampoline::<F, $($t,)* R> as *const () as usize
-            }
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        unsafe extern "C" fn $trampoline<F, $($t,)* R>(
-            context: *const HookContext<F>,
-            root: *mut usize,
-            pending: *mut usize,
-            $($v: $t,)*
-        ) -> R
-        where
-            $($t: ClrAbi,)*
-            R: ClrAbi,
-            F: Fn($($t,)* Original<($($t,)*), R>) -> R + Send + Sync + 'static,
-        {
-            unsafe {
-                run(context, Frame { root, pending }, ($($v,)*), |callback, original| {
-                    callback($($v,)* original)
-                })
+            #[allow(unused_mut, unused_variables)]
+            unsafe fn call_with(&self, slots: &[u64], original: Original<($($t,)*), R>) -> R {
+                let mut slots = slots.iter();
+                self(
+                    // SAFETY: the caller's contract.
+                    $(unsafe { read_slot::<$t>(*slots.next().expect("a slot for each argument")) },)*
+                    original,
+                )
             }
         }
     };
 }
 
-arity!(trampoline0;);
-arity!(trampoline1; A a);
-arity!(trampoline2; A a, B b);
-arity!(trampoline3; A a, B b, C c);
-arity!(trampoline4; A a, B b, C c, D d);
-arity!(trampoline5; A a, B b, C c, D d, E e);
-arity!(trampoline6; A a, B b, C c, D d, E e, G g);
+callback!();
+callback!(A);
+callback!(A B);
+callback!(A B C);
+callback!(A B C D);
+callback!(A B C D E);
+callback!(A B C D E G);
 
 #[cfg(test)]
 mod tests {

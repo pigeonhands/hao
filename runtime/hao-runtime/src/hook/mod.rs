@@ -45,12 +45,11 @@
 
 mod body;
 mod callback;
-mod describe;
+mod find_target;
 mod kept_code;
 pub mod managed_detour;
 mod recompilation;
 mod signature;
-mod stub;
 
 use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
@@ -61,14 +60,12 @@ pub use managed_detour::{CallOutcome, HookedCall, ManagedDetour};
 
 use crate::{
     call::{CallArgs, ClrAbi, ClrValue},
-    coreclr::{read_cotask_utf16, wide, CoreClr},
+    coreclr::{wide, CoreClr},
     Error, Result, Runtime,
 };
-use callback::{HookContext, OriginalCode};
-use describe::{Describe, Handles, Prepare};
+use find_target::{Find, Handles, Prepare};
+use managed_detour::passed::HookedSignature;
 use recompilation::KeepCode;
-use signature::TargetSignature;
-use stub::CallOriginal;
 
 /// An applied method hook. Dropping it leaves the hook in place; call
 /// [`remove`](Self::remove) to restore the method's original code.
@@ -90,20 +87,18 @@ impl MethodHook {
 
 /// The `Hao.HookTargets` entry points, loaded by the first hook.
 pub(crate) struct TargetLookup {
-    describe: Describe,
+    find: Find,
     prepare: Prepare,
 }
 
 impl TargetLookup {
     fn load(clr: &CoreClr) -> Result<Self> {
-        clr.load_assembly_bytes(&describe::assembly(clr.major())?)?;
-        let entry = |name| clr.function_pointer(describe::ASSEMBLY, describe::CLASS, name);
+        clr.load_assembly_bytes(&find_target::assembly(clr.major())?)?;
+        let entry = |name| clr.function_pointer(find_target::ASSEMBLY, find_target::CLASS, name);
         // SAFETY: the types are these methods' signatures.
         unsafe {
             Ok(Self {
-                describe: std::mem::transmute::<*const std::ffi::c_void, Describe>(entry(
-                    "Describe",
-                )?),
+                find: std::mem::transmute::<*const std::ffi::c_void, Find>(entry("Find")?),
                 prepare: std::mem::transmute::<*const std::ffi::c_void, Prepare>(entry("Prepare")?),
             })
         }
@@ -121,8 +116,11 @@ impl TargetLookup {
         }
         let lookup = Self::load(clr)?;
         recompilation::watch_jit(clr.major(), |expect_compilation| {
-            let (method, _) =
-                lookup.describe(describe::ASSEMBLY, describe::CLASS, describe::NEVER_CALLED)?;
+            let method = lookup.find(
+                find_target::ASSEMBLY,
+                find_target::CLASS,
+                find_target::NEVER_CALLED,
+            )?;
             expect_compilation(method.method);
             unsafe { (lookup.prepare)(method.method) };
             Ok(())
@@ -132,25 +130,25 @@ impl TargetLookup {
 }
 
 impl TargetLookup {
-    /// The handles and description of a method, or [`Error::NotFound`].
-    fn describe(&self, assembly: &str, type_name: &str, method: &str) -> Result<(Handles, String)> {
+    /// The handles of a method, or [`Error::NotFound`].
+    fn find(&self, assembly: &str, type_name: &str, method: &str) -> Result<Handles> {
         let mut handles = Handles::default();
         let (type_w, assembly_w, method_w) = (wide(type_name), wide(assembly), wide(method));
-        let description = unsafe {
-            (self.describe)(
+        let found = unsafe {
+            (self.find)(
                 type_w.as_ptr(),
                 assembly_w.as_ptr(),
                 method_w.as_ptr(),
                 &mut handles,
             )
         };
-        if description.is_null() {
+        if found == 0 {
             return Err(Error::NotFound(format!(
                 "method {type_name}::{method} in assembly \"{assembly}\" \
                  (it must be the only one of that name)"
             )));
         }
-        Ok((handles, read_cotask_utf16(description)))
+        Ok(handles)
     }
 }
 
@@ -158,7 +156,6 @@ impl TargetLookup {
 struct Target<'a> {
     lookup: &'a TargetLookup,
     handles: Handles,
-    signature: TargetSignature,
     /// `type::method`.
     name: String,
 }
@@ -167,18 +164,21 @@ impl<'a> Target<'a> {
     fn find(clr: &'a CoreClr, assembly: &str, type_name: &str, method: &str) -> Result<Self> {
         let lookup = TargetLookup::get(clr.hook_targets(), clr)?;
         let name = format!("{type_name}::{method}");
-        let (handles, description) = lookup.describe(assembly, type_name, method)?;
-        let signature = TargetSignature::parse(&description).ok_or_else(|| {
-            Error::Other(format!(
-                "{name} has an unreadable signature: {description:?}"
-            ))
-        })?;
+        let handles = lookup.find(assembly, type_name, method)?;
         Ok(Self {
             lookup,
             handles,
-            signature,
             name,
         })
+    }
+
+    /// How the runtime passes the method's arguments and result.
+    fn signature(&self, clr: &CoreClr) -> Result<HookedSignature> {
+        // SAFETY: the handles came from the runtime just now.
+        let method =
+            unsafe { clr.describe_method(self.handles.method, self.handles.declaring_type) }?
+                .ok_or_else(|| Error::Other("it can't be described".to_owned()))?;
+        HookedSignature::read(clr, &method)
     }
 
     /// Compiles the method if needed and returns the address of its code, which
@@ -240,11 +240,14 @@ impl Runtime {
     /// `method` must be a unique name on the type (no overloads). The closure's
     /// argument and return types are checked against the method's own; an object
     /// can be a [`ClrObject`](crate::ClrObject) or its address as a `usize`, a
-    /// `ref` parameter is a pointer, and a plain struct is a pointer to a copy.
+    /// `ref` parameter is a pointer, and a struct is a pointer to a copy. In a
+    /// struct with an object in it, that object's address is right until the
+    /// callback calls managed code; write only an object of the same kind there.
     ///
     /// # Errors
     /// When the method isn't found, its signature doesn't match the closure's or
-    /// can't be passed on, or its compiled code can't be found or patched.
+    /// can't be passed on (it returns a struct, say), or its compiled code can't
+    /// be found or patched.
     ///
     /// ```no_run
     /// use hao_runtime::{Runtime, hook::Original};
@@ -272,49 +275,25 @@ impl Runtime {
     {
         let clr = self.hookable_runtime()?;
         let target = Target::find(clr, assembly, type_name, method)?;
-        target
-            .signature
-            .check(&Args::values(), ClrValue::of::<R>())
-            .map_err(|e| Error::Other(format!("can't hook {}: {e}", target.name)))?;
+        let refused = |why: &dyn std::fmt::Display| {
+            Error::Other(format!("can't hook {}: {why}", target.name))
+        };
+        let signature = target.signature(clr).map_err(|e| refused(&e))?;
+        signature::check(&signature, &Args::values(), ClrValue::of::<R>())
+            .map_err(|e| refused(&e))?;
 
         // Find the code before anything is loaded for it.
         let (body, keep_code) = target.compiled_body()?;
-        // Owned until the hook is applied: a failure before that drops the
-        // callback with it.
-        let context = Box::new(HookContext {
-            callback,
-            method: target.name.clone(),
-            returns_object: target.signature.returns == signature::Passed::Object,
-            original: OnceLock::new(),
-        });
-        let context_address = std::ptr::from_ref(&*context) as usize;
-        // A context that goes into use is never freed, so its address names
-        // one assembly.
-        let stub_assembly = format!("Hao.Hook.{context_address:x}");
-        clr.load_assembly_bytes(&stub::assembly(
-            clr.major(),
-            &stub_assembly,
-            &target.signature,
-            F::trampoline(),
-            context_address,
-        )?)?;
-        let stub_entry = clr.method_pointer(&stub_assembly, stub::CLASS, stub::STUB)?;
-        let call_original =
-            clr.function_pointer(&stub_assembly, stub::CLASS, stub::CALL_ORIGINAL)?;
-
-        let hook = target.create_hook(body, stub_entry.cast_mut().cast())?;
-        let original = OriginalCode {
-            code: hook.original_function().as_ptr() as usize,
-            // SAFETY: the type is `CallOriginal`'s signature.
-            call: unsafe {
-                std::mem::transmute::<*const std::ffi::c_void, CallOriginal>(call_original)
-            },
-        };
-        let _ = context.original.set(original);
+        // SAFETY: the closure's types were checked just now.
+        let call = move |call: &mut HookedCall<'_>| unsafe { callback::run(&callback, call) };
+        // Dropped with the callback on a failure before the hook is applied.
+        let detour = self.detour_for(clr, &target.name, signature, Box::new(call))?;
+        let hook = target.create_hook(body, detour.entry().as_ptr().cast())?;
+        // SAFETY: it is the way to the code of the method that was described.
+        unsafe { detour.store_original(hook.original_function()) };
         let hook = target.apply(hook, keep_code)?;
-        // The patched method reaches the context from here on, and a thread
-        // can still be inside the stub after the hook is removed.
-        Box::leak(context);
+        // The patched method reaches the detour from here on.
+        detour.keep();
         Ok(hook)
     }
 

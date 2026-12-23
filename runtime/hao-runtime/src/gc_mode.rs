@@ -6,7 +6,7 @@
 //! code is reached from managed code in one of two ways:
 //!
 //! - through a P/Invoke: an unmanaged `calli`, a [`hook_method`] callback
-//!   (which the hook's managed stub calls that way), or the imported function
+//!   (which the hook's managed detour calls that way), or the imported function
 //!   a [`patch_call`] rewrite calls. The runtime switches the thread to
 //!   preemptive mode first, and leaves a record on the stack that lets the GC
 //!   find the managed callers further up;

@@ -164,6 +164,16 @@ impl Passed {
         }
     }
 
+    /// How many bytes it takes, or its address does for a struct.
+    pub(super) fn slot_size(&self) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Boolean => 1,
+            Self::Primitive(primitive) => primitive.size(),
+            Self::Object | Self::ByRef | Self::Pointer | Self::Struct(_) => size_of::<usize>(),
+        }
+    }
+
     /// Whether it is a struct with an object or a `ref` in it, whose bytes
     /// are only right until the collector runs.
     pub(super) fn is_struct_with_references(&self) -> bool {

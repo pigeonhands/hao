@@ -128,6 +128,8 @@ pub(super) struct Frame {
 /// What a detour passes its callback. Leaked once the detour is in use: it
 /// can still be running, or be called, after its hook is removed.
 struct Context {
+    /// The hooked method, for logs.
+    name: String,
     callback: Box<Callback>,
     runtime: Runtime,
     signature: HookedSignature,
@@ -177,9 +179,23 @@ impl ManagedDetour {
     /// callback replaces its arguments and result only with values that are
     /// valid for them.
     pub unsafe fn set_original(self, original: NonNull<c_void>) {
+        // SAFETY: the caller's contract.
+        unsafe { self.store_original(original) };
+        self.keep();
+    }
+
+    /// [`set_original`](Self::set_original) without putting it in use.
+    ///
+    /// # Safety
+    /// As for `set_original`.
+    pub(super) unsafe fn store_original(&self, original: NonNull<c_void>) {
         self.context
             .original
             .store(original.as_ptr() as usize, Ordering::Release);
+    }
+
+    /// Keeps the callback from now on.
+    pub(super) fn keep(self) {
         Box::leak(self.context);
     }
 }
@@ -192,6 +208,25 @@ pub struct HookedCall<'a> {
     context: &'a Context,
     frame: *mut Frame,
     _thread_bound: PhantomData<*const ()>,
+}
+
+/// A [`HookedCall`] with nothing holding it to its callback.
+pub(super) struct RunningCall {
+    context: *const Context,
+    frame: *mut Frame,
+}
+
+impl RunningCall {
+    /// # Safety
+    /// The callback it was taken in is running.
+    pub(super) unsafe fn get(&self) -> HookedCall<'_> {
+        HookedCall {
+            // SAFETY: the context of a detour in use is never freed.
+            context: unsafe { &*self.context },
+            frame: self.frame,
+            _thread_bound: PhantomData,
+        }
+    }
 }
 
 impl std::fmt::Debug for HookedCall<'_> {
@@ -220,6 +255,55 @@ impl HookedCall<'_> {
     /// Whether the method returns an object.
     pub fn returns_object(&self) -> bool {
         matches!(self.context.signature.returns, Passed::Object)
+    }
+
+    pub(super) fn arguments(&self) -> &[Passed] {
+        &self.context.signature.args
+    }
+
+    pub(super) fn running(&self) -> RunningCall {
+        RunningCall {
+            context: self.context,
+            frame: self.frame,
+        }
+    }
+
+    /// Argument `index` in the low bytes of a slot, a struct as its address.
+    pub(super) fn argument_slot(&self, index: usize) -> u64 {
+        let address = self.argument_address(index);
+        // SAFETY: a value passed that way is there.
+        unsafe { read_slot(&self.arguments()[index], address) }
+    }
+
+    /// What the original returned, not a struct, in the low bytes of a slot.
+    pub(super) fn result_slot(&self) -> u64 {
+        match &self.context.signature.returns {
+            Passed::Object => self.returned_object() as u64,
+            // SAFETY: the detour's result is there.
+            passed => unsafe { read_slot(passed, (*self.frame).result) },
+        }
+    }
+
+    /// Makes the value in the low bytes of `slot` what
+    /// [`CallOutcome::ReturnOriginal`] returns. The method returns no struct.
+    pub(super) fn set_result_slot(&mut self, slot: u64) {
+        let returns = &self.context.signature.returns;
+        // SAFETY: the detour's locals, of these sizes.
+        unsafe {
+            match returns {
+                Passed::Nothing => {}
+                Passed::Object => *(*self.frame).returned = slot as usize,
+                Passed::Boolean
+                | Passed::Primitive(_)
+                | Passed::ByRef
+                | Passed::Pointer
+                | Passed::Struct(_) => std::ptr::copy_nonoverlapping(
+                    (&raw const slot).cast::<u8>(),
+                    (*self.frame).result.cast(),
+                    returns.slot_size(),
+                ),
+            }
+        }
     }
 
     /// Where argument `index` is: an object's or a `ref`'s own address is
@@ -311,15 +395,8 @@ impl HookedCall<'_> {
     pub fn call_original(&mut self) -> Result<OriginalOutcome> {
         free_pending_handles_in_passing();
         // SAFETY: the frame's addresses are of values of the method's types.
-        if let Err((exception, (type_name, message))) =
-            unsafe { self.call_original_with(self.argument_addresses()) }
-        {
-            return Ok(OriginalOutcome::Threw(CaughtException {
-                // SAFETY: made for this call alone.
-                exception: unsafe { ObjectHandle::from_raw(&self.context.runtime, exception) },
-                type_name,
-                message,
-            }));
+        if let Err(caught) = unsafe { self.call_original_with(self.argument_addresses()) } {
+            return Ok(OriginalOutcome::Threw(caught));
         }
         let result = if self.returns_object() {
             // SAFETY: the detour's pinned local holds the object there.
@@ -338,15 +415,14 @@ impl HookedCall<'_> {
     }
 
     /// Runs the original with the values at `arguments`, leaving its result
-    /// in the frame, or gives a handle to what it threw and its description.
+    /// in the frame, or gives what it threw.
     ///
     /// # Safety
     /// `arguments` points at the address of a value for each argument.
-    #[allow(clippy::type_complexity)]
     pub(super) unsafe fn call_original_with(
         &self,
         arguments: *const *mut c_void,
-    ) -> std::result::Result<(), (isize, (String, String))> {
+    ) -> std::result::Result<(), CaughtException> {
         let mut exception = 0;
         let mut thrown = std::ptr::null_mut();
         // SAFETY: the code is that of the method the helper was made for, and
@@ -364,7 +440,13 @@ impl HookedCall<'_> {
         if exception == 0 {
             return Ok(());
         }
-        Err((exception, describe_thrown(0, thrown)))
+        let (type_name, message) = describe_thrown(0, thrown);
+        Err(CaughtException {
+            // SAFETY: made for this call alone.
+            exception: unsafe { ObjectHandle::from_raw(&self.context.runtime, exception) },
+            type_name,
+            message,
+        })
     }
 
     /// The address of the object in the frame's pinned local.
@@ -415,14 +497,37 @@ impl HookedCall<'_> {
             }
             other => {
                 tracing::error!(
-                    "hao-runtime: a hook's callback answered {other:?} for a method of the \
-                     signature {}; running the original",
+                    "hao-runtime: the hook callback for {} answered {other:?}, and the method's \
+                     signature is {}; running the original",
+                    self.context.name,
                     self.signature()
                 );
                 outcome::RESUME
             }
         }
     }
+}
+
+/// The value at `address` in the low bytes of a slot, a struct as `address`.
+///
+/// # Safety
+/// A value that is `passed` is there, if any is.
+unsafe fn read_slot(passed: &Passed, address: *const c_void) -> u64 {
+    let mut slot = 0u64;
+    match passed {
+        Passed::Nothing => {}
+        // Managed code takes any other byte for true as well.
+        Passed::Boolean => slot = u64::from(unsafe { *address.cast::<u8>() } != 0),
+        Passed::Struct(_) => slot = address as u64,
+        Passed::Primitive(_) | Passed::Object | Passed::ByRef | Passed::Pointer => unsafe {
+            std::ptr::copy_nonoverlapping(
+                address.cast::<u8>(),
+                (&raw mut slot).cast(),
+                passed.slot_size(),
+            );
+        },
+    }
+    slot
 }
 
 /// What every detour calls.
@@ -443,9 +548,8 @@ unsafe extern "C" fn run_callback(context: *const Context, frame: *mut Frame) ->
     }));
     answer.unwrap_or_else(|_| {
         tracing::error!(
-            "hao-runtime: the hook callback of a method of the signature {} panicked; running \
-             the original",
-            context.signature.native
+            "hao-runtime: the hook callback for {} panicked; running the original",
+            context.name
         );
         outcome::RESUME
     })
@@ -478,7 +582,8 @@ impl Runtime {
         })?;
         let make = || {
             let signature = HookedSignature::read(clr, &clr.describe_method_of_code(code)?)?;
-            self.detour_for(clr, signature, Box::new(callback))
+            let name = format!("the method with code at {code:#x}");
+            self.detour_for(clr, &name, signature, Box::new(callback))
         };
         // From inside a raw detour: an assembly is loaded.
         if crate::gc_mode::is_cooperative() {
@@ -491,11 +596,13 @@ impl Runtime {
     pub(super) fn detour_for(
         &self,
         clr: &CoreClr,
+        method: &str,
         signature: HookedSignature,
         callback: Box<Callback>,
     ) -> Result<ManagedDetour> {
         static MADE: AtomicU64 = AtomicU64::new(0);
         let context = Box::new(Context {
+            name: method.to_owned(),
             callback,
             runtime: self.clone(),
             signature,
@@ -526,7 +633,7 @@ impl Runtime {
         let made = HookedSignature::read(clr, &clr.describe_method_of_code(entry as usize)?)?;
         if let Some(what) = context.signature.difference(&made) {
             return Err(Error::Other(format!(
-                "a method can't be hooked: the runtime passes {what} in a way no copy of the \
+                "{method} can't be hooked: the runtime passes {what} in a way no copy of the \
                  type is passed"
             )));
         }
