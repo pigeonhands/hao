@@ -21,6 +21,7 @@
 //! | [`Runtime::try_call_void_f32`], [`Runtime::try_call_void_f64`] | such a call to a `void` method taking integer-sized arguments and then one `float` or `double` |
 //! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) or copied |
 //! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
+//! | [`Runtime::call_with_handles`], [`Runtime::warm_handle_call`] | a call with handles, integers, `float`s and `double`s in any argument order, returning nothing, an integer, a float, a copied string or a rooted object ([`handle_call`]) |
 //! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
 //!
@@ -107,6 +108,7 @@ pub mod dispatch;
 mod error;
 mod float_argument_call;
 pub mod gc_mode;
+pub mod handle_call;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 pub mod invoke;
@@ -140,6 +142,10 @@ pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
 pub use dispatch::{DispatchError, MainThreadQueue};
 pub use error::{Error, Result};
+pub use handle_call::{
+    HandleCallArgument, HandleCallArgumentKind, HandleCallResult, HandleCallResultKind,
+    MAX_HANDLE_CALL_ARGUMENTS,
+};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};

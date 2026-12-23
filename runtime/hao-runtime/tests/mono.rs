@@ -79,7 +79,45 @@ fn exports_assembly(name: &str) -> Vec<u8> {
             Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
             Instruction::ldarg(1),
             Instruction::simple(OpCode::Add),
-            Instruction::new(OpCode::Box, Operand::Token(int32.into())),
+            Instruction::new(OpCode::Box, Operand::Token(int32.clone().into())),
+            Instruction::ret(),
+        ],
+    );
+    add_static(
+        "Between",
+        MethodSig::new_static(
+            TypeSig::INT32,
+            vec![
+                TypeSig::INT32,
+                TypeSig::OBJECT,
+                TypeSig::INT32,
+                TypeSig::OBJECT,
+            ],
+        ),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::ldarg(1),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
+            Instruction::simple(OpCode::Add),
+            Instruction::ldarg(2),
+            Instruction::simple(OpCode::Add),
+            Instruction::ldarg(3),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
+            Instruction::simple(OpCode::Add),
+            Instruction::ret(),
+        ],
+    );
+    add_static(
+        "Halve",
+        MethodSig::new_static(TypeSig::FLOAT64, vec![TypeSig::INT32, TypeSig::OBJECT]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::ldarg(1),
+            Instruction::new(OpCode::Unbox_Any, Operand::Token(int32.clone().into())),
+            Instruction::simple(OpCode::Add),
+            Instruction::simple(OpCode::Conv_R8),
+            Instruction::new(OpCode::Ldc_R8, Operand::Float64(2.0)),
+            Instruction::simple(OpCode::Div),
             Instruction::ret(),
         ],
     );
@@ -271,6 +309,92 @@ fn object_and_string_results_are_handed_over_rooted() {
             Err(hao_runtime::Error::TooManyArguments { given: 6, max: 5 })
         ));
     }
+}
+
+#[test]
+fn handles_are_passed_in_any_argument_position() {
+    use hao_runtime::{HandleCallArgument, HandleCallResult, HandleCallResultKind};
+
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoAnyPosition", &exports_assembly("MonoAnyPosition"))
+        .unwrap();
+    let entry = |method| {
+        runtime
+            .method_pointer("MonoAnyPosition", "Native.Exports", method)
+            .unwrap() as usize
+    };
+    // SAFETY: each pointer is called with its method's arguments.
+    unsafe {
+        let boxed = |value| runtime.call_returning_handle(entry("Boxed"), &[value]);
+        let (forty, two) = (boxed(40).unwrap(), boxed(2).unwrap());
+        let between = [
+            HandleCallArgument::Integer(100),
+            HandleCallArgument::Handle(&forty),
+            HandleCallArgument::Integer(1000),
+            HandleCallArgument::Handle(&two),
+        ];
+        let sum =
+            runtime.call_with_handles(entry("Between"), &between, HandleCallResultKind::Integer);
+        assert!(matches!(sum, Ok(HandleCallResult::Integer(value)) if value as i32 == 1142));
+
+        let after_an_integer = [
+            HandleCallArgument::Integer(1),
+            HandleCallArgument::Handle(&two),
+        ];
+        let halved = runtime.call_with_handles(
+            entry("Halve"),
+            &after_an_integer,
+            HandleCallResultKind::Float64,
+        );
+        assert!(matches!(halved, Ok(HandleCallResult::Float64(value)) if value == 1.5));
+
+        let receiver_first = [
+            HandleCallArgument::Handle(&forty),
+            HandleCallArgument::Integer(3),
+        ];
+        let reboxed = runtime.call_with_handles(
+            entry("Reboxed"),
+            &receiver_first,
+            HandleCallResultKind::Handle,
+        );
+        let HandleCallResult::Handle(reboxed) = reboxed.unwrap() else {
+            panic!("expected a handle");
+        };
+        let text = runtime.call_with_handles(
+            entry("TextOf"),
+            &[HandleCallArgument::Handle(&reboxed)],
+            HandleCallResultKind::String,
+        );
+        match text.unwrap() {
+            HandleCallResult::String(text) => assert_eq!(text.as_deref(), Some("43")),
+            other => panic!("expected a string, got {other:?}"),
+        }
+
+        // Neither pointer is called: the arguments are checked first.
+        let with_a_float = [
+            HandleCallArgument::Handle(&forty),
+            HandleCallArgument::Float64(0.5),
+        ];
+        let refused =
+            runtime.call_with_handles(usize::MAX, &with_a_float, HandleCallResultKind::Nothing);
+        match refused {
+            Err(hao_runtime::Error::UnsupportedOnBackend { backend, op }) => {
+                assert_eq!(backend, hao_runtime::Backend::Mono);
+                assert_eq!(op, "call_with_handles with a floating-point argument");
+            }
+            other => panic!("expected a float argument to be unsupported, got {other:?}"),
+        }
+        let seven = [HandleCallArgument::Integer(0); 7];
+        assert!(matches!(
+            runtime.call_with_handles(usize::MAX, &seven, HandleCallResultKind::Nothing),
+            Err(hao_runtime::Error::TooManyArguments { given: 7, max: 6 })
+        ));
+    }
+    // Nothing is generated on Mono, so there is nothing to prepare.
+    runtime
+        .warm_handle_call(&[], HandleCallResultKind::Nothing)
+        .unwrap();
 }
 
 #[test]

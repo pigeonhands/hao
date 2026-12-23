@@ -9,6 +9,9 @@
 //! written inline and references those shared names directly. The `Invoke*`
 //! helpers, one per call shape around a managed `calli`, are hand-built
 //! `Emitter` bodies added to the class afterwards.
+//!
+//! [`handle_call_helper`] builds further assemblies with the same kind of
+//! helper, one per shape of call with handles among its arguments.
 
 use hao::prelude::well_known::{
     AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod,
@@ -21,6 +24,8 @@ use hao::prelude::well_known::{
 use hao::prelude::*;
 
 use crate::error::{Error, Result};
+
+pub(crate) mod handle_call_helper;
 
 const LOADER: &str = "Hao.Loader";
 
@@ -38,7 +43,7 @@ const BINDING_FLAGS: i32 = BindingFlags::INSTANCE
 // ---------------------------------------------------------------------------
 
 /// How one argument of an invoked managed method reaches its `calli`.
-enum CallArg {
+pub(crate) enum CallArg {
     /// A helper parameter passed through unchanged (integer, pointer or float).
     Value(TypeSig),
     /// A helper `T*` parameter whose value type is loaded (`ldobj`) and passed
@@ -49,9 +54,20 @@ enum CallArg {
     HandleTarget,
 }
 
+/// Where an `Invoke*` helper finds the arguments it passes on.
+pub(crate) enum ArgumentSource {
+    /// Each argument is a parameter of the helper, after `target`.
+    Parameters,
+    /// The helper takes one pointer to an array of 8-byte slots, one slot per
+    /// argument: `int Name(nint target, nint slots, <result>* result, char**
+    /// thrown)`. A slot holds the integer, the float's bits in its low bytes,
+    /// the `GCHandle`, or the pointer to the struct.
+    SlotArray,
+}
+
 /// What the invoked method returns, written through the helper's last
 /// parameter (a pointer to it).
-enum CallResult {
+pub(crate) enum CallResult {
     /// Nothing is written (a `void` method).
     Nothing,
     /// A primitive, stored with the matching `stind`.
@@ -75,17 +91,18 @@ enum CallResult {
 /// exception's `HResult` after writing a CoTaskMem UTF-16 description of the
 /// exception (its type's full name, a newline, its message) to `*thrown`.
 /// `*thrown` is left alone when describing the exception itself throws.
-struct InvokeHelper {
-    name: String,
+pub(crate) struct InvokeHelper {
+    pub(crate) name: String,
     /// The `calli` is an instance call: the first argument is `this`. This puts
     /// a hidden return buffer after `this`, where an instance method expects it.
-    instance: bool,
-    args: Vec<CallArg>,
-    result: CallResult,
+    pub(crate) instance: bool,
+    pub(crate) args: Vec<CallArg>,
+    pub(crate) argument_source: ArgumentSource,
+    pub(crate) result: CallResult,
     /// Also emitted as `Coop<name>`: the same body without the
     /// `[UnmanagedCallersOnly]` prolog, for a thread already in cooperative
     /// mode, which calls its JIT entry directly.
-    cooperative_twin: bool,
+    pub(crate) cooperative_twin: bool,
 }
 
 impl InvokeHelper {
@@ -106,9 +123,12 @@ impl InvokeHelper {
     }
 
     /// The helper's own signature.
-    fn signature(&self) -> MethodSig {
+    pub(crate) fn signature(&self) -> MethodSig {
         let mut params = vec![TypeSig::NATIVE_INT];
-        params.extend(self.args.iter().map(Self::param_type));
+        match self.argument_source {
+            ArgumentSource::Parameters => params.extend(self.args.iter().map(Self::param_type)),
+            ArgumentSource::SlotArray => params.push(TypeSig::NATIVE_INT),
+        }
         match &self.result {
             CallResult::Nothing => {}
             CallResult::Value(ty) => params.push(TypeSig::Ptr(Box::new(ty.clone()))),
@@ -141,8 +161,39 @@ impl InvokeHelper {
         }
     }
 
-    fn body(&self, thrown: &HelperImports) -> hao::dotnet::il::MethodBody {
-        let result_arg = self.args.len() as u16 + 1;
+    /// How many of the helper's parameters carry the arguments.
+    fn argument_parameters(&self) -> u16 {
+        match self.argument_source {
+            ArgumentSource::Parameters => self.args.len() as u16,
+            ArgumentSource::SlotArray => 1,
+        }
+    }
+
+    /// Pushes argument `index` as the helper received it: the parameter, or
+    /// the slot's value read as the type [`param_type`](Self::param_type)
+    /// gives the argument.
+    fn load_argument(&self, e: &mut Emitter, index: usize) {
+        match self.argument_source {
+            ArgumentSource::Parameters => {
+                e.ldarg(index as u16 + 1);
+            }
+            ArgumentSource::SlotArray => {
+                e.ldarg(1);
+                if index > 0 {
+                    e.ldc_i4(index as i32 * 8).op(OpCode::Add);
+                }
+                e.op(match &self.args[index] {
+                    CallArg::Value(ty) if *ty == TypeSig::FLOAT32 => OpCode::Ldind_R4,
+                    CallArg::Value(ty) if *ty == TypeSig::FLOAT64 => OpCode::Ldind_R8,
+                    CallArg::Value(_) => OpCode::Ldind_I8,
+                    CallArg::Struct(_) | CallArg::HandleTarget => OpCode::Ldind_I,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn body(&self, thrown: &HelperImports) -> hao::dotnet::il::MethodBody {
+        let result_arg = self.argument_parameters() + 1;
         let has_result = !matches!(self.result, CallResult::Nothing);
         let thrown_arg = result_arg + has_result as u16;
         let exception = &thrown.exception;
@@ -158,8 +209,7 @@ impl InvokeHelper {
                         e.ldarg(result_arg);
                     }
                     for (index, arg) in self.args.iter().enumerate() {
-                        let argument = index as u16 + 1;
-                        e.ldarg(argument);
+                        self.load_argument(e, index);
                         match arg {
                             CallArg::Value(_) => {}
                             CallArg::Struct(ty) => {
@@ -169,8 +219,8 @@ impl InvokeHelper {
                             CallArg::HandleTarget => {
                                 e.if_else(
                                     |e| {
-                                        e.ldarg(argument)
-                                            .call(thrown.handle_from_int_ptr.clone())
+                                        self.load_argument(e, index);
+                                        e.call(thrown.handle_from_int_ptr.clone())
                                             .stloc(handle)
                                             .ldloca(handle)
                                             .call(thrown.handle_target.clone());
@@ -243,7 +293,7 @@ impl InvokeHelper {
 
 /// What the `Invoke*` helpers call: to describe a caught exception, and to
 /// turn objects into `GCHandle`s and back.
-struct HelperImports {
+pub(crate) struct HelperImports {
     exception: TypeDefOrRef,
     hresult: MemberToken,
     get_type: MemberToken,
@@ -260,7 +310,7 @@ struct HelperImports {
 }
 
 impl HelperImports {
-    fn import(module: &mut Module) -> hao::error::Result<Self> {
+    pub(crate) fn import(module: &mut Module) -> hao::error::Result<Self> {
         let gc_handle = SystemRuntimeInteropServicesType::GCHandle;
         let gchandle = TypeSig::ValueType(module.corlib_type(gc_handle)?);
         let nint = TypeSig::NATIVE_INT;
@@ -412,6 +462,7 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         name: name.to_owned(),
         instance,
         args,
+        argument_source: ArgumentSource::Parameters,
         result,
         cooperative_twin: false,
     };
@@ -419,6 +470,7 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         name: name.to_owned(),
         instance: false,
         args,
+        argument_source: ArgumentSource::Parameters,
         result,
         cooperative_twin: true,
     };

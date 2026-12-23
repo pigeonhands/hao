@@ -5,6 +5,7 @@
 //! no `.runtimeconfig.json` is needed.
 
 mod fields;
+mod handle_call;
 mod host;
 mod invoke;
 mod invoke_float_argument;
@@ -184,6 +185,9 @@ pub(crate) struct CoreClr {
     // The loader's `InvokeVoid{F32,F64}After<n>` helpers, each resolved on
     // first use.
     float_argument_helpers: invoke_float_argument::PreemptiveFloatArgumentHelpers,
+    // The helpers generated for calls with handles in any argument position,
+    // one pair per shape of call.
+    handle_calls: handle_call::HandleCallHelpers,
     // `Hao.Loader::FreeHandle`, JIT-compiled and cached on first use.
     free_handle: OnceLock<usize>,
     // `Hao.Loader::Identity`, JIT-compiled and cached on first use.
@@ -216,6 +220,7 @@ impl CoreClr {
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
+            handle_calls: Default::default(),
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
             methods: MethodCache::default(),
@@ -252,6 +257,7 @@ impl CoreClr {
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
+            handle_calls: Default::default(),
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
             methods: MethodCache::default(),
@@ -669,6 +675,23 @@ impl crate::backend::RuntimeBackend for CoreClr {
         arguments: &[u64],
     ) -> Result<Option<String>> {
         CoreClr::call_on_handle_returning_string(self, method_pointer, receiver, arguments)
+    }
+
+    unsafe fn call_with_handles(
+        &self,
+        method_pointer: usize,
+        arguments: &[crate::handle_call::HandleCallArgument<'_>],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<crate::handle_call::RawHandleCallResult> {
+        CoreClr::call_with_handles(self, method_pointer, arguments, result_kind)
+    }
+
+    fn warm_handle_call(
+        &self,
+        argument_kinds: &[crate::handle_call::HandleCallArgumentKind],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<()> {
+        CoreClr::warm_handle_call(self, argument_kinds, result_kind)
     }
 
     fn free_object_handle(&self, handle: isize) -> Result<()> {

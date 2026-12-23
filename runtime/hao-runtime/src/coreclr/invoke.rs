@@ -192,6 +192,12 @@ impl CoreClr {
         Ok((copy != 0).then(|| read_cotask_utf16(copy as *mut _)))
     }
 
+    /// Compiles `Hao.Loader::FreeHandle`, so that freeing a handle needs no
+    /// lookup.
+    pub(super) fn warm_free_handle(&self) -> Result<()> {
+        self.free_handle_entry().map(drop)
+    }
+
     /// `Hao.Loader::FreeHandle`'s entry point, compiled on first use.
     fn free_handle_entry(&self) -> Result<usize> {
         if let Some(&entry) = self.free_handle.get() {

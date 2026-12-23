@@ -15,7 +15,10 @@
 //!   the thread leaves managed code;
 //! - [`Runtime::call_on_handle_returning_handle`] and
 //!   [`Runtime::call_on_handle_returning_string`] do both: the receiver is
-//!   read out of a handle and the result is rooted or copied.
+//!   read out of a handle and the result is rooted or copied;
+//! - [`Runtime::call_with_handles`] reads any number of arguments out of
+//!   handles, wherever the method takes them, among integers and floats (see
+//!   [`handle_call`](crate::handle_call)).
 //!
 //! ```no_run
 //! use hao_runtime::Runtime;

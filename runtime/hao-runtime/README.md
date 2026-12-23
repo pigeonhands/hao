@@ -112,6 +112,41 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
+- `call_with_handles` passes handles in any argument position, mixed with integers, `float`s and
+  `double`s, and returns nothing, an integer, a float, a copied `string` or a new handle. Each
+  handle becomes its object inside managed code, so no address is held in between. On CoreCLR a
+  helper is generated for each signature the first time it is called (`warm_handle_call` does it
+  ahead of time, for calls from a raw detour) and an exception is `Error::Managed`. At most 16
+  arguments (`MAX_HANDLE_CALL_ARGUMENTS`); more is `Error::TooManyArguments`.
+
+  ```rust
+  use hao_runtime::{
+      HandleCallArgument, HandleCallResult, HandleCallResultKind, ObjectHandle, Result, Runtime,
+  };
+
+  /// Calls `static string Describe(Player player, int slot, Weapon weapon, double scale)` at
+  /// `describe`.
+  fn describe(
+      runtime: &Runtime,
+      describe: usize,
+      player: &ObjectHandle,
+      weapon: &ObjectHandle,
+  ) -> Result<Option<String>> {
+      let arguments = [
+          HandleCallArgument::Handle(player),
+          HandleCallArgument::Integer(2),
+          HandleCallArgument::Handle(weapon),
+          HandleCallArgument::Float64(1.5),
+      ];
+      // SAFETY: `describe` takes these four arguments and returns a string.
+      let result =
+          unsafe { runtime.call_with_handles(describe, &arguments, HandleCallResultKind::String) }?;
+      Ok(match result {
+          HandleCallResult::String(text) => text,
+          _ => None,
+      })
+  }
+  ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
   gets the arguments (the instance first for instance methods) and an `Original` for calling the
@@ -266,6 +301,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
 | [`binding`](https://docs.rs/hao-runtime/latest/hao_runtime/binding/index.html) | `Binding`: a method found by name once and called through typed `call*` methods; declared with [`bindings!`](https://docs.rs/hao-runtime/latest/hao_runtime/macro.bindings.html) |
 | [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted |
+| [`handle_call`](https://docs.rs/hao-runtime/latest/hao_runtime/handle_call/index.html) | `call_with_handles`: calls with handles, integers and floats in any argument order |
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
 | [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
@@ -303,6 +339,7 @@ operation.
 | `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
 | `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
 | `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
+| `call_with_handles`, `warm_handle_call` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported; `warm_handle_call` does nothing |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |

@@ -204,6 +204,15 @@ impl crate::backend::RuntimeBackend for Mono {
         unsafe { copy_string(string) }
     }
 
+    unsafe fn call_with_handles(
+        &self,
+        method_pointer: usize,
+        arguments: &[crate::handle_call::HandleCallArgument<'_>],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<crate::handle_call::RawHandleCallResult> {
+        unsafe { Mono::call_with_handles(self, method_pointer, arguments, result_kind) }
+    }
+
     fn free_object_handle(&self, handle: isize) -> Result<()> {
         unsafe { (self.api.gchandle_free)(handle as u32) };
         Ok(())
@@ -230,7 +239,7 @@ impl crate::backend::RuntimeBackend for Mono {
 
 impl Mono {
     /// A new GC handle to the object a call returned, 0 for `null`.
-    fn object_handle(&self, object: u64) -> isize {
+    pub(super) fn object_handle(&self, object: u64) -> isize {
         if object == 0 {
             return 0;
         }
@@ -260,7 +269,7 @@ impl Mono {
 ///
 /// # Safety
 /// `string` is 0 or the address of a live string.
-unsafe fn copy_string(string: u64) -> Result<Option<String>> {
+pub(super) unsafe fn copy_string(string: u64) -> Result<Option<String>> {
     if string == 0 {
         return Ok(None);
     }

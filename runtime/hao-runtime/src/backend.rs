@@ -7,6 +7,9 @@
 use std::{ffi::c_void, path::Path};
 
 use crate::error::{Error, Result};
+use crate::handle_call::{
+    HandleCallArgument, HandleCallArgumentKind, HandleCallResultKind, RawHandleCallResult,
+};
 use crate::invoke::InvokeArg;
 use crate::Backend;
 
@@ -223,6 +226,32 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         _arguments: &[u64],
     ) -> Result<Option<String>> {
         Err(self.unsupported("call_on_handle_returning_string"))
+    }
+
+    /// Calls the method at `method_pointer` with `arguments`, each handle
+    /// replaced by its object where the collector cannot move it, and returns
+    /// the result read as `result_kind`.
+    ///
+    /// # Safety
+    /// `method_pointer` is a managed method taking those arguments and
+    /// returning that kind of result.
+    unsafe fn call_with_handles(
+        &self,
+        _method_pointer: usize,
+        _arguments: &[HandleCallArgument<'_>],
+        _result_kind: HandleCallResultKind,
+    ) -> Result<RawHandleCallResult> {
+        Err(self.unsupported("call_with_handles"))
+    }
+
+    /// Makes whatever a cooperative-mode thread needs ready for
+    /// [`call_with_handles`](Self::call_with_handles) calls of this shape.
+    fn warm_handle_call(
+        &self,
+        _argument_kinds: &[HandleCallArgumentKind],
+        _result_kind: HandleCallResultKind,
+    ) -> Result<()> {
+        Ok(())
     }
 
     /// Frees a GC handle [`call_returning_handle`](Self::call_returning_handle)

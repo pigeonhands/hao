@@ -1,6 +1,7 @@
 //! Hosting Mono through its embedding API.
 
 mod backend;
+mod handle_call;
 mod invoke;
 mod lookup;
 
