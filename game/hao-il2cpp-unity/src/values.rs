@@ -360,7 +360,8 @@ int_enum!(
 );
 int_enum!(
     /// `UnityEngine.KeyCode`, for [`input`](crate::input). A few common keys are
-    /// named; any other can be made with `KeyCode(value)`.
+    /// named; any other can be made with `KeyCode(value)`, or from its name
+    /// with [`KeyCode::from_name`].
     KeyCode = "UnityEngine" "KeyCode" {
         BACKSPACE = 8, TAB = 9, RETURN = 13, ESCAPE = 27, SPACE = 32, DELETE = 127,
         LEFT = 276, RIGHT = 275, UP = 273, DOWN = 274,
