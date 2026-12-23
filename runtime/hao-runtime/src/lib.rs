@@ -285,9 +285,14 @@ impl Runtime {
     /// loaded into a Unity Mono game. `options.library` names the game's own
     /// Mono; unset, a loaded Mono is found by its usual library names, passing
     /// over one that is loaded but not running. A Mono is never loaded here,
-    /// so this fails if none is running. After this,
-    /// assemblies can be loaded and methods called as usual. Returns the
-    /// existing handle if hao already has one.
+    /// so this fails if none is running.
+    ///
+    /// It also fails, with [`Error::Other`], while another thread is still
+    /// starting Mono. A mod that is loaded before the game has started Mono
+    /// can therefore call this in a loop until it succeeds.
+    ///
+    /// After this, assemblies can be loaded and methods called as usual.
+    /// Returns the existing handle if hao already has one.
     #[cfg(feature = "mono")]
     pub fn mono_attach(options: &MonoOptions) -> Result<Self> {
         Self::mono_with(|| mono::Mono::attach(options))

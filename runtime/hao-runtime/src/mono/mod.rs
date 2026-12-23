@@ -10,6 +10,7 @@ mod invoked_method;
 mod lookup;
 mod object_access;
 mod pinning;
+mod startup;
 
 use std::{
     collections::HashMap,
@@ -316,7 +317,8 @@ impl Mono {
     /// loaded libraries with a usual Mono name are tried until one has a
     /// runtime running: a process can have a second Mono that something
     /// loaded and never started. Only an already-loaded library is used:
-    /// attaching never loads a Mono, so it fails when none is running.
+    /// attaching never loads a Mono, so it fails when none is running, or
+    /// when the one that is has not finished starting (see [`startup`]).
     pub fn attach(options: &MonoOptions) -> Result<Self> {
         let mut first_failure = None;
         for library in Self::find_loaded(options)? {
@@ -342,6 +344,14 @@ impl Mono {
             ));
         }
         let gc_regions = gc_region::GcRegionApi::resolve(&library);
+        if let Some(startup) = startup::StartupApi::resolve(&library) {
+            // SAFETY: the root domain of the runtime these were resolved from.
+            if !unsafe { startup.has_started(&api, gc_regions.as_ref(), domain) } {
+                return Err(Error::Other(
+                    "the Mono runtime in this process is still starting".into(),
+                ));
+            }
+        }
         unsafe { attach_to_domain(&api, gc_regions.as_ref(), domain) };
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
