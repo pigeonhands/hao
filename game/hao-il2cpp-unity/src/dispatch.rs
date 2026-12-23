@@ -59,6 +59,23 @@ use hao_runtime::{DispatchError, MainThreadQueue};
 static QUEUE: MainThreadQueue = MainThreadQueue::new();
 static PUMP_ERR: OnceLock<Option<String>> = OnceLock::new();
 
+/// The process's queue itself, for what this module has no function for, such
+/// as a report of a queue nothing runs.
+///
+/// Hand work over with [`queue`] and [`call`], which install the per-frame
+/// pump first: until one of them has, the queue refuses everything. The
+/// [`lifecycle`](crate::shutdown) shuts it down.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// hao_il2cpp_unity::dispatch::main_thread_queue()
+///     .on_stall(Duration::from_secs(5), |stall| eprintln!("the queue: {stall:?}"));
+/// ```
+pub fn main_thread_queue() -> &'static MainThreadQueue {
+    &QUEUE
+}
+
 /// Stops the queue: what is queued is dropped (or run, on the main thread),
 /// which ends every waiting [`call`].
 pub(crate) fn shut_down() {

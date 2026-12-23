@@ -43,8 +43,22 @@ use hao_runtime::{MainThreadQueue, Result};
 
 static QUEUE: MainThreadQueue = MainThreadQueue::new();
 
-/// The process's queue, for the lifecycle pump.
-pub(crate) fn main_thread_queue() -> &'static MainThreadQueue {
+/// The process's queue itself, for what this module has no function for:
+/// [`free_handles_on`](hao_runtime::free_handles_on), or a report of a queue
+/// nothing runs.
+///
+/// The [`lifecycle`](crate::lifecycle) pumps it and shuts it down; leave both
+/// to it.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let queue = hao_godot::dispatch::main_thread_queue();
+/// // Objects dropped on any thread are freed at the next frame.
+/// hao_runtime::free_handles_on(queue);
+/// queue.on_stall(Duration::from_secs(5), |stall| eprintln!("the queue: {stall:?}"));
+/// ```
+pub fn main_thread_queue() -> &'static MainThreadQueue {
     &QUEUE
 }
 
