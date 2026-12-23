@@ -40,12 +40,18 @@ impl Module {
     /// `ty`. A definition's methods are matched by name and by what the
     /// signature names (see [`SigComparer`]), so two references to one type
     /// compare equal.
+    ///
+    /// Fails for a generic type defined here: its members are referenced on an
+    /// instance, from [`import_generic_instance`](Self::import_generic_instance)
+    /// (inside the type itself, one over its own parameters:
+    /// [`TypeSig::Var`]).
     pub fn import_method_on(
         &mut self,
         ty: &TypeDefOrRef,
         name: &str,
         signature: MethodSig,
     ) -> Result<MemberToken> {
+        check_not_generic_definition(ty, name)?;
         match ty {
             TypeDefOrRef::TypeDef(def) => def
                 .get()
@@ -209,13 +215,15 @@ impl Module {
     /// nested type's reference or a generic instance [`TypeSpec`]: the field
     /// itself when `ty` is defined here, else a field `MemberRef` on `ty`. A
     /// definition's fields are matched by name and by the type `signature`
-    /// names.
+    /// names. Fails for a generic type defined here, as
+    /// [`import_method_on`](Self::import_method_on) does.
     pub fn import_field_on(
         &mut self,
         ty: &TypeDefOrRef,
         name: &str,
         signature: FieldSig,
     ) -> Result<MemberToken> {
+        check_not_generic_definition(ty, name)?;
         match ty {
             TypeDefOrRef::TypeDef(def) => def
                 .get()
@@ -263,5 +271,20 @@ impl Module {
         });
         self.member_refs.push(member_ref.clone());
         member_ref
+    }
+}
+
+/// Refuses `member` of `ty` when `ty` is a generic type's definition: the
+/// member's own token would name no type arguments.
+fn check_not_generic_definition(ty: &TypeDefOrRef, member: &str) -> Result<()> {
+    match ty {
+        TypeDefOrRef::TypeDef(def) if !def.get().generic_params.is_empty() => {
+            Err(HaoError::Import(format!(
+                "{0} is generic: import {member} on an instance of it (see \
+                 `import_generic_instance`)",
+                ty.full_name()
+            )))
+        }
+        TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) | TypeDefOrRef::TypeSpec(_) => Ok(()),
     }
 }

@@ -207,6 +207,37 @@ fn import_field_on_a_definition_checks_the_signature() {
         .is_err());
 }
 
+/// A member of a generic type is referenced on an instance of it: the
+/// definition's own token names no type arguments.
+#[test]
+fn members_of_a_generic_definition_are_imported_on_an_instance() {
+    let (mut module, holder) = holder_module("Generic");
+    holder.add_generic_param(GenericParam::new(0, "T"));
+    let open = TypeDefOrRef::TypeDef(holder);
+    let object = TypeSig::OBJECT;
+    let echo = MethodSig::new_static(object.clone(), vec![object]);
+    let count = FieldSig { ty: TypeSig::INT32 };
+
+    let refused = [
+        module.import_method_on(&open, "Echo", echo.clone()),
+        module.import_field_on(&open, "Count", count.clone()),
+    ];
+    for refused in refused {
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("import_generic_instance"), "{message}");
+    }
+
+    let instance = module.import_generic_instance(open, vec![TypeSig::INT32]);
+    assert!(matches!(
+        module.import_method_on(&instance, "Echo", echo),
+        Ok(MemberToken::MemberRef(_))
+    ));
+    assert!(matches!(
+        module.import_field_on(&instance, "Count", count),
+        Ok(MemberToken::MemberRef(_))
+    ));
+}
+
 #[test]
 fn importing_a_field_of_this_modules_own_assembly_uses_the_definition() {
     let (mut module, holder) = holder_module("Shared");
