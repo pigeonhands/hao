@@ -1,6 +1,8 @@
 //! Typed values, hooks and calls, checked against the game's method signatures.
 
 mod element_type;
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) mod fake_metadata;
 #[cfg(target_arch = "x86_64")]
 mod generic;
 mod hook;
