@@ -26,6 +26,7 @@ use hao::prelude::*;
 use crate::error::{Error, Result};
 
 pub(crate) mod handle_call_helper;
+pub(crate) mod object_helpers;
 
 const LOADER: &str = "Hao.Loader";
 
@@ -625,6 +626,9 @@ pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: us
 /// - `void FreeHandle(IntPtr handle)` — frees such a `GCHandle`.
 /// - `object Identity(object value)` — returns its argument, for the handle
 ///   helpers to root an object given by address or read a handle's target.
+/// - `ReadObjectField`, `WriteObjectField`, `SameObject`, `EnumerateHandles` —
+///   what a handle's object holds, read, written, compared and walked (see
+///   [`object_helpers`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -1034,6 +1038,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 e.ldarg(0).ret();
             })),
         );
+        object_helpers::add_object_helpers(&mut module, &loader, &thrown)?;
         add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;
         module.write()
     };

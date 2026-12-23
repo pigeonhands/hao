@@ -23,6 +23,8 @@
 //! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
 //! | [`Runtime::call_with_handles`], [`Runtime::warm_handle_call`] | a call with handles, integers, `float`s and `double`s in any argument order, returning nothing, an integer, a float, a copied string or a rooted object ([`handle_call`]) |
 //! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
+//! | [`ObjectHandle::read_object_field`], [`ObjectHandle::write_object_field`] | a reference field of a handle's object read into a new handle, or stored through the collector's write barrier ([`object_handle::contents`]) |
+//! | [`ObjectHandle::enumerate_objects`], [`ObjectHandle::is_same_object`] | each element of a collection as a rooted handle, and whether two handles name one object |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
 //!
 //! Nothing can check that a raw pointer is a method with the signature a call

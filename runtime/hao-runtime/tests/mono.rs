@@ -3,18 +3,22 @@
 use hao::{
     dotnet::{
         entries::{
-            well_known::{ExceptionMethod, SystemType},
-            Method, TypeDef,
+            well_known::{ExceptionMethod, GcMethod, SystemType},
+            Field, Method, TypeDef,
         },
         il::{Instruction, MethodBody, OpCode, Operand},
-        md::streams::tables_stream::{MethodFlags, TypeAttributes},
+        md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes},
         module::{ModuleKind, TargetRuntime},
-        signature::{MethodSig, TypeSig},
+        signature::{FieldSig, MethodSig, TypeSig},
     },
     Module,
 };
 use hao_runtime::{MonoOptions, Runtime};
-use std::ffi::c_void;
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
 
 fn exports_assembly(name: &str) -> Vec<u8> {
     let mut module = Module::new(name, ModuleKind::Dll, TargetRuntime::NetFramework);
@@ -121,6 +125,80 @@ fn exports_assembly(name: &str) -> Vec<u8> {
             Instruction::ret(),
         ],
     );
+    // `public class Native.Holder { public object Held; }`
+    let object_type = module.corlib_type(SystemType::Object).unwrap();
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Native",
+        "Holder",
+        Some(object_type.clone()),
+    ));
+    let held = holder.add_field(Field::new(
+        FieldFlags::Public,
+        "Held",
+        FieldSig::new(TypeSig::OBJECT),
+    ));
+    let object_constructor = module
+        .import_corlib_method(
+            SystemType::Object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let new_holder = holder.add_method(Method::new_ctor(vec![]));
+    new_holder.get_mut().body = Some(MethodBody {
+        instructions: vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Call, Operand::Token(object_constructor)),
+            Instruction::ret(),
+        ],
+        ..Default::default()
+    });
+    add_static(
+        "NewHolder",
+        MethodSig::new_static(TypeSig::OBJECT, vec![]),
+        vec![Instruction::newobj(new_holder), Instruction::ret()],
+    );
+    add_static(
+        "HeldBy",
+        MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
+        vec![
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Ldfld, Operand::Token(held.into())),
+            Instruction::ret(),
+        ],
+    );
+    // `new object[] { (object)first, null, (object)(first + 2) }`
+    add_static(
+        "Items",
+        MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::INT32]),
+        vec![
+            Instruction::new(OpCode::Ldc_I4, Operand::Int32(3)),
+            Instruction::new(OpCode::Newarr, Operand::Token(object_type.into())),
+            Instruction::simple(OpCode::Dup),
+            Instruction::new(OpCode::Ldc_I4, Operand::Int32(0)),
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Box, Operand::Token(int32.clone().into())),
+            Instruction::simple(OpCode::Stelem_Ref),
+            Instruction::simple(OpCode::Dup),
+            Instruction::new(OpCode::Ldc_I4, Operand::Int32(2)),
+            Instruction::ldarg(0),
+            Instruction::new(OpCode::Ldc_I4, Operand::Int32(2)),
+            Instruction::simple(OpCode::Add),
+            Instruction::new(OpCode::Box, Operand::Token(int32.clone().into())),
+            Instruction::simple(OpCode::Stelem_Ref),
+            Instruction::ret(),
+        ],
+    );
+    let collect = module.import_well_known_method(GcMethod::Collect).unwrap();
+    add_static(
+        "Collect",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+        vec![
+            Instruction::new(OpCode::Call, Operand::Token(collect)),
+            Instruction::ret(),
+        ],
+    );
     let to_string = module
         .import_corlib_method(
             SystemType::Object,
@@ -161,10 +239,52 @@ fn exports_assembly(name: &str) -> Vec<u8> {
     module.write().unwrap()
 }
 
+/// Held shared by every test while it runs, and alone by a test that forces
+/// a collection. Mono's collector waits for each attached thread to reach a
+/// safe point, which a thread blocked outside the runtime (a test joining
+/// the threads it started, say) does not do: a collection forced meanwhile
+/// would wait for a test that is itself waiting to get into the runtime.
+static COLLECTIONS: RwLock<()> = RwLock::new(());
+
+/// A test's hold on [`COLLECTIONS`].
+enum Turn {
+    Shared {
+        _held: RwLockReadGuard<'static, ()>,
+    },
+    Alone {
+        _held: RwLockWriteGuard<'static, ()>,
+    },
+}
+
+thread_local! {
+    /// The calling test's turn, given up when its thread ends.
+    static TURN: RefCell<Option<Turn>> = const { RefCell::new(None) };
+}
+
 /// Starts the system Mono, or returns `None` after printing a skip notice.
 /// Functional tests only run where a `libmonosgen-2.0` is installed; without
 /// one `Runtime::mono` fails and the test is skipped rather than failed.
 fn mono() -> Option<Runtime> {
+    TURN.with_borrow_mut(|turn| {
+        turn.get_or_insert_with(|| Turn::Shared {
+            _held: COLLECTIONS.read().unwrap_or_else(|held| held.into_inner()),
+        });
+    });
+    start_mono()
+}
+
+/// As [`mono`], for a test that forces collections: no other test is in the
+/// runtime while it runs.
+fn mono_alone() -> Option<Runtime> {
+    TURN.with_borrow_mut(|turn| {
+        *turn = Some(Turn::Alone {
+            _held: COLLECTIONS.write().unwrap_or_else(|held| held.into_inner()),
+        });
+    });
+    start_mono()
+}
+
+fn start_mono() -> Option<Runtime> {
     match Runtime::mono(&MonoOptions::default()) {
         Ok(r) => Some(r),
         Err(e) => {
@@ -395,6 +515,89 @@ fn handles_are_passed_in_any_argument_position() {
     runtime
         .warm_handle_call(&[], HandleCallResultKind::Nothing)
         .unwrap();
+}
+
+#[test]
+fn the_object_behind_a_handle_is_read_written_walked_and_compared() {
+    let Some(runtime) = mono_alone() else { return };
+    runtime
+        .load_assembly_bytes("MonoContents", &exports_assembly("MonoContents"))
+        .unwrap();
+    let entry = |method| {
+        runtime
+            .method_pointer("MonoContents", "Native.Exports", method)
+            .unwrap() as usize
+    };
+    let held = runtime
+        .field_offset("MonoContents", "Native.Holder", "Held")
+        .unwrap();
+    let collect = || unsafe { runtime.invoke(entry("Collect"), &[]) }.unwrap();
+    let text_of = |handle: &hao_runtime::ObjectHandle| {
+        unsafe { runtime.call_on_handle_returning_string(entry("TextOf"), handle, &[]) }.unwrap()
+    };
+    // SAFETY: each pointer is called with its method's arguments, and `held`
+    // is the offset of `Holder::Held`, an object field.
+    unsafe {
+        let holder = runtime
+            .call_returning_handle(entry("NewHolder"), &[])
+            .unwrap();
+        assert!(holder.read_object_field(held).unwrap().is_null());
+
+        let boxed = runtime
+            .call_returning_handle(entry("Boxed"), &[41])
+            .unwrap();
+        holder.write_object_field(held, &boxed).unwrap();
+        let same_value = runtime
+            .call_returning_handle(entry("Boxed"), &[41])
+            .unwrap();
+        // The field is the only reference left to the boxed 41.
+        let clone = boxed.try_clone().unwrap();
+        drop(boxed);
+        collect();
+        let read = holder.read_object_field(held).unwrap();
+        assert_eq!(text_of(&read).as_deref(), Some("41"));
+        assert!(read.is_same_object(&clone).unwrap());
+        assert!(!read.is_same_object(&same_value).unwrap());
+        drop((clone, read));
+        collect();
+        // Managed code reads what was written.
+        let by_managed_code = runtime
+            .call_on_handle_returning_handle(entry("HeldBy"), &holder, &[])
+            .unwrap();
+        assert_eq!(text_of(&by_managed_code).as_deref(), Some("41"));
+        assert!(by_managed_code
+            .is_same_object(&holder.read_object_field(held).unwrap())
+            .unwrap());
+
+        let nothing = hao_runtime::ObjectHandle::from_raw(&runtime, 0);
+        holder.write_object_field(held, &nothing).unwrap();
+        assert!(holder.read_object_field(held).unwrap().is_null());
+        assert!(matches!(
+            nothing.read_object_field(held),
+            Err(hao_runtime::Error::Memory(_))
+        ));
+        assert!(nothing.is_same_object(&nothing).unwrap());
+        assert!(!nothing.is_same_object(&holder).unwrap());
+
+        let items = runtime.call_returning_handle(entry("Items"), &[7]).unwrap();
+        let elements = items.enumerate_objects(10).unwrap();
+        assert_eq!(elements.len(), 3);
+        drop(items);
+        collect();
+        assert_eq!(text_of(&elements[0]).as_deref(), Some("7"));
+        assert!(elements[1].is_null());
+        assert_eq!(text_of(&elements[2]).as_deref(), Some("9"));
+
+        let items = runtime.call_returning_handle(entry("Items"), &[1]).unwrap();
+        assert_eq!(items.enumerate_objects(1).unwrap().len(), 1);
+        assert!(nothing.enumerate_objects(10).unwrap().is_empty());
+        match holder.enumerate_objects(10) {
+            Err(hao_runtime::Error::Managed { type_name, .. }) => {
+                assert_eq!(type_name, "System.InvalidCastException")
+            }
+            other => panic!("expected a cast failure, got {other:?}"),
+        }
+    }
 }
 
 #[test]

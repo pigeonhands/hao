@@ -213,6 +213,27 @@ impl crate::backend::RuntimeBackend for Mono {
         unsafe { Mono::call_with_handles(self, method_pointer, arguments, result_kind) }
     }
 
+    unsafe fn read_object_field(&self, handle: isize, field_offset: usize) -> Result<isize> {
+        unsafe { Mono::read_object_field(self, handle, field_offset) }
+    }
+
+    unsafe fn write_object_field(
+        &self,
+        handle: isize,
+        field_offset: usize,
+        value: isize,
+    ) -> Result<()> {
+        unsafe { Mono::write_object_field(self, handle, field_offset, value) }
+    }
+
+    fn enumerate_object_handles(&self, handle: isize, limit: usize) -> Result<Vec<isize>> {
+        Mono::enumerate_object_handles(self, handle, limit)
+    }
+
+    fn is_same_object(&self, first: isize, second: isize) -> Result<bool> {
+        Mono::is_same_object(self, first, second)
+    }
+
     fn free_object_handle(&self, handle: isize) -> Result<()> {
         unsafe { (self.api.gchandle_free)(handle as u32) };
         Ok(())

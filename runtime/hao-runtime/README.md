@@ -147,6 +147,38 @@ let runtime = Runtime::mono(&MonoOptions {
       })
   }
   ```
+- What a raw address would be read for can be done through the handle instead, with the object
+  taken out of it where the collector cannot move it unseen. `ObjectHandle::read_object_field`
+  reads a reference field (at an offset from `field_offset`) into a new handle and
+  `write_object_field` stores one through the collector's write barrier;
+  `enumerate_objects` walks an array, a `List<T>` or any other `IEnumerable` and roots each
+  element; `is_same_object` is `Object.ReferenceEquals` on two handles.
+
+  ```rust
+  use hao_runtime::{ObjectHandle, Result, Runtime};
+
+  /// Whether `item` is in the `List<Item> Items` field of the `Game.Inventory` behind
+  /// `inventory`; if not, puts it in the inventory's `Item Spare` field.
+  fn holds_or_spare(
+      runtime: &Runtime,
+      inventory: &ObjectHandle,
+      item: &ObjectHandle,
+  ) -> Result<bool> {
+      let items = runtime.field_offset("Game", "Game.Inventory", "Items")?;
+      let spare = runtime.field_offset("Game", "Game.Inventory", "Spare")?;
+      // SAFETY: `inventory` is a `Game.Inventory`, the offsets are those of two of its
+      // reference fields, and `item` is an `Item`, which `Spare` holds.
+      unsafe {
+          for held in inventory.read_object_field(items)?.enumerate_objects(4096)? {
+              if held.is_same_object(item)? {
+                  return Ok(true);
+              }
+          }
+          inventory.write_object_field(spare, item)?;
+      }
+      Ok(false)
+  }
+  ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
   gets the arguments (the instance first for instance methods) and an `Original` for calling the
@@ -339,6 +371,8 @@ operation.
 | `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
 | `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
 | `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
+| `ObjectHandle::read_object_field`, `write_object_field` | yes, inside managed code; the store is a managed reference store | yes, on the attached thread; the store is `mono_gc_wbarrier_set_field`, unsupported on a Mono that does not export it |
+| `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
 | `call_with_handles`, `warm_handle_call` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported; `warm_handle_call` does nothing |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
@@ -348,7 +382,7 @@ operation.
 | `attach::on_clr_init`, `ClrHost` | x86-64 | no (`Runtime::mono_attach`) |
 | `profiler` | yes | no |
 | `method_handle`, `object_method`, `invoke_method`, `unbox`, `new_object` | no | yes |
-| `field_offset` | no | yes |
+| `field_offset` | yes | yes |
 | `attach_thread` | not needed (does nothing) | yes |
 | `rewrite::patch_call` | yes | yes |
 | `rewrite::intercept_assembly` | Linux x86-64, armed as the game's CoreCLR starts | not tested (`rewrite::arm` installs the same hooks) |

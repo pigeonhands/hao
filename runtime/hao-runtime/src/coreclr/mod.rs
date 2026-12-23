@@ -11,6 +11,7 @@ mod invoke;
 mod invoke_float_argument;
 mod lookup;
 mod method_cache;
+mod object_access;
 mod objects;
 
 use std::{
@@ -192,6 +193,8 @@ pub(crate) struct CoreClr {
     free_handle: OnceLock<usize>,
     // `Hao.Loader::Identity`, JIT-compiled and cached on first use.
     identity: OnceLock<usize>,
+    // The loader's object helpers, JIT-compiled and cached on first use.
+    object_helpers: OnceLock<object_access::ObjectHelperEntries>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once.
     methods: MethodCache,
@@ -223,6 +226,7 @@ impl CoreClr {
             handle_calls: Default::default(),
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
+            object_helpers: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -260,6 +264,7 @@ impl CoreClr {
             handle_calls: Default::default(),
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
+            object_helpers: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -708,6 +713,27 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn clone_object_handle(&self, handle: isize) -> Result<isize> {
         self.clone_handle(handle)
+    }
+
+    unsafe fn read_object_field(&self, handle: isize, field_offset: usize) -> Result<isize> {
+        CoreClr::read_object_field(self, handle, field_offset)
+    }
+
+    unsafe fn write_object_field(
+        &self,
+        handle: isize,
+        field_offset: usize,
+        value: isize,
+    ) -> Result<()> {
+        CoreClr::write_object_field(self, handle, field_offset, value)
+    }
+
+    fn enumerate_object_handles(&self, handle: isize, limit: usize) -> Result<Vec<isize>> {
+        CoreClr::enumerate_object_handles(self, handle, limit)
+    }
+
+    fn is_same_object(&self, first: isize, second: isize) -> Result<bool> {
+        CoreClr::is_same_object(self, first, second)
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {

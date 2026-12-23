@@ -4,6 +4,7 @@ mod backend;
 mod handle_call;
 mod invoke;
 mod lookup;
+mod object_access;
 
 use std::{
     collections::HashMap,
@@ -80,6 +81,11 @@ struct Api {
     // Allocation, base-class walk and exception text, for reflective invokes.
     object_new: unsafe extern "C" fn(Ptr, Ptr) -> Ptr,
     class_get_parent: unsafe extern "C" fn(Ptr) -> Ptr,
+    // A reference store the collector is told about: the object, the address
+    // of its field, the value. Not every Mono build exports it.
+    gc_wbarrier_set_field: Option<unsafe extern "C" fn(Ptr, Ptr, Ptr)>,
+    // The object if it is an instance of the class, else null.
+    object_isinst: Option<unsafe extern "C" fn(Ptr, Ptr) -> Ptr>,
 }
 
 /// The `MONO_TABLE_TYPEDEF` index for `mono_image_get_table_rows`.
@@ -267,6 +273,12 @@ impl Mono {
             free: symbol!("mono_free"),
             object_new: symbol!("mono_object_new"),
             class_get_parent: symbol!("mono_class_get_parent"),
+            gc_wbarrier_set_field: unsafe { library.get("mono_gc_wbarrier_set_field") }
+                .ok()
+                .map(|symbol| *symbol),
+            object_isinst: unsafe { library.get("mono_object_isinst") }
+                .ok()
+                .map(|symbol| *symbol),
         };
         Ok((library, api))
     }

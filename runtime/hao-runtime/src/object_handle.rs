@@ -59,10 +59,18 @@
 //! }
 //! ```
 //!
+//! What a raw address would be read for has a counterpart that never holds
+//! one (see [`contents`]): [`ObjectHandle::read_object_field`] and
+//! [`ObjectHandle::write_object_field`] for a reference field,
+//! [`ObjectHandle::enumerate_objects`] for the elements of a collection and
+//! [`ObjectHandle::is_same_object`] for identity.
+//!
 //! On CoreCLR a thread in cooperative mode (see [`gc_mode`](crate::gc_mode))
 //! can make these calls once [`Runtime::warm_try_call`] has run.
 
 use crate::{Result, Runtime};
+
+pub mod contents;
 
 /// An owned GC handle to a managed object, or to nothing (`null`). The object
 /// stays alive, and the handle keeps naming it wherever the collector moves
@@ -178,10 +186,12 @@ impl ObjectHandle {
     /// lists (CoreCLR: the calling thread is in cooperative mode and has not
     /// reached a safe point since, or the object is pinned, or a
     /// no-collection region is open; Mono: the thread is attached and keeps
-    /// the address on its stack). Anywhere else, treat it as an identity to
-    /// compare or log at most, and prefer
-    /// [`Runtime::call_on_handle`], which reads the object out of the handle
-    /// inside managed code.
+    /// the address on its stack). Anywhere else, treat it as something to log
+    /// at most, and prefer what reads the object out of the handle where the
+    /// collector cannot move it: [`Runtime::call_on_handle`] and
+    /// [`Runtime::call_with_handles`] for calls,
+    /// [`read_object_field`](Self::read_object_field) for a field and
+    /// [`is_same_object`](Self::is_same_object) for identity.
     pub fn target_address(&self) -> Result<usize> {
         if self.raw == 0 {
             return Ok(0);

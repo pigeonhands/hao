@@ -279,6 +279,42 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("clone_object_handle"))
     }
 
+    /// A new GC handle to what the reference field at `field_offset` of the
+    /// object behind the live GC handle `handle` holds, 0 for `null`.
+    ///
+    /// # Safety
+    /// `field_offset` is a reference-typed field of that object.
+    unsafe fn read_object_field(&self, _handle: isize, _field_offset: usize) -> Result<isize> {
+        Err(self.unsupported("read_object_field"))
+    }
+
+    /// Stores the object behind the GC handle `value` (`null` for 0) in the
+    /// reference field at `field_offset` of the object behind the live GC
+    /// handle `handle`, through the collector's write barrier.
+    ///
+    /// # Safety
+    /// `field_offset` is a reference-typed field of that object, of a type
+    /// the value can be stored in.
+    unsafe fn write_object_field(
+        &self,
+        _handle: isize,
+        _field_offset: usize,
+        _value: isize,
+    ) -> Result<()> {
+        Err(self.unsupported("write_object_field"))
+    }
+
+    /// A new GC handle (0 for `null`) to each of the first `limit` elements
+    /// of the `IEnumerable` behind the live GC handle `handle`.
+    fn enumerate_object_handles(&self, _handle: isize, _limit: usize) -> Result<Vec<isize>> {
+        Err(self.unsupported("enumerate_objects"))
+    }
+
+    /// Whether two GC handles, each live or 0, have the same target.
+    fn is_same_object(&self, _first: isize, _second: isize) -> Result<bool> {
+        Err(self.unsupported("is_same_object"))
+    }
+
     /// How many assemblies the runtime has loaded since this backend began
     /// counting, when it can count them. While the number stands, a lookup
     /// that found nothing would find nothing again.
