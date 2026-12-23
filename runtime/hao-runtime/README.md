@@ -420,6 +420,23 @@ let runtime = Runtime::mono(&MonoOptions {
 
   On Mono the runtime's own invoke makes the calls no helper can (a struct by value, more than 16
   arguments), and enters the hook again for them; `OriginalCall::let_through` tells that entry.
+- `Runtime::keep_compiled_code` keeps such a hook in use on .NET. Tiered compilation replaces the code
+  of a method that is called often, and a hook at an address is left behind in the old code; while the
+  returned `KeptCode` lives, the method keeps the code it has (x86-64, .NET 8 to 10; `hook_method`
+  does this by itself):
+
+  ```rust
+  use hao_runtime::{jit, KeptCode, Runtime};
+
+  /// The address to hook `Game.Player::Heal` at, and what keeps it in use.
+  fn code_to_hook(runtime: &Runtime) -> Result<(usize, KeptCode), Box<dyn std::error::Error>> {
+      let entry = runtime.method_pointer("Game", "Game.Player", "Heal")? as usize;
+      // SAFETY: a method's entry point.
+      let code = || unsafe { jit::resolve_jit_body(entry) };
+      let kept = runtime.keep_compiled_code(code()?)?;
+      Ok((code()?, kept))
+  }
+  ```
 - `memory` reads and writes fields by address, with an address that leads nowhere as an error.
   `read_at` and `write_at` take the type at compile time, `read_value_at` and `write_value_at` a
   [`native::Type`](https://docs.rs/native) and `Value` picked at run time:
@@ -627,6 +644,7 @@ operation.
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_managed` | yes, up to 16 arguments of any kind; from a raw detour, for a shape not warmed before, up to 6 integers and objects (and a last float for a `void` method) | yes, up to 16 arguments of any kind (64 for a method given by name); an exception is an error |
+| `keep_compiled_code` | yes, on x86-64 | nothing to keep: a method is compiled once |
 | `OriginalCall` | up to 16 integers, floats and objects, and 16-byte structs of integers (`decimal`) | also any struct by value, returned or passed, and up to 64 arguments, for a method given by name |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |

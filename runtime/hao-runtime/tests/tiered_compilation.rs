@@ -304,3 +304,96 @@ fn a_hook_on_a_precompiled_framework_method_stays() {
         assert_eq!(february(), 29);
     }
 }
+
+/// Counts the calls that reach `code`, which goes on as it was.
+fn count_calls_at(code: usize) -> hooking::SavedRegisterHook<'static> {
+    let target = std::ptr::NonNull::new(code as *mut std::ffi::c_void).unwrap();
+    // SAFETY: `code` is the start of a method's code, which no thread runs.
+    unsafe {
+        let mut hook = hooking::HookBuilder::at(target)
+            .detour_save_registers_fn(|_| {
+                HITS.fetch_add(1, Ordering::Relaxed);
+                hooking::DispatchResult::Passthrough
+            })
+            .unwrap();
+        hook.apply_hook().unwrap();
+        hook
+    }
+}
+
+#[test]
+fn a_hook_at_an_address_is_left_behind_by_a_recompilation() {
+    if in_child("a_hook_at_an_address_is_left_behind_by_a_recompilation") {
+        let fixture = Fixture::start(None);
+        let code = fixture.step_code();
+        let _hook = count_calls_at(code);
+        fixture.call_often();
+        assert_ne!(fixture.step_code(), code);
+        assert!(HITS.load(Ordering::Relaxed) < ROUNDS * CALLS);
+    }
+}
+
+#[test]
+fn a_hook_at_an_address_stays_while_the_code_is_kept() {
+    if in_child("a_hook_at_an_address_stays_while_the_code_is_kept") {
+        let fixture = Fixture::start(None);
+        let kept = fixture
+            .runtime
+            .keep_compiled_code(fixture.step_code())
+            .unwrap();
+        let code = fixture.step_code();
+        let hook = count_calls_at(code);
+        // Kept twice, and once is enough.
+        let again = fixture.runtime.keep_compiled_code(code).unwrap();
+        drop(kept);
+        fixture.call_often();
+        assert_eq!(HITS.load(Ordering::Relaxed), ROUNDS * CALLS);
+        assert_eq!(fixture.step_code(), code);
+        drop((again, hook));
+    }
+}
+
+#[test]
+fn a_replaced_method_is_still_told_by_its_first_code() {
+    if in_child("a_replaced_method_is_still_told_by_its_first_code") {
+        let fixture = Fixture::start(None);
+        let first = fixture.step_code();
+        fixture.call_often();
+        assert_ne!(fixture.step_code(), first);
+        assert!(fixture.runtime.keep_compiled_code(first).is_ok());
+    }
+}
+
+#[test]
+fn precompiled_code_is_kept_and_what_is_no_method_is_refused() {
+    if in_child("precompiled_code_is_kept_and_what_is_no_method_is_refused") {
+        let runtime = Runtime::coreclr().unwrap();
+        let (assembly, ty, method) = ("System.Private.CoreLib", "System.DateTime", "DaysInMonth");
+        let entry = runtime.method_pointer(assembly, ty, method).unwrap() as usize;
+        // SAFETY: `int DaysInMonth(int, int)` is static.
+        let february = || unsafe { runtime.invoke(entry, &[2024, 2]) }.unwrap() as i32;
+        assert_eq!(february(), 29);
+        // SAFETY: a method's entry point.
+        let code = unsafe { jit::resolve_jit_body(entry) }.unwrap();
+        // SAFETY: the reads are checked.
+        assert!(!unsafe { jit::is_jit_compiled_code(code) }, "precompiled");
+        let _kept = runtime.keep_compiled_code(code).unwrap();
+        let _hook = count_calls_at(code);
+        for _ in 0..ROUNDS {
+            for _ in 0..200 {
+                assert_eq!(february(), 29);
+            }
+            std::thread::sleep(PAUSE);
+        }
+        assert_eq!(HITS.load(Ordering::Relaxed), ROUNDS * 200);
+
+        // The stub in front of the method, native code, and nothing at all.
+        for wrong in [entry, count_calls_at as *const () as usize, 0, 0x10] {
+            let refused = runtime.keep_compiled_code(wrong).unwrap_err();
+            assert!(
+                matches!(refused, hao_runtime::Error::NotFound(_)),
+                "{refused:?}"
+            );
+        }
+    }
+}

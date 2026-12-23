@@ -71,6 +71,7 @@ fn with_watch<T>(use_watch: impl FnOnce(&mut Watch) -> T) -> T {
 }
 
 /// Refuses recompilations of a method until dropped.
+#[derive(Debug)]
 pub(super) struct KeepCode {
     method: usize,
 }
@@ -242,6 +243,21 @@ fn is_recompilation_thread() -> bool {
     is_worker
 }
 
+/// Whether the JIT is hooked, or why it isn't, once [`watch_jit`] has tried.
+static WATCHED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+
+/// An error unless recompilations are being refused.
+pub(super) fn check_watching() -> Result<()> {
+    let why = match WATCHED.get() {
+        Some(Ok(())) => return Ok(()),
+        Some(Err(why)) => why.as_str(),
+        None => "the JIT has not been hooked",
+    };
+    Err(Error::Other(format!(
+        "a method can't be kept from being recompiled: {why}"
+    )))
+}
+
 /// Hooks the JIT, once per process. `compile_test_method` must pass the handle's
 /// value of a method that was never compiled to its argument, then compile it on
 /// the calling thread; not seeing that compilation undoes the hook. Failing is
@@ -250,7 +266,6 @@ pub(super) fn watch_jit(
     major: u16,
     compile_test_method: impl FnOnce(&dyn Fn(usize)) -> Result<()>,
 ) {
-    static WATCHED: OnceLock<()> = OnceLock::new();
     static INSTALLING: Mutex<()> = Mutex::new(());
     if WATCHED.get().is_some() {
         return;
@@ -259,13 +274,14 @@ pub(super) fn watch_jit(
     if WATCHED.get().is_some() {
         return;
     }
-    if let Err(error) = install(major, compile_test_method) {
+    let installed = install(major, compile_test_method);
+    if let Err(error) = &installed {
         tracing::warn!(
             "hao-runtime: hooks stop running when their method is recompiled \
              (tiered compilation): {error}"
         );
     }
-    let _ = WATCHED.set(());
+    let _ = WATCHED.set(installed.map_err(|error| error.to_string()));
 }
 
 fn install(

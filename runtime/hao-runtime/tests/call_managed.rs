@@ -699,6 +699,13 @@ mod mono {
         }
     }
 
+    #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+    #[test]
+    fn there_is_no_code_to_keep() {
+        let Some(runtime) = runtime() else { return };
+        assert!(runtime.keep_compiled_code(entry(runtime, "Text")).is_ok());
+    }
+
     #[test]
     fn a_nested_type_is_named_after_a_plus() {
         let Some(runtime) = runtime() else { return };

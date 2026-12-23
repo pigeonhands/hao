@@ -24,6 +24,7 @@
 //! | [`Runtime::call_managed`] | a call of any of the shapes above and below, by the route its arguments, the thread and the runtime need ([`managed_method`]) |
 //! | [`Runtime::call_with_handles`], [`Runtime::warm_handle_call`] | a call with handles, integers, `float`s and `double`s in any argument order, returning nothing, an integer, a float, a copied string or a rooted object ([`handle_call`]) |
 //! | [`Runtime::call_with_handles_keeping_exception`], [`Runtime::invoke_method_keeping_exception`] | the same call (or a reflective one) with what the method threw kept as a rooted object ([`CaughtException`]), which [`Runtime::rethrow_entry`] or [`CaughtException::rethrow_on_resume`] throws again ([`caught_exception`]) |
+//! | [`Runtime::keep_compiled_code`] | a method hooked at an address keeps the code the hook is in ([`hook`]) |
 //! | [`OriginalCall`] | a hook's call of the method it is on, prepared when the hook is installed, with structs and any number of arguments where the runtime can ([`original_call`]) |
 //! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
 //! | [`ObjectHandle::read_object_field`], [`ObjectHandle::write_object_field`] | a reference field of a handle's object read into a new handle, or stored through the collector's write barrier ([`object_handle::contents`]) |
@@ -174,7 +175,7 @@ pub use handle_call::{
     MAX_HANDLE_CALL_ARGUMENTS,
 };
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
-pub use hook::{HookCallback, MethodHook, Original};
+pub use hook::{HookCallback, KeptCode, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};
 pub use managed_method::{CallTarget, ManagedMethodName};
 pub use math::{Vector2, Vector2I, Vector3};

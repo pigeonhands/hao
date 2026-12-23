@@ -20,6 +20,10 @@
 //! a method that is *already compiled*, so it works on methods an app loaded
 //! itself.
 //!
+//! A hook made with another library, at the address of a method's code, needs
+//! [`Runtime::keep_compiled_code`](crate::Runtime::keep_compiled_code) to stay
+//! in use when the method is called often.
+//!
 //! # Limits
 //!
 //! - A caller the JIT inlined the method into doesn't run the hook.
@@ -40,6 +44,7 @@
 mod body;
 mod callback;
 mod describe;
+mod kept_code;
 mod recompilation;
 mod signature;
 mod stub;
@@ -47,6 +52,7 @@ mod stub;
 use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
 pub use callback::{HookCallback, Original};
+pub use kept_code::KeptCode;
 
 use crate::{
     call::{CallArgs, ClrAbi, ClrValue},

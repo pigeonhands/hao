@@ -72,25 +72,35 @@ pub(crate) unsafe fn is_jit_compiled_code_of(address: usize, method: usize) -> b
 /// `address` can be anything, mapped or not, but no other thread may unmap
 /// the memory around it during the call.
 pub unsafe fn is_jit_compiled_code(address: usize) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { method_of_jit_compiled_code(address) }.is_some()
+}
+
+/// The handle of the method whose code, as the JIT compiled it, starts at
+/// `address`: `None` where [`is_jit_compiled_code`] is `false`.
+///
+/// # Safety
+/// As for [`is_jit_compiled_code`].
+pub(crate) unsafe fn method_of_jit_compiled_code(address: usize) -> Option<usize> {
     // SAFETY: the reads are checked.
-    let Some(header) = (unsafe { header_of(address) }) else {
-        return false;
-    };
-    (0..HEADER_WORDS - 2).any(|index| {
-        let method = header[index];
-        // The word after the method is the count and the first entry's begin,
-        // the one after that its end and its data.
-        let (count, begin) = halves(header[index + 1]);
-        let (end, _) = halves(header[index + 2]);
-        (1..=MAX_UNWIND_ENTRIES).contains(&count)
-            && begin < end
-            && address
-                .checked_sub(begin as usize)
-                .is_some_and(|heap| heap.is_multiple_of(PAGE_SIZE))
-            && method != 0
-            && method.is_multiple_of(size_of::<usize>())
-            && check_readable(method, size_of::<usize>()).is_ok()
-    })
+    let header = unsafe { header_of(address) }?;
+    (0..HEADER_WORDS - 2)
+        .map(|index| (index, header[index]))
+        .find_map(|(index, method)| {
+            // The word after the method is the count and the first entry's begin,
+            // the one after that its end and its data.
+            let (count, begin) = halves(header[index + 1]);
+            let (end, _) = halves(header[index + 2]);
+            let is_method = (1..=MAX_UNWIND_ENTRIES).contains(&count)
+                && begin < end
+                && address
+                    .checked_sub(begin as usize)
+                    .is_some_and(|heap| heap.is_multiple_of(PAGE_SIZE))
+                && method != 0
+                && method.is_multiple_of(size_of::<usize>())
+                && check_readable(method, size_of::<usize>()).is_ok();
+            is_method.then_some(method)
+        })
 }
 
 /// The low and the high half of a word.
@@ -155,6 +165,10 @@ mod tests {
         let address = fill(&mut heap, [real.as_ptr() as usize, 0]);
 
         assert!(unsafe { is_jit_compiled_code(address) });
+        assert_eq!(
+            unsafe { method_of_jit_compiled_code(address) },
+            Some(method)
+        );
         assert!(unsafe { is_jit_compiled_code_of(address, method) });
         assert!(!unsafe { is_jit_compiled_code_of(address, method + 8) });
         // The code's own bytes have no say: here is a jump over them.
