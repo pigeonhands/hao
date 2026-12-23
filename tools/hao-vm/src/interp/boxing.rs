@@ -17,7 +17,7 @@ use crate::value::{BoxedType, Value};
 pub(super) fn boxed_type(ty: &TypeDefOrRef) -> Option<BoxedType> {
     match ty {
         TypeDefOrRef::TypeSpec(_) => None,
-        _ => {
+        TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => {
             if let Some(WellKnown::System(system)) = ty.well_known() {
                 let primitive = PrimitiveType::from_clr_name(&ty.name())
                     .filter(|p| !matches!(p, PrimitiveType::String | PrimitiveType::Object));
@@ -43,7 +43,8 @@ pub(super) fn is_exactly(boxed: &BoxedType, target: &BoxedType) -> Option<bool> 
             Some(SigComparer::default().eq_type_def_or_ref(a, b))
         }
         // A primitive is never an enum or struct, and the reverse.
-        _ => Some(false),
+        (BoxedType::Primitive(_), BoxedType::ValueType(_))
+        | (BoxedType::ValueType(_), BoxedType::Primitive(_)) => Some(false),
     }
 }
 
@@ -63,7 +64,7 @@ fn unboxes_as(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
         // known, so neither is whether it matches.
         _ => match (boxed, target) {
             (BoxedType::Primitive(_), BoxedType::Primitive(_)) => Some(false),
-            _ => None,
+            (BoxedType::ValueType(_), _) | (_, BoxedType::ValueType(_)) => None,
         },
     }
 }

@@ -223,7 +223,17 @@ pub(super) fn size_of(insn: &Instruction, emu: &mut Emulator) -> Option<Step> {
             // Native integers and pointers are 64-bit.
             TypeSig::Primitive(PrimitiveType::I | PrimitiveType::U) | TypeSig::Ptr(_) => Some(8),
             TypeSig::Primitive(p) => p.size(),
-            _ => None,
+            TypeSig::ValueType(_)
+            | TypeSig::Class(_)
+            | TypeSig::GenericInst { .. }
+            | TypeSig::SzArray(_)
+            | TypeSig::Array { .. }
+            | TypeSig::ByRef(_)
+            | TypeSig::FnPtr(_)
+            | TypeSig::Pinned(_)
+            | TypeSig::Modified { .. }
+            | TypeSig::Var(_)
+            | TypeSig::MVar(_) => None,
         })
         .map_or(Value::Unknown, |n| Value::I32(n as i32));
     emu.push(size);

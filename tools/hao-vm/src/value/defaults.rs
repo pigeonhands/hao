@@ -126,7 +126,7 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             P::R4 => Value::F64(0.0, FloatWidth::R4),
             P::R8 => Value::F64(0.0, FloatWidth::R8),
             P::String | P::Object => Value::Null,
-            _ => Value::Unknown,
+            P::Void | P::TypedByRef => Value::Unknown,
         },
         TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => Value::Null,
         // An in-module value-type field zero-initializes to a fresh struct whose
@@ -156,6 +156,8 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             }
             TypeSig::Class(_) => Value::Null,
             TypeSig::ValueType(ty) if crate::intrinsics::wraps_task(ty) => Value::Null,
+            // A struct of another assembly; nothing but a class or a value
+            // type is generic.
             _ => Value::Unknown,
         },
         // A builder, awaiter or awaitable wraps a task: `default` wraps none.
@@ -166,7 +168,15 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             Some(primitive @ TypeSig::Primitive(_)) => zero_default(&primitive),
             _ => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
         },
-        _ => Value::Unknown,
+        // Pointers, modified types and unresolved generic parameters aren't
+        // modeled.
+        TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::FnPtr(_)
+        | TypeSig::Pinned(_)
+        | TypeSig::Modified { .. }
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_) => Value::Unknown,
     }
 }
 

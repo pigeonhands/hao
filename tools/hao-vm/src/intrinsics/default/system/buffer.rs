@@ -109,7 +109,9 @@ fn write_bytes(a: &mut ArrayData, bytes: &[u8]) -> Option<()> {
                 }
                 P::R4 => Value::F64(f32::from_bits(raw as u32) as f64, FloatWidth::R4),
                 P::R8 => Value::F64(f64::from_bits(raw), FloatWidth::R8),
-                _ => Value::I64(raw as i64),
+                P::I8 | P::U8 | P::I | P::U => Value::I64(raw as i64),
+                // `elem_size` gives these no size.
+                P::Void | P::String | P::Object | P::TypedByRef => Value::Unknown,
             }
         })
         .collect();

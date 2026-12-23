@@ -43,7 +43,10 @@ fn layout(primitive: PrimitiveType) -> Option<(u32, bool)> {
         P::U4 => (32, false),
         P::I8 => (64, true),
         P::U8 => (64, false),
-        _ => return None,
+        // IL allows an enum over a native integer; its width isn't fixed.
+        P::I | P::U => return None,
+        // Never an enum's underlying type.
+        P::Void | P::R4 | P::R8 | P::String | P::Object | P::TypedByRef => return None,
     })
 }
 

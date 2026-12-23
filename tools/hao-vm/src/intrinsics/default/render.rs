@@ -38,7 +38,7 @@ pub(super) fn render(value: &Value, ty: &TypeSig) -> Option<VmString> {
             Value::F64(v, _) => render_float(*v, *primitive == P::R4)?,
             _ => return None,
         },
-        _ => return None,
+        P::I | P::U | P::Void | P::TypedByRef => return None,
     };
     Some(text.into())
 }

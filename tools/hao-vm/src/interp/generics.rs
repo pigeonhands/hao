@@ -162,7 +162,12 @@ impl Instantiation {
                     resolve_all(&spec.instantiation),
                 )
             }
-            other => (other.clone(), Vec::new()),
+            MemberToken::Method(_)
+            | MemberToken::MemberRef(_)
+            | MemberToken::Field(_)
+            | MemberToken::TypeDef(_)
+            | MemberToken::TypeRef(_)
+            | MemberToken::TypeSpec(_) => (token.clone(), Vec::new()),
         };
         let declaring = callee.get().declaring_type.upgrade();
         let from_receiver = declaring.as_ref().and_then(|declaring| {

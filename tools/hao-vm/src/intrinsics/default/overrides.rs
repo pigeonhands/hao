@@ -26,7 +26,7 @@ pub(super) fn implements(ty: &Entry<TypeDef>, interface: SystemType) -> bool {
             },
             _ => false,
         },
-        other => other.full_name_is(interface),
+        TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => implemented.full_name_is(interface),
     };
     crate::hierarchy::with_bases(ty)
         .any(|level| level.get().interfaces.iter().any(|i| named(&i.interface)))

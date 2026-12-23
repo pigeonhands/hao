@@ -75,7 +75,7 @@ impl Width {
             P::I8 | P::U8 | P::I | P::U => Width::I8,
             P::R4 => Width::R4,
             P::R8 => Width::R8,
-            _ => return None,
+            P::Void | P::String | P::Object | P::TypedByRef => return None,
         })
     }
 

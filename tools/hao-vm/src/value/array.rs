@@ -73,9 +73,20 @@ impl ArrayData {
                 P::Char | P::I2 | P::U2 => 2,
                 P::I4 | P::U4 | P::R4 => 4,
                 P::I8 | P::U8 | P::R8 | P::I | P::U => 8,
-                _ => return None,
+                P::Void | P::String | P::Object | P::TypedByRef => return None,
             },
-            _ => return None,
+            TypeSig::ValueType(_)
+            | TypeSig::Class(_)
+            | TypeSig::GenericInst { .. }
+            | TypeSig::SzArray(_)
+            | TypeSig::Array { .. }
+            | TypeSig::Ptr(_)
+            | TypeSig::ByRef(_)
+            | TypeSig::FnPtr(_)
+            | TypeSig::Pinned(_)
+            | TypeSig::Modified { .. }
+            | TypeSig::Var(_)
+            | TypeSig::MVar(_) => return None,
         })
     }
 }

@@ -291,7 +291,7 @@ impl RuntimeType {
                 let sig = spec.get().signature.instantiate(self.type_args(), &[]);
                 RuntimeType::of(sig)
             }
-            other => RuntimeType::of_token(other),
+            TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => RuntimeType::of_token(base),
         };
         base.map_or(BaseType::Unknown, BaseType::Type)
     }

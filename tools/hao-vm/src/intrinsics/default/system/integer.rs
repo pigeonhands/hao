@@ -109,7 +109,9 @@ impl Kind {
     pub(super) fn value(self, number: i128) -> Value {
         match self {
             Kind::I64 | Kind::U64 => Value::I64(number as i64),
-            _ => Value::I32(number as i32),
+            Kind::I8 | Kind::U8 | Kind::I16 | Kind::U16 | Kind::I32 | Kind::U32 => {
+                Value::I32(number as i32)
+            }
         }
     }
 
@@ -170,7 +172,7 @@ fn to_string(kind: Kind, emu: &mut Emulator, callee: &MemberToken) -> Option<()>
         match param {
             Param::Provider => {}
             Param::Str => format = arg,
-            _ => return None,
+            Param::Styles | Param::Out => return None,
         }
     }
     // The receiver is the integer or, for an instance call, its address.
@@ -236,7 +238,7 @@ fn parse(kind: Kind, emu: &mut Emulator, callee: &MemberToken, try_parse: bool) 
         match param {
             Param::Provider => {}
             Param::Styles => styles = NumberStyles(arg.as_i32()? as u32),
-            _ => return None,
+            Param::Str | Param::Out => return None,
         }
     }
     let parsed = match emu.pop() {

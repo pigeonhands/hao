@@ -29,15 +29,26 @@ pub(super) fn is_value_type(ty: &TypeDefOrRef) -> Option<bool> {
             TypeSig::GenericInst { generic, .. } => match &**generic {
                 TypeSig::ValueType(_) => Some(true),
                 TypeSig::Class(_) => Some(false),
+                // Only a class or a value type is generic.
                 _ => None,
             },
             TypeSig::SzArray(_) | TypeSig::Array { .. } => Some(false),
             // A generic parameter not resolved by the frame's instantiation.
-            _ => None,
+            TypeSig::Var(_) | TypeSig::MVar(_) => None,
+            // A type spec of a type that has a token of its own, or of a
+            // pointer or modified type: not looked into.
+            TypeSig::Primitive(_)
+            | TypeSig::ValueType(_)
+            | TypeSig::Class(_)
+            | TypeSig::Ptr(_)
+            | TypeSig::ByRef(_)
+            | TypeSig::FnPtr(_)
+            | TypeSig::Pinned(_)
+            | TypeSig::Modified { .. } => None,
         },
-        other => match other.resolve() {
+        TypeDefOrRef::TypeRef(_) => match ty.resolve() {
             Some(def) => Some(def.get().is_value_type()),
-            None => other.well_known().map(|known| known.is_value_type()),
+            None => ty.well_known().map(|known| known.is_value_type()),
         },
     }
 }

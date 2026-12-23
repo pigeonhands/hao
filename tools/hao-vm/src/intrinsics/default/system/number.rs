@@ -49,7 +49,7 @@ impl Scalar {
             P::U8 => Scalar::Int(Kind::U64),
             P::R4 => Scalar::R4,
             P::R8 => Scalar::R8,
-            _ => return None,
+            P::I | P::U | P::Void | P::String | P::Object | P::TypedByRef => return None,
         })
     }
 
@@ -71,7 +71,7 @@ impl Scalar {
         match self {
             Scalar::R4 => Some(Value::F64(v as f32 as f64, FloatWidth::R4)),
             Scalar::R8 => Some(Value::F64(v, FloatWidth::R8)),
-            _ => None,
+            Scalar::Bool | Scalar::Char | Scalar::Int(_) => None,
         }
     }
 }

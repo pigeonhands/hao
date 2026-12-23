@@ -122,7 +122,10 @@ pub fn native_type_of(ty: &TypeSig) -> Result<NativeType, MarshalError> {
         // `modreq`/`modopt` and `pinned` wrap the real type; look through them.
         TypeSig::Pinned(inner) => native_type_of(inner)?,
         TypeSig::Modified { ty, .. } => native_type_of(ty)?,
-        other => return Err(MarshalError::UnsupportedType(format!("{other:?}"))),
+        TypeSig::ValueType(_)
+        | TypeSig::GenericInst { .. }
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_) => return Err(MarshalError::UnsupportedType(format!("{ty:?}"))),
     })
 }
 

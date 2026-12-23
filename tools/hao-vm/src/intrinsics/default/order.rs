@@ -25,12 +25,17 @@ pub(super) fn compare(a: &Value, b: &Value, ty: Option<&TypeSig>) -> Option<Orde
         (Value::I32(x), Value::I32(y)) => match primitive? {
             P::U4 => (*x as u32).cmp(&(*y as u32)),
             P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 => x.cmp(y),
-            _ => return None,
+            // Held as another kind of value.
+            P::I8 | P::U8 | P::I | P::U | P::R4 | P::R8 => return None,
+            P::Void | P::String | P::Object | P::TypedByRef => return None,
         },
         (Value::I64(x), Value::I64(y)) => match primitive? {
             P::U8 | P::U => (*x as u64).cmp(&(*y as u64)),
             P::I8 | P::I => x.cmp(y),
-            _ => return None,
+            // Held as another kind of value.
+            P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => return None,
+            P::R4 | P::R8 => return None,
+            P::Void | P::String | P::Object | P::TypedByRef => return None,
         },
         // `Double.CompareTo`: NaN orders first, and equals itself.
         (Value::F64(x, _), Value::F64(y, _)) => match (x.is_nan(), y.is_nan()) {

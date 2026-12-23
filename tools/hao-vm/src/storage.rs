@@ -44,7 +44,17 @@ fn primitive_of(ty: &TypeSig) -> Option<PrimitiveType> {
     match ty {
         TypeSig::Primitive(p) => Some(*p),
         TypeSig::Modified { ty, .. } => primitive_of(ty),
-        _ => None,
+        TypeSig::ValueType(_)
+        | TypeSig::Class(_)
+        | TypeSig::GenericInst { .. }
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::FnPtr(_)
+        | TypeSig::Pinned(_)
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_) => None,
     }
 }
 
