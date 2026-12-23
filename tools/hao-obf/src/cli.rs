@@ -87,7 +87,7 @@ OPTIONS:
     -o, --output <path>    Output assembly (default: <input> + \".obf\")
         --seed <n>         Run seed (decimal or 0x-hex)
         --only <list>      Comma-separated protections to run (default: recommended set)
-        --without <list>   Protections to exclude from the default set
+        --without <list>   Protections to leave out of the --only list or default set
         --rename-public    Also rename externally-visible members
         --rename-mode <m>  Rename style: short (default), sequential or confusable
         --rename-reuse     Reuse token-equal member names across types
@@ -286,16 +286,12 @@ pub fn parse(raw: Vec<String>) -> Result<Args, String> {
     })
 }
 
-/// The protection names to run: the `--only` list, else the default set minus
+/// The protection names to run: the `--only` list, else the default set, minus
 /// anything in `--without`.
 pub fn selected_protections(args: &Args) -> Vec<String> {
-    match &args.only {
-        Some(names) => names.clone(),
-        None => default_selection()
-            .into_iter()
-            .filter(|p| !args.without.iter().any(|w| w == p))
-            .collect(),
-    }
+    let mut selected = args.only.clone().unwrap_or_else(default_selection);
+    selected.retain(|name| !args.without.contains(name));
+    selected
 }
 
 /// Refuses an unscoped `vm` selection. `vm` virtualizes every method in scope,
@@ -434,6 +430,17 @@ mod tests {
     #[test]
     fn only_overrides_the_default_set() {
         let selected = selected_protections(&args(&["--only", "rename"]));
+        assert_eq!(selected, vec!["rename".to_owned()]);
+    }
+
+    #[test]
+    fn without_also_narrows_an_only_list() {
+        let selected = selected_protections(&args(&[
+            "--only",
+            "rename,constants",
+            "--without",
+            "constants",
+        ]));
         assert_eq!(selected, vec!["rename".to_owned()]);
     }
 
