@@ -161,7 +161,7 @@ pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
 pub use caught_exception::{CaughtException, HandleCallOutcome};
-pub use dispatch::{DispatchError, MainThreadQueue};
+pub use dispatch::{DispatchError, MainThreadQueue, Stall};
 pub use error::{Error, Result};
 pub use handle_call::{
     HandleCallArgument, HandleCallArgumentKind, HandleCallResult, HandleCallResultKind,

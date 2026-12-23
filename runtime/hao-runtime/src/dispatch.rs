@@ -53,12 +53,21 @@
 //!   ([`DispatchError::ShutDown`]), and a `call` that was waiting returns that
 //!   error if its closure was dropped.
 //!
+//! A queue that takes work which nothing then runs (the pump sits in a method
+//! this game never calls) holds a `queue`d closure and a waiting `call`
+//! alike: [`on_stall`](MainThreadQueue::on_stall) reports it.
+//!
 //! A panic in a queued closure is caught and logged and the rest still run; a
 //! `call` whose closure panicked returns [`DispatchError::JobPanicked`].
 
+mod stall;
+
+pub use stall::Stall;
+use stall::StallWatch;
+
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     thread::ThreadId,
 };
 
@@ -93,6 +102,9 @@ struct State {
     jobs: Vec<Job>,
     pump_installed: bool,
     shut_down: bool,
+    /// Whether a closure has been run.
+    has_run: bool,
+    stall_watch: Option<Arc<StallWatch>>,
 }
 
 /// Work for an engine's main thread, handed over from any thread and run by
@@ -121,6 +133,8 @@ impl MainThreadQueue {
                 jobs: Vec::new(),
                 pump_installed: false,
                 shut_down: false,
+                has_run: false,
+                stall_watch: None,
             }),
             main_thread: OnceLock::new(),
             waker: Mutex::new(None),
@@ -211,7 +225,18 @@ impl MainThreadQueue {
     /// waits on something and wants queued work to keep moving meanwhile.
     /// Closures queued while these run wait for the next call.
     pub fn run_pending(&self) {
-        let jobs = std::mem::take(&mut self.state().jobs);
+        let (jobs, stall_watch) = {
+            let mut state = self.state();
+            let jobs = std::mem::take(&mut state.jobs);
+            if jobs.is_empty() {
+                return;
+            }
+            state.has_run = true;
+            (jobs, state.stall_watch.take())
+        };
+        if let Some(stall_watch) = stall_watch {
+            stall_watch.is_over(true);
+        }
         for job in jobs {
             // A `call`'s closure reports its own panic; this is for `queue`'s.
             if catch_unwind(AssertUnwindSafe(job)).is_err() {
@@ -222,7 +247,7 @@ impl MainThreadQueue {
 
     /// Accepts `job`, or says why not.
     fn push(&self, job: Job) -> Result<(), DispatchError> {
-        {
+        let stall_watch = {
             let mut state = self.state();
             if state.shut_down {
                 return Err(DispatchError::ShutDown);
@@ -231,6 +256,10 @@ impl MainThreadQueue {
                 return Err(DispatchError::PumpNotInstalled);
             }
             state.jobs.push(job);
+            state.stall_watch.clone()
+        };
+        if let Some(stall_watch) = stall_watch {
+            stall_watch.took_one();
         }
         if let Some(waker) = &*self.waker.lock().unwrap_or_else(|e| e.into_inner()) {
             waker();
@@ -293,11 +322,14 @@ impl MainThreadQueue {
     /// way no [`call`](Self::call) is left waiting. Calling it again does
     /// nothing.
     pub fn shut_down(&self) {
-        let jobs = {
+        let (jobs, stall_watch) = {
             let mut state = self.state();
             state.shut_down = true;
-            std::mem::take(&mut state.jobs)
+            (std::mem::take(&mut state.jobs), state.stall_watch.take())
         };
+        if let Some(stall_watch) = stall_watch {
+            stall_watch.is_over(false);
+        }
         if !self.is_main_thread() {
             // Dropping a `call`'s closure drops its sender, which ends the wait.
             return;
@@ -313,10 +345,7 @@ impl MainThreadQueue {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::{
-            atomic::{AtomicBool, AtomicU32, Ordering},
-            Arc,
-        },
+        sync::atomic::{AtomicBool, AtomicU32, Ordering},
         time::Duration,
     };
 

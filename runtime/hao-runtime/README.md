@@ -446,7 +446,19 @@ let runtime = Runtime::mono(&MonoOptions {
   A `call` on the main thread runs inline; one made before the main thread is known, before
   anything pumps the queue, or after `shut_down` returns a `DispatchError` instead of waiting
   forever. A thread that learns the main thread's id records it with
-  `QUEUE.set_main_thread_id(thread)`, so calls are taken before the first pump.
+  `QUEUE.set_main_thread_id(thread)`, so calls are taken before the first pump. A pump that sits
+  in a method the game never calls holds every closure for good; `on_stall` reports that:
+
+  ```rust
+  use std::time::Duration;
+  use hao_runtime::MainThreadQueue;
+
+  fn watch(queue: &MainThreadQueue) {
+      queue.on_stall(Duration::from_secs(5), |stall| {
+          eprintln!("is the pump's method ever called? {stall:?}");
+      });
+  }
+  ```
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
   with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
