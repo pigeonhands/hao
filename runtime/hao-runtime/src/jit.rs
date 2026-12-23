@@ -97,7 +97,8 @@ pub unsafe fn resolve_jit(addr: usize) -> usize {
     if insn.mnemonic() == Mnemonic::Jmp {
         if let Some(slot) = indirect_jmp_slot(&insn) {
             // `jmp qword ptr [slot]` — the pointer the precode currently targets.
-            return unsafe { *(slot as *const usize) };
+            // The slot is wherever the code put it, not at a pointer boundary.
+            return unsafe { (slot as *const usize).read_unaligned() };
         }
         if insn.op0_kind() == OpKind::NearBranch64 {
             // `jmp rel32` — a direct branch to the JIT'd body.
@@ -119,7 +120,7 @@ pub unsafe fn patch_precode_target(precode_addr: usize, new_target: usize) -> Re
     let insn = unsafe { decode_at(precode_addr) }.ok_or(JitError::NotAPrecode)?;
     match indirect_jmp_slot(&insn) {
         Some(slot) => {
-            unsafe { *(slot as *mut usize) = new_target };
+            unsafe { (slot as *mut usize).write_unaligned(new_target) };
             Ok(())
         }
         None => Err(JitError::NotAPrecode),
@@ -189,7 +190,7 @@ unsafe fn call_counting_stub_target(addr: usize) -> Option<usize> {
             Mnemonic::Dec if insn.op0_kind() == OpKind::Memory => saw_counter_dec = true,
             // `jmp qword ptr [cell]` after the counter — dispatches to the body.
             Mnemonic::Jmp if saw_counter_dec => {
-                let body = unsafe { *(indirect_jmp_slot(&insn)? as *const usize) };
+                let body = unsafe { (indirect_jmp_slot(&insn)? as *const usize).read_unaligned() };
                 return (body != 0).then_some(body);
             }
             // A control-flow transfer before the counter: not a counting stub.
@@ -405,6 +406,21 @@ mod tests {
         let mut v = buf(&[0xff, 0x25, 0x02, 0x00, 0x00, 0x00]);
         write_usize(&mut v, 8, 0x1234_5678);
         assert_eq!(unsafe { resolve_jit(v.as_ptr() as usize) }, 0x1234_5678);
+    }
+
+    /// The slot of a jump whose pointer follows it directly (`jmp qword ptr
+    /// [rip+0]`, six bytes, then the pointer) is not at a multiple of eight.
+    #[test]
+    fn a_slot_that_is_not_pointer_aligned_is_read_and_written() {
+        let mut words = [0u64; 8];
+        let base = words.as_mut_ptr() as *mut u8;
+        let code = [0xffu8, 0x25, 0x00, 0x00, 0x00, 0x00];
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), base, code.len()) };
+        unsafe { (base.add(6) as *mut usize).write_unaligned(0x1234_5678) };
+        assert_eq!(unsafe { resolve_jit(base as usize) }, 0x1234_5678);
+
+        unsafe { patch_precode_target(base as usize, 0x7654_3210) }.unwrap();
+        assert_eq!(unsafe { resolve_jit(base as usize) }, 0x7654_3210);
     }
 
     #[test]
