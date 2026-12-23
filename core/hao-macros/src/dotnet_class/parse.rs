@@ -1,6 +1,6 @@
 //! `dotnet_class!` grammar: the parsed AST and its `syn` `Parse` impls.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Expr, Ident, LitStr, Token};
@@ -31,6 +31,8 @@ pub(super) enum Body {
     /// method. `flags` are space-separated keywords (e.g. `unicode no_mangle
     /// winapi last_error`) mapped to [`PInvokeMapFlags`].
     PInvoke {
+        /// Where the `pinvoke` keyword stands, for errors.
+        keyword_span: Span,
         library: LitStr,
         entry_point: LitStr,
         flags: Vec<Ident>,
@@ -77,7 +79,7 @@ fn parse_body(input: ParseStream) -> syn::Result<Body> {
         braced!(inner in input);
         Ok(Body::Managed(inner.parse()?))
     } else if input.peek(kw::pinvoke) {
-        input.parse::<kw::pinvoke>()?;
+        let keyword_span = input.parse::<kw::pinvoke>()?.span;
         let args;
         parenthesized!(args in input);
         let library: LitStr = args.parse()?;
@@ -94,6 +96,7 @@ fn parse_body(input: ParseStream) -> syn::Result<Body> {
             flags.push(args.call(Ident::parse_any)?);
         }
         Ok(Body::PInvoke {
+            keyword_span,
             library,
             entry_point,
             flags,

@@ -251,6 +251,7 @@ pub(super) fn emit_method(
         library,
         entry_point,
         flags,
+        ..
     }) = &m.body
     {
         let flags = pinvoke_flags(flags)?;
@@ -357,9 +358,9 @@ pub(super) fn emit_ctor(
             let bind = format_ident!("__ctor_body_{}", idx);
             quote!(#bind)
         }
-        Body::PInvoke { .. } => {
+        Body::PInvoke { keyword_span, .. } => {
             return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
+                *keyword_span,
                 "a `ctor` cannot be a `pinvoke` method",
             ))
         }

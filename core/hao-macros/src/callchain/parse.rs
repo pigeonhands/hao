@@ -177,6 +177,8 @@ pub struct CallChain {
     /// `import { type exception/callconv_cdecl/callconv_suppress_gc = <TypeName> }`
     /// overriding the default `ChainImports` types (requires `module:`).
     pub(super) import_types: Vec<Import>,
+    /// Where the `import {}` block starts; `None` when there is none.
+    pub(super) import_span: Option<Span>,
     pub(super) methods: Vec<(Ident, Expr)>,
     pub(super) consts: Vec<(Ident, Expr)>,
     pub(super) params: Vec<(Ident, ParamKind)>,
@@ -247,8 +249,9 @@ impl Parse for CallChain {
         // Optional `import { type <role> = <TypeName>; .. }` overriding the
         // default ChainImports types (needs a module).
         let mut import_types = Vec::new();
+        let mut import_span = None;
         if input.peek(kw::import) {
-            input.parse::<kw::import>()?;
+            import_span = Some(input.parse::<kw::import>()?.span);
             import_types = parse_imports(input)?;
             if input.peek(Token![,]) {
                 input.parse::<Token![,]>()?;
@@ -257,30 +260,29 @@ impl Parse for CallChain {
 
         // `imports: <ChainImports>`; optional when a module is given.
         let imports = if input.peek(kw::imports) {
-            input.parse::<kw::imports>()?;
+            let keyword = input.parse::<kw::imports>()?;
+            if module.is_some() {
+                return Err(syn::Error::new(
+                    keyword.span,
+                    "provide `imports:` or `module:` (which resolves ChainImports itself), not both",
+                ));
+            }
             input.parse::<Token![:]>()?;
             let e: Expr = input.parse()?;
             input.parse::<Token![,]>()?;
             Some(e)
+        } else if module.is_none() {
+            return Err(syn::Error::new(
+                input.span(),
+                "callchain! needs either `imports: <ChainImports>` or `module: <&mut Module>`",
+            ));
         } else {
             None
         };
 
-        if imports.is_none() && module.is_none() {
+        if let (Some(import_span), false, None) = (import_span, import_types.is_empty(), &module) {
             return Err(syn::Error::new(
-                Span::call_site(),
-                "callchain! needs either `imports: <ChainImports>` or `module: <&mut Module>`",
-            ));
-        }
-        if imports.is_some() && module.is_some() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "provide `imports:` or `module:` (which resolves ChainImports itself), not both",
-            ));
-        }
-        if !import_types.is_empty() && module.is_none() {
-            return Err(syn::Error::new(
-                Span::call_site(),
+                import_span,
                 "callchain `import {}` overrides ChainImports types and requires a `module:`",
             ));
         }
@@ -392,6 +394,7 @@ impl Parse for CallChain {
             module,
             imports,
             import_types,
+            import_span,
             methods,
             consts,
             params,

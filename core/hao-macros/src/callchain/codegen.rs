@@ -94,12 +94,11 @@ fn emit_chain(chain: &[ChainStmt]) -> TokenStream {
     out
 }
 
-/// The full codegen for a `callchain!` invocation.
 /// The `let __imports = ..;` binding: the caller's pre-built `ChainImports`
 /// (`imports:`), or — with a `module:` — one callchain resolves itself, either
 /// the standard three types (`ChainImports::resolve`) or the `import {}`
 /// overrides. The resolving forms use `?`, so they live in the fallible closure.
-fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
+pub(super) fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
     if let Some(imp) = &cc.imports {
         return Ok(quote!(let __imports = #imp;));
     }
@@ -149,7 +148,7 @@ fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
     let need = |o: Option<&Expr>, what: &str| {
         o.cloned().ok_or_else(|| {
             syn::Error::new(
-                Span::call_site(),
+                cc.import_span.unwrap_or_else(Span::call_site),
                 format!("callchain `import {{}}` needs `type {what} = ..`"),
             )
         })
@@ -164,6 +163,7 @@ fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
     };))
 }
 
+/// The full codegen for a `callchain!` invocation.
 pub fn expand(cc: &CallChain) -> TokenStream {
     let imports_decl = match imports_decl(cc) {
         Ok(t) => t,

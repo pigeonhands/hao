@@ -4,6 +4,8 @@
 
 mod codegen;
 mod parse;
+#[cfg(test)]
+mod tests;
 
 pub use codegen::expand;
 pub use parse::CallChain;
