@@ -234,6 +234,10 @@ impl crate::backend::RuntimeBackend for Mono {
         Mono::is_same_object(self, first, second)
     }
 
+    fn pin_object(&self, handle: isize) -> Result<(isize, usize)> {
+        Mono::pin_object(self, handle)
+    }
+
     fn free_object_handle(&self, handle: isize) -> Result<()> {
         unsafe { (self.api.gchandle_free)(handle as u32) };
         Ok(())

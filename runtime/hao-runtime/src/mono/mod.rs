@@ -5,6 +5,7 @@ mod handle_call;
 mod invoke;
 mod lookup;
 mod object_access;
+mod pinning;
 
 use std::{
     collections::HashMap,

@@ -70,6 +70,11 @@ pub enum Error {
         /// The most the call can pass.
         max: usize,
     },
+    /// The runtime does not pin an object of this kind (on CoreCLR, one with
+    /// references in it); holds the runtime's reason. See
+    /// [`ObjectHandle::pin`](crate::ObjectHandle::pin).
+    #[error("the object cannot be pinned: {0}")]
+    NotPinnable(String),
     /// Anything else the runtime reported, e.g. a failed Mono call or an
     /// assembly hao couldn't read or write.
     #[error("{0}")]

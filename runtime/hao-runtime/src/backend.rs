@@ -315,6 +315,29 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("is_same_object"))
     }
 
+    /// A pinning GC handle to the object behind the live GC handle `handle`,
+    /// and the object's address, which holds until that handle is freed.
+    fn pin_object(&self, _handle: isize) -> Result<(isize, usize)> {
+        Err(self.unsupported("pin"))
+    }
+
+    /// Calls `callback(context, address)` while the object behind the live
+    /// GC handle `handle` is held in place at `address`. Here: under a
+    /// pinning handle made for the call.
+    ///
+    /// # Safety
+    /// `callback` is sound to call with `context`.
+    unsafe fn with_pinned_object(
+        &self,
+        handle: isize,
+        callback: unsafe extern "C" fn(*mut c_void, usize),
+        context: *mut c_void,
+    ) -> Result<()> {
+        let (pinning, address) = self.pin_object(handle)?;
+        unsafe { callback(context, address) };
+        self.free_object_handle(pinning)
+    }
+
     /// How many assemblies the runtime has loaded since this backend began
     /// counting, when it can count them. While the number stands, a lookup
     /// that found nothing would find nothing again.

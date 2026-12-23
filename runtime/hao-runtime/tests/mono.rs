@@ -601,6 +601,60 @@ fn the_object_behind_a_handle_is_read_written_walked_and_compared() {
 }
 
 #[test]
+fn any_object_is_pinned_at_its_address() {
+    let Some(runtime) = mono_alone() else { return };
+    runtime
+        .load_assembly_bytes("MonoPinned", &exports_assembly("MonoPinned"))
+        .unwrap();
+    let entry = |method| {
+        runtime
+            .method_pointer("MonoPinned", "Native.Exports", method)
+            .unwrap() as usize
+    };
+    let collect = || unsafe { runtime.invoke(entry("Collect"), &[]) }.unwrap();
+    // SAFETY: each pointer is called with its method's arguments.
+    unsafe {
+        let boxed = runtime
+            .call_returning_handle(entry("Boxed"), &[41])
+            .unwrap();
+        let pinned = boxed.pin().unwrap();
+        assert_ne!(pinned.address(), 0);
+        assert!(pinned.handle().is_same_object(&boxed).unwrap());
+        for _ in 0..3 {
+            collect();
+            assert_eq!(boxed.target_address().unwrap(), pinned.address());
+            // The boxed int, read at the pinned address.
+            let value = runtime.unbox(pinned.address()).unwrap() as *const i32;
+            assert_eq!(value.read(), 41);
+        }
+        // The pin outlives the handle it was made from.
+        drop(boxed);
+        collect();
+        let text = runtime.call_on_handle_returning_string(entry("TextOf"), pinned.handle(), &[]);
+        assert_eq!(text.unwrap().as_deref(), Some("41"));
+
+        // A class instance with a reference in it is pinned like any other.
+        let holder = runtime
+            .call_returning_handle(entry("NewHolder"), &[])
+            .unwrap();
+        let pinned_holder = holder.pin().unwrap();
+        collect();
+        assert_eq!(holder.target_address().unwrap(), pinned_holder.address());
+        let held_at = holder
+            .with_pinned_address(|address| {
+                collect();
+                address
+            })
+            .unwrap();
+        assert_eq!(held_at, pinned_holder.address());
+
+        let nothing = hao_runtime::ObjectHandle::from_raw(&runtime, 0);
+        assert_eq!(nothing.pin().unwrap().address(), 0);
+        assert_eq!(nothing.with_pinned_address(|address| address).unwrap(), 0);
+    }
+}
+
+#[test]
 fn a_handle_from_an_address_reports_it_and_clones() {
     let Some(runtime) = mono() else { return };
     runtime

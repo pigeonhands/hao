@@ -179,6 +179,36 @@ let runtime = Runtime::mono(&MonoOptions {
       Ok(false)
   }
   ```
+- Where native code does need an address, the object has to be held in place for as long as the
+  address is used. `ObjectHandle::pin` makes a pinning handle whose `address()` holds until it is
+  dropped; CoreCLR only pins objects with no references in them that way (strings, arrays of
+  primitives, boxed structs of primitives), and anything else is `Error::NotPinnable`.
+  `ObjectHandle::with_pinned_address` holds *any* object, a class instance included, for the
+  length of one closure.
+
+  ```rust
+  use hao_runtime::{ObjectHandle, Result, Runtime};
+
+  /// Copies `pixels` into the `byte[]` behind `buffer`, then bumps the `int Version` field of
+  /// the `Game.Texture` behind `texture`.
+  fn upload(
+      runtime: &Runtime,
+      buffer: &ObjectHandle,
+      texture: &ObjectHandle,
+      pixels: &[u8],
+  ) -> Result<()> {
+      let version = runtime.field_offset("Game", "Game.Texture", "Version")?;
+      let pinned = buffer.pin()?;
+      // A `byte[]` on 64-bit CoreCLR: the first element is 16 bytes in.
+      let first_element = (pinned.address() + 16) as *mut u8;
+      // SAFETY: the array holds at least `pixels.len()` bytes and stays where it is while
+      // `pinned` lives; the texture stays where it is while the closure runs.
+      unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), first_element, pixels.len()) };
+      texture.with_pinned_address(|address| unsafe {
+          *((address + version) as *mut i32) += 1;
+      })
+  }
+  ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
   gets the arguments (the instance first for instance methods) and an `Original` for calling the
@@ -373,6 +403,8 @@ operation.
 | `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
 | `ObjectHandle::read_object_field`, `write_object_field` | yes, inside managed code; the store is a managed reference store | yes, on the attached thread; the store is `mono_gc_wbarrier_set_field`, unsupported on a Mono that does not export it |
 | `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
+| `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
+| `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_with_handles`, `warm_handle_call` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported; `warm_handle_call` does nothing |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |

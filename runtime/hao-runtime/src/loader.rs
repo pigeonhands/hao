@@ -27,6 +27,7 @@ use crate::error::{Error, Result};
 
 pub(crate) mod handle_call_helper;
 pub(crate) mod object_helpers;
+pub(crate) mod pin_helpers;
 
 const LOADER: &str = "Hao.Loader";
 
@@ -629,6 +630,8 @@ pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: us
 /// - `ReadObjectField`, `WriteObjectField`, `SameObject`, `EnumerateHandles` —
 ///   what a handle's object holds, read, written, compared and walked (see
 ///   [`object_helpers`]).
+/// - `PinObject`, `PinDuring` — a pinning `GCHandle`, and a native callback
+///   made while the object is held by a pinned local (see [`pin_helpers`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -1039,6 +1042,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             })),
         );
         object_helpers::add_object_helpers(&mut module, &loader, &thrown)?;
+        pin_helpers::add_pin_helpers(&mut module, &loader, &thrown)?;
         add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;
         module.write()
     };

@@ -79,11 +79,11 @@ impl CoreClr {
     }
 
     /// JIT-compiles and caches the loader's `Coop*` helpers, `FreeHandle`,
-    /// `Identity` and the object helpers, so
+    /// `Identity`, the object helpers and the pinning helpers, so
     /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float),
     /// [`try_call_void_with_float`](Self::try_call_void_with_float), the
-    /// handle and string calls and the operations on a handle's object work
-    /// from a cooperative-mode thread.
+    /// handle and string calls, the operations on a handle's object and
+    /// pinning work from a cooperative-mode thread.
     /// Resolution goes through the `[UnmanagedCallersOnly]` loader helpers, so
     /// this MUST be called off such a thread (e.g. at init, like
     /// [`warm_enumerate`](Self::warm_enumerate)). Idempotent.
@@ -105,7 +105,8 @@ impl CoreClr {
         }
         self.free_handle_entry()?;
         self.identity_entry()?;
-        self.object_helpers().map(drop)
+        self.object_helpers()?;
+        self.pin_helpers().map(drop)
     }
 
     /// The invoke helper for the calling thread's GC mode: the

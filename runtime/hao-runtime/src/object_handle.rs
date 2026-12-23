@@ -65,12 +65,19 @@
 //! [`ObjectHandle::enumerate_objects`] for the elements of a collection and
 //! [`ObjectHandle::is_same_object`] for identity.
 //!
+//! Where native code does need an address, [`ObjectHandle::pin`] and
+//! [`ObjectHandle::with_pinned_address`] hold the object in place for as long
+//! as it is used (see [`pinned`]).
+//!
 //! On CoreCLR a thread in cooperative mode (see [`gc_mode`](crate::gc_mode))
 //! can make these calls once [`Runtime::warm_try_call`] has run.
 
 use crate::{Result, Runtime};
 
 pub mod contents;
+pub mod pinned;
+
+pub use pinned::PinnedObjectHandle;
 
 /// An owned GC handle to a managed object, or to nothing (`null`). The object
 /// stays alive, and the handle keeps naming it wherever the collector moves

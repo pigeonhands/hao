@@ -13,6 +13,7 @@ mod lookup;
 mod method_cache;
 mod object_access;
 mod objects;
+mod pinning;
 
 use std::{
     ffi::c_void,
@@ -195,6 +196,8 @@ pub(crate) struct CoreClr {
     identity: OnceLock<usize>,
     // The loader's object helpers, JIT-compiled and cached on first use.
     object_helpers: OnceLock<object_access::ObjectHelperEntries>,
+    // The loader's pinning helpers, JIT-compiled and cached on first use.
+    pin_helpers: OnceLock<pinning::PinHelperEntries>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once.
     methods: MethodCache,
@@ -227,6 +230,7 @@ impl CoreClr {
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
             object_helpers: OnceLock::new(),
+            pin_helpers: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -265,6 +269,7 @@ impl CoreClr {
             free_handle: OnceLock::new(),
             identity: OnceLock::new(),
             object_helpers: OnceLock::new(),
+            pin_helpers: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -734,6 +739,19 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn is_same_object(&self, first: isize, second: isize) -> Result<bool> {
         CoreClr::is_same_object(self, first, second)
+    }
+
+    fn pin_object(&self, handle: isize) -> Result<(isize, usize)> {
+        CoreClr::pin_object(self, handle)
+    }
+
+    unsafe fn with_pinned_object(
+        &self,
+        handle: isize,
+        callback: unsafe extern "C" fn(*mut c_void, usize),
+        context: *mut c_void,
+    ) -> Result<()> {
+        unsafe { CoreClr::with_pinned_object(self, handle, callback, context) }
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {
