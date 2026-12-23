@@ -133,6 +133,10 @@ pub struct Il2Cpp {
     /// `MethodInfo*` by metadata token, per `Il2CppImage*`, filled the first
     /// time [`Il2Cpp::method`] looks in an image.
     methods_by_token: Mutex<HashMap<usize, HashMap<u32, usize>>>,
+    /// Whether `il2cpp_runtime_invoke` takes a value type's `this` in its
+    /// box, once [`Method::invoke_values`] found out.
+    #[cfg(target_arch = "x86_64")]
+    invokes_values_in_their_box: OnceLock<bool>,
 }
 
 fn cstring(value: &str) -> Result<CString> {
@@ -153,6 +157,8 @@ impl Il2Cpp {
             api,
             library,
             methods_by_token: Mutex::new(HashMap::new()),
+            #[cfg(target_arch = "x86_64")]
+            invokes_values_in_their_box: OnceLock::new(),
         }
     }
 
@@ -839,11 +845,13 @@ impl Method {
     /// `args` is a pointer to the argument value (for value types) or the
     /// object pointer itself (for reference types). Giving a different
     /// number of them than the method has parameters is an
-    /// [`Error::Signature`].
+    /// [`Error::Signature`]. [`Method::invoke_values`] takes values and
+    /// checks them.
     ///
     /// # Safety
     /// `this` must be an instance of the method's class (null for a static
-    /// method), and each of `args` what the parameter in its place takes.
+    /// method; for a value type's method, what this version of the runtime
+    /// takes: the boxed value or its address), and each of `args` what the parameter in its place takes.
     pub unsafe fn runtime_invoke(&self, this: Object, args: &mut [Ptr]) -> Result<Object> {
         if args.len() != self.parameter_count() as usize {
             return Err(Error::Signature(format!(
@@ -909,7 +917,8 @@ impl MethodHook {
 
 #[cfg(target_arch = "x86_64")]
 pub use typed::{
-    native_abi_flavor, NativeArgument, NativeKind, NativeReturn, ValueField, ValueLayout,
+    native_abi_flavor, InvokeValue, NativeArgument, NativeKind, NativeReturn, ValueField,
+    ValueLayout,
 };
 pub use typed::{ElementType, VoidBlockHook};
 #[cfg(target_arch = "x86_64")]

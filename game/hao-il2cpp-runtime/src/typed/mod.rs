@@ -8,6 +8,8 @@ mod field_values;
 #[cfg(target_arch = "x86_64")]
 mod generic;
 mod hook;
+#[cfg(target_arch = "x86_64")]
+mod invoke_values;
 mod method;
 #[cfg(target_arch = "x86_64")]
 mod native_arguments;
@@ -28,6 +30,8 @@ pub use generic::{GenericHookMeta, GenericParam, ParamSlot};
 pub(crate) use hook::code_address;
 use hook::{hook_state, install_with_state};
 pub use hook::{HookCallback, MethodArgs, Original, Signature, ValueCheck};
+#[cfg(target_arch = "x86_64")]
+pub use invoke_values::InvokeValue;
 #[cfg(target_arch = "x86_64")]
 pub use native_arguments::{NativeArgument, NativeKind, NativeReturn};
 #[cfg(target_arch = "x86_64")]

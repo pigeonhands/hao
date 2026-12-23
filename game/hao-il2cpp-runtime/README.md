@@ -90,6 +90,29 @@ unsafe fn print_fields(class: Class, object: Object) -> Result<()> {
 }
 ```
 
+`Method::invoke_values` does the same for a call: each argument is an `InvokeValue`, a
+`native::Value` or an `Object`, checked against its parameter before the method runs. A `ref`
+parameter takes the address of a variable, and a managed exception comes back as an error:
+
+```rust,no_run
+use hao_il2cpp_runtime::{InvokeValue, Method, Object, Result};
+use native::Value;
+
+/// Calls an instance method that takes numbers, whatever their types are.
+///
+/// # Safety
+/// `this` must be an instance of the method's class.
+unsafe fn call_with_numbers(method: Method, this: Object, numbers: &[f64]) -> Result<InvokeValue> {
+    let types = method.native_arguments()?.into_iter().skip(1); // `this` comes first
+    let arguments: Vec<InvokeValue> = types
+        .zip(numbers)
+        .filter_map(|(argument, &number)| Value::from_float(&argument.native_type, number))
+        .map(InvokeValue::from)
+        .collect();
+    unsafe { method.invoke_values(Some(this), &arguments) }
+}
+```
+
 A method's signature is also available in parts, not only as the string: `Method::name`,
 `is_instance`, `return_type_name`, and `parameters` (each a `Parameter` with its `name` and
 `type_name`, or `parameter_type_name(i)` / `parameter_name(i)`). `signature` is built from these.
@@ -209,4 +232,4 @@ exports. The `reflect` feature adds facet reflection roots, as in [hao](../hao#r
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-runtime` loads the game's Il2Cpp runtime
 into the test process, hooks `String.Concat` and `Int32.Parse` with raw and typed hooks, reads
 static fields, arrays and the class hierarchy, and checks Unity struct and enum types; another test
-reads and writes fields of every kind. Without the variable those tests skip; the others hook functions of the test process itself.
+reads and writes fields of every kind and calls methods with values of every kind. Without the variable those tests skip; the others hook functions of the test process itself.

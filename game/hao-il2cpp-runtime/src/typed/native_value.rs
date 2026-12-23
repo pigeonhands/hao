@@ -92,6 +92,16 @@ impl ValueStorage {
         size.div_ceil(size_of::<u128>()).max(1)
     }
 
+    /// Adds `value` and gives how many bytes into the storage it is. What
+    /// was there may move.
+    pub(super) fn push(&mut self, value: &Value) -> usize {
+        let start = self.0.len();
+        self.0.resize(start + Self::words(value.ty().size()), 0);
+        // SAFETY: the words just added have room for the value.
+        unsafe { value.write_to(self.0.as_mut_ptr().add(start).cast()) };
+        start * size_of::<u128>()
+    }
+
     /// The address of the first value.
     pub(super) fn address(&mut self) -> *mut c_void {
         self.0.as_mut_ptr().cast()

@@ -6,7 +6,7 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use hao_il2cpp_runtime::{Class, Error, Il2Cpp, NativeKind, Object};
+use hao_il2cpp_runtime::{Class, Error, Il2Cpp, InvokeValue, NativeKind, Object};
 use native::{StructValue, Type, Value};
 
 #[test]
@@ -24,6 +24,7 @@ fn values_of_any_type() {
     il2cpp.init_standalone(&data_dir).unwrap();
 
     fields(il2cpp);
+    calls(il2cpp);
 }
 
 /// A class of the core library's `System`.
@@ -108,5 +109,106 @@ fn fields(il2cpp: &'static Il2Cpp) {
         let stored = unsafe { pointer.read_value(None) }.unwrap();
         unsafe { pointer.write_value(None, &before) }.unwrap();
         assert_eq!(stored, address);
+    }
+}
+
+fn calls(il2cpp: &'static Il2Cpp) {
+    let native = |result: hao_il2cpp_runtime::Result<InvokeValue>| match result.unwrap() {
+        InvokeValue::Native(value) => value,
+        InvokeValue::Object(object) => panic!("an object: {object:?}"),
+    };
+
+    // Structs of 16 bytes in and out: 2 + 40 as decimals, whose low 32 bits
+    // of the number follow the flags and the high bits.
+    let decimal = system(il2cpp, "Decimal");
+    let to_decimal = system(il2cpp, "Convert")
+        .methods()
+        .find(|m| m.signature() == "static System.Decimal ToDecimal(System.Int32)")
+        .unwrap();
+    let to_int32 = system(il2cpp, "Convert")
+        .methods()
+        .find(|m| m.signature() == "static System.Int32 ToInt32(System.Decimal)")
+        .unwrap();
+    let as_decimal = |number: i32| {
+        native(unsafe { to_decimal.invoke_values(None, &[Value::I32(number).into()]) })
+    };
+    let add = decimal.method("Add", 2).unwrap();
+    let sum =
+        native(unsafe { add.invoke_values(None, &[as_decimal(2).into(), as_decimal(40).into()]) });
+    assert_eq!(sum.ty().size(), 16);
+    let sum = native(unsafe { to_int32.invoke_values(None, &[sum.into()]) });
+    assert_eq!(sum, Value::I32(42));
+
+    // An object and a variable the method fills in.
+    let int32 = system(il2cpp, "Int32");
+    let try_parse = int32
+        .methods()
+        .find(|m| m.signature() == "static System.Boolean TryParse(System.String, System.Int32&)")
+        .unwrap();
+    let mut parsed = 0i32;
+    let arguments = [
+        il2cpp.string("1234").unwrap().0.into(),
+        Value::from(&raw mut parsed).into(),
+    ];
+    let succeeded = native(unsafe { try_parse.invoke_values(None, &arguments) });
+    assert_eq!((succeeded, parsed), (Value::U8(1), 1234));
+
+    // A pointer.
+    let text: Vec<u16> = "five!\0".encode_utf16().collect();
+    if let Ok(length) = system(il2cpp, "String").method("wcslen", 1) {
+        let length =
+            native(unsafe { length.invoke_values(None, &[Value::from(text.as_ptr()).into()]) });
+        assert_eq!(length, Value::I32(5));
+    }
+
+    // Methods of a value type, on a value in its box.
+    let boxed = int32.new_object();
+    unsafe { hao_il2cpp_runtime::write_field(boxed, 2 * size_of::<usize>(), -31i32) };
+    let to_string = int32.method("ToString", 0).unwrap();
+    let text = unsafe { to_string.invoke_values(Some(boxed), &[]) }.unwrap();
+    let InvokeValue::Object(text) = text else {
+        panic!("{text:?}");
+    };
+    assert_eq!(unsafe { il2cpp.read_string(text) }.as_deref(), Some("-31"));
+    // One that returns a pointer.
+    let handle = system(il2cpp, "IntPtr").new_object();
+    unsafe { hao_il2cpp_runtime::write_field(handle, 2 * size_of::<usize>(), 0x1234_5670usize) };
+    let to_pointer = system(il2cpp, "IntPtr").method("ToPointer", 0);
+    if let Ok(to_pointer) = to_pointer {
+        let pointer = native(unsafe { to_pointer.invoke_values(Some(handle), &[]) });
+        assert_eq!(pointer, Value::Ptr(0x1234_5670 as *mut _));
+    }
+
+    // An exception comes back as an error.
+    let parse = int32.method("Parse", 1).unwrap();
+    let word = il2cpp.string("a word").unwrap().0;
+    assert!(matches!(
+        unsafe { parse.invoke_values(None, &[word.into()]) },
+        Err(Error::Exception(_))
+    ));
+
+    // Nullable structs in and out.
+    let math = il2cpp.class("Newtonsoft.Json", "Newtonsoft.Json.Utilities", "MathUtils");
+    if let Ok(min) = math.and_then(|math| math.method("Min", 2)) {
+        let nullable = |number: Option<i32>| {
+            let Type::Struct(native_type) = min.native_return().unwrap().native_type else {
+                panic!("a Nullable<int> is a struct");
+            };
+            let mut value = StructValue::zeroed(native_type);
+            if let Some(number) = number {
+                value.set_field(0, Value::U8(1)).unwrap();
+                value.set_field(1, Value::I32(number)).unwrap();
+            }
+            Value::from(value)
+        };
+        for (left, right, least) in [
+            (Some(5), Some(3), Some(3)),
+            (Some(5), None, Some(5)),
+            (None, None, None),
+        ] {
+            let arguments = [nullable(left).into(), nullable(right).into()];
+            let result = native(unsafe { min.invoke_values(None, &arguments) });
+            assert_eq!(result, nullable(least));
+        }
     }
 }

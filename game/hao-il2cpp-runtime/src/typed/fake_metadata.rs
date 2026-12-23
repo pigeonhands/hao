@@ -41,7 +41,10 @@ pub(crate) struct FakeField {
 }
 
 /// Behind a `MethodInfo*`.
+#[repr(C)]
 pub(crate) struct FakeMethod {
+    /// Comes first, as in the runtime's own. Not to be called.
+    pub(crate) code: Ptr,
     pub(crate) is_instance: bool,
     pub(crate) parameters: Vec<*const FakeType>,
     /// The type whose class declares the method, if that matters.
@@ -345,6 +348,7 @@ pub(crate) fn method_of(
     Method {
         il2cpp: il2cpp(),
         ptr: (leak(FakeMethod {
+            code: std::ptr::NonNull::dangling().as_ptr(),
             is_instance,
             parameters: parameters.to_vec(),
             declaring_type,
