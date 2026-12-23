@@ -23,12 +23,18 @@
 //! Underneath, [`Metadata`] reads `global-metadata.dat`, [`Binary`] reads the
 //! `Il2CppType` table from the game binary, and [`generate()`] builds the
 //! declaration assemblies.
+//!
+//! With the `test-fixtures` feature, `fixtures::GameFixture` builds a small
+//! game in code, for tests of code that reads one.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 pub mod binary;
 mod error;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "test-fixtures")))]
+pub mod fixtures;
 pub mod game;
 pub mod generate;
 mod image_bytes;
@@ -36,7 +42,7 @@ mod image_index;
 pub mod metadata;
 #[cfg(feature = "reflect")]
 pub mod reflect;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 mod test_support;
 
 pub use binary::{Binary, LoadedImage};

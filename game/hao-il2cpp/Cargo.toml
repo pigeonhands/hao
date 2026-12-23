@@ -18,6 +18,12 @@ facet = { workspace = true, optional = true }
 
 [features]
 reflect = ["dep:facet", "hao/reflect"]
+# `fixtures::GameFixture`: a small game built in code, for tests.
+test-fixtures = []
+
+[dev-dependencies]
+# The crate's own tests and doctests use its fixtures.
+hao-il2cpp = { path = ".", features = ["test-fixtures"] }
 
 [package.metadata.docs.rs]
 all-features = true

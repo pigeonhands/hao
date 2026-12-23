@@ -1,4 +1,5 @@
-//! Builds `global-metadata.dat` bytes in code for tests.
+//! Builds `global-metadata.dat` bytes in code, for tests and for
+//! [`fixtures`](crate::fixtures).
 
 use crate::metadata::{section_names, SANITY};
 
@@ -53,6 +54,7 @@ pub(crate) fn words(values: &[u32]) -> Vec<u8> {
 }
 
 /// A v29 `Il2CppTypeDefinition` (88 bytes) with no members.
+#[cfg(test)]
 pub(crate) fn v29_type_definition(
     name_index: u32,
     nested_types_start: i32,
@@ -77,6 +79,7 @@ pub(crate) fn v29_type_definition(
 }
 
 /// A v29 `Il2CppImageDefinition` (40 bytes).
+#[cfg(test)]
 pub(crate) fn v29_image(
     name_index: u32,
     assembly_index: i32,
@@ -98,6 +101,7 @@ pub(crate) fn v29_image(
 }
 
 /// A v29 `Il2CppAssemblyDefinition` (64 bytes).
+#[cfg(test)]
 pub(crate) fn v29_assembly(image_index: i32, name_index: u32) -> Vec<u8> {
     let mut record = words(&[image_index as u32, 0, 0, 0, name_index, 0, 0, 0, 0, 0]);
     record.extend(words(&[1, 0, 0, 0]));

@@ -99,12 +99,49 @@ The API docs are on [docs.rs](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/). St
 | [`generate`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/generate/index.html) | declaration assemblies (dummy DLLs) from the metadata |
 | [`metadata`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/metadata/index.html) | `global-metadata.dat`, as raw IL2CPP structures |
 | [`binary`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/binary/index.html) | the game binary's registration tables |
+| [`fixtures`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/fixtures/index.html) | a small game built in code, for tests (the `test-fixtures` feature) |
 
 The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
 
+## A game for your tests
+
+Code that reads a game can be tested without one. With the `test-fixtures` feature,
+`fixtures::GameFixture` describes a game's types, fields and methods in code and makes the
+contents of its `global-metadata.dat` (v29) and `GameAssembly.so`, which the usual entry points
+read:
+
+```toml
+[dev-dependencies]
+hao-il2cpp = { version = "0.0.20", features = ["test-fixtures"] }
+```
+
+```rust
+use hao::dotnet::{md::streams::tables_stream::MethodFlags, signature::PrimitiveType};
+use hao_il2cpp::{
+    fixtures::{FixtureType, GameFixture},
+    Game,
+};
+
+fn main() -> Result<(), hao_il2cpp::Error> {
+    let mut fixture = GameFixture::new("Game.dll");
+    let player = fixture.add_class("Game", "Player");
+    let int = FixtureType::Primitive(PrimitiveType::I4);
+    fixture.add_method(player, "Heal", MethodFlags::Public, int.clone(), &[("amount", int)]);
+
+    let game = Game::from_bytes(fixture.metadata_bytes(), &fixture.binary_bytes())?;
+    let heal = game.find_type("Game.Player").unwrap().find_method("Heal").unwrap();
+    assert_eq!(heal.to_string(), "int Heal(int amount)");
+    assert!(heal.code_address().is_some());
+    Ok(())
+}
+```
+
+`GameFixture::write_to` lays the same two files out as a game folder for `Game::open`.
+
 ## Tests
 
-The tests need a real game, which you point them at:
+Most of the tests need a real game, which you point them at (the rest read a game built in
+code, see above):
 
 ```sh
 HAO_IL2CPP_GAME=/path/to/game cargo test --release -p hao-il2cpp
