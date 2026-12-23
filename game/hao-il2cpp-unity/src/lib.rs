@@ -52,9 +52,9 @@ pub mod egui {
     pub use ::egui::*;
 }
 #[cfg(feature = "egui")]
-mod egui_backend;
+mod egui_atlas;
 #[cfg(feature = "egui")]
-mod egui_mesh;
+mod egui_backend;
 pub mod gl;
 mod lifecycle;
 mod lookup_cache;

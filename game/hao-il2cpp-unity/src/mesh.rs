@@ -29,6 +29,11 @@
 //!
 //! (Objects kept between frames, as the two above are, need a
 //! [`GcHandle`](crate::runtime::GcHandle) to stay alive.)
+//!
+//! `Graphics.DrawMeshNow` doesn't work from every camera's callback: in a game
+//! that renders a second camera before its main one, drawing from that camera
+//! gave nothing, with no error, where [`gl`](crate::gl) drew. The egui overlay
+//! uses `gl` for that reason. Check what you draw in the game you draw it in.
 
 use std::sync::OnceLock;
 
@@ -134,12 +139,5 @@ impl Mesh {
 /// Resolves the bindings a mesh is drawn with, for
 /// [`check_bindings`](crate::check_bindings).
 pub(crate) fn check(out: &mut Vec<(String, hao_il2cpp_runtime::Error)>) {
-    graphics_bindings_check(out);
-}
-
-/// Resolves every binding that filling and drawing a mesh takes.
-#[cfg(feature = "egui")]
-pub(crate) fn check_drawing(out: &mut Vec<(String, hao_il2cpp_runtime::Error)>) {
-    crate::objects::mesh_bindings_check(out);
     graphics_bindings_check(out);
 }

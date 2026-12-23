@@ -37,9 +37,8 @@ text built on it.)
 
 For a full UI, enable the `egui` feature and call `egui::on_egui(|ctx| { … })`: it renders an
 [egui](https://github.com/emilk/egui) interface onto an `OverlaySurface`, above the game's own UI
-and taking mouse input. Its triangles are drawn as meshes (`Mesh` + `Graphics.DrawMeshNow`), one
-per run that shares a texture, and font atlas changes are written a block at a time; a game built
-without those methods gets the triangles a vertex at a time through `gl`. See
+and taking mouse input. Its triangles are emitted with `gl`, and font atlas changes are written a
+block at a time, or as the whole atlas in a game built without `Texture2D.SetPixels`. See
 `examples/egui_demo.rs`.
 
 Each Unity method is looked up the first time it's used and checked against the game's real
