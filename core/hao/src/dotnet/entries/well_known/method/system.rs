@@ -130,6 +130,8 @@ pub enum TypeMethod {
     GetIsPrimitive,
     #[sig(instance "get_IsLayoutSequential" () -> bool)]
     GetIsLayoutSequential,
+    #[sig(instance "get_IsExplicitLayout" () -> bool)]
+    GetIsExplicitLayout,
     /// .NET 8 and later: whether the type is a function pointer (`delegate*`).
     #[sig(virtual "get_IsFunctionPointer" () -> bool)]
     GetIsFunctionPointer,

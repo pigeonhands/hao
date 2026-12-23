@@ -52,7 +52,7 @@ use native::{DataModel, Signature, Struct, StructBuilder, Type};
 use crate::{backend::RuntimeBackend, Error, Result, Runtime};
 
 /// How deep structs may nest in one another before a cycle is assumed.
-const MAX_NESTING: usize = 32;
+pub(crate) const MAX_NESTING: usize = 32;
 
 /// The runtime's own identity of a struct type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +65,13 @@ pub(crate) enum DescribedType {
     Void,
     /// A reference to an object.
     Object,
-    /// A `ref`, a pointer or a function pointer.
-    Address,
-    /// A primitive, or an enum of that underlying type.
+    /// A `ref`, which the collector keeps up to date.
+    ByRef,
+    /// A pointer or a function pointer.
+    Pointer,
+    /// A `bool`, one byte.
+    Boolean,
+    /// Another primitive, or an enum of that underlying type.
     Primitive(Type),
     /// A struct by value.
     Struct(StructHandle),
@@ -79,6 +83,10 @@ pub(crate) enum DescribedType {
 #[derive(Debug)]
 pub(crate) struct DescribedMethod {
     pub(crate) is_static: bool,
+    /// For an instance method, whether `this` is a `ref` to a struct and not
+    /// an object. Only CoreCLR says: `false` on Mono.
+    #[cfg_attr(not(feature = "coreclr"), allow(dead_code))]
+    pub(crate) is_of_a_struct: bool,
     /// Without `this`.
     pub(crate) parameters: Vec<DescribedType>,
     pub(crate) returns: DescribedType,
@@ -113,11 +121,22 @@ impl StructSize {
     }
 }
 
+/// How a struct was declared to be laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayoutKind {
+    Sequential,
+    Explicit,
+    Auto,
+}
+
 /// A struct's layout, as the runtime has it.
 #[derive(Debug)]
 pub(crate) struct DescribedStruct {
     /// Namespace and name, without type arguments.
     pub(crate) name: String,
+    /// `None` on Mono, which isn't asked.
+    #[cfg_attr(not(feature = "coreclr"), allow(dead_code))]
+    pub(crate) declared: Option<LayoutKind>,
     pub(crate) size: StructSize,
     /// Each instance field's offset and type, in declared order.
     pub(crate) fields: Vec<(usize, DescribedType)>,
@@ -181,7 +200,11 @@ fn not_native(type_name: &str, reason: &str) -> Error {
     Error::Other(format!("`{type_name}` has no native type: {reason}"))
 }
 
-fn signature_of(backend: &dyn RuntimeBackend, method: &DescribedMethod) -> Result<Signature> {
+/// The native signature of `method`.
+pub(crate) fn signature_of(
+    backend: &dyn RuntimeBackend,
+    method: &DescribedMethod,
+) -> Result<Signature> {
     let mut arguments = Vec::with_capacity(method.parameters.len() + 1);
     if !method.is_static {
         arguments.push(Type::Pointer);
@@ -206,10 +229,16 @@ fn signature_of(backend: &dyn RuntimeBackend, method: &DescribedMethod) -> Resul
     Ok(signature)
 }
 
-fn native_type(backend: &dyn RuntimeBackend, ty: &DescribedType, depth: usize) -> Result<Type> {
+/// The native type of `ty`, a struct nested in `depth` others.
+pub(crate) fn native_type(
+    backend: &dyn RuntimeBackend,
+    ty: &DescribedType,
+    depth: usize,
+) -> Result<Type> {
     match ty {
         DescribedType::Void => Ok(Type::Void),
-        DescribedType::Object | DescribedType::Address => Ok(Type::Pointer),
+        DescribedType::Object | DescribedType::ByRef | DescribedType::Pointer => Ok(Type::Pointer),
+        DescribedType::Boolean => Ok(Type::U8),
         DescribedType::Primitive(primitive) => Ok(primitive.clone()),
         DescribedType::NotNative { type_name, reason } => Err(not_native(type_name, reason)),
         DescribedType::Struct(handle) => {

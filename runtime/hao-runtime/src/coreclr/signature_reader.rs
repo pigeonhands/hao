@@ -11,8 +11,8 @@
 use std::ffi::c_void;
 
 use hao::prelude::well_known::{
-    BindingFlags, FieldInfoMethod, ListTMethod, MarshalMethod, MethodBaseMethod, MethodInfoMethod,
-    ParameterInfoMethod, RuntimeFieldHandleMethod, RuntimeMethodHandleMethod,
+    BindingFlags, FieldInfoMethod, ListTMethod, MarshalMethod, MemberInfoMethod, MethodBaseMethod,
+    MethodInfoMethod, ParameterInfoMethod, RuntimeFieldHandleMethod, RuntimeMethodHandleMethod,
     RuntimeTypeHandleMethod, StringMethod, SystemCollectionsGenericType, SystemReflectionType,
     SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
@@ -23,7 +23,7 @@ use super::{fields::FieldDescriptor, read_cotask_utf16, CharT, CoreClr};
 use crate::error::{Error, Result};
 use crate::hook::method_of_code;
 use crate::native_signature::{
-    DescribedMethod, DescribedStruct, DescribedType, StructHandle, StructSize,
+    DescribedMethod, DescribedStruct, DescribedType, LayoutKind, StructHandle, StructSize,
 };
 
 const ASSEMBLY: &str = "Hao.SignatureReader";
@@ -38,9 +38,13 @@ const FIELD_FLAGS: i32 = BindingFlags::INSTANCE
 /// null when it threw.
 type DescribeHandle = unsafe extern "system" fn(usize) -> *mut CharT;
 
+/// As [`DescribeHandle`], taking a method's handle and that of the type
+/// declaring it, or 0.
+type DescribeMethodHandle = unsafe extern "system" fn(usize, usize) -> *mut CharT;
+
 /// The helper's entry points, loaded by the first signature asked for.
 pub(super) struct SignatureReader {
-    describe_method: DescribeHandle,
+    describe_method: DescribeMethodHandle,
     describe_struct: DescribeHandle,
 }
 
@@ -55,19 +59,22 @@ impl CoreClr {
             return Ok(reader);
         }
         self.load_assembly_bytes(&assembly(self.major())?)?;
-        let entry = |name| {
-            let entry = self.function_pointer(ASSEMBLY, CLASS, name)?;
-            // SAFETY: the type is both methods' signature.
-            Ok::<_, Error>(unsafe { std::mem::transmute::<*const c_void, DescribeHandle>(entry) })
-        };
-        let reader = SignatureReader {
-            describe_method: entry("DescribeMethod")?,
-            describe_struct: entry("DescribeStruct")?,
+        let entry = |name| self.function_pointer(ASSEMBLY, CLASS, name);
+        // SAFETY: the types are these methods' signatures.
+        let reader = unsafe {
+            SignatureReader {
+                describe_method: std::mem::transmute::<*const c_void, DescribeMethodHandle>(entry(
+                    "DescribeMethod",
+                )?),
+                describe_struct: std::mem::transmute::<*const c_void, DescribeHandle>(entry(
+                    "DescribeStruct",
+                )?),
+            }
         };
         Ok(self.signature_reader.get_or_init(|| reader))
     }
 
-    pub(super) fn describe_method_of_code(&self, code: usize) -> Result<DescribedMethod> {
+    pub(crate) fn describe_method_of_code(&self, code: usize) -> Result<DescribedMethod> {
         let method = method_of_code(self, code).or_else(|error| {
             // An entry point, which is a stub in front of the code.
             // SAFETY: the reads are checked.
@@ -77,11 +84,28 @@ impl CoreClr {
             }
         })?;
         // SAFETY: the handle of a method with code.
-        let text = unsafe { (self.signature_reader()?.describe_method)(method) };
-        if text.is_null() {
-            return Err(Error::Other(format!(
+        unsafe { self.describe_method(method, 0) }?.ok_or_else(|| {
+            Error::Other(format!(
                 "the runtime can't describe the method with code at {code:#x}: it is one of a generic type, or was generated at run time"
-            )));
+            ))
+        })
+    }
+
+    /// The method with the handle `method`. One of a generic type is only
+    /// described with `declaring_type`, that type's handle (or 0): `None`
+    /// when the runtime can't describe the method.
+    ///
+    /// # Safety
+    /// The handles are ones the runtime gave, of a method and its type.
+    pub(crate) unsafe fn describe_method(
+        &self,
+        method: usize,
+        declaring_type: usize,
+    ) -> Result<Option<DescribedMethod>> {
+        // SAFETY: the caller's contract.
+        let text = unsafe { (self.signature_reader()?.describe_method)(method, declaring_type) };
+        if text.is_null() {
+            return Ok(None);
         }
         let text = read_cotask_utf16(text);
         let mut lines = text.split('\n');
@@ -89,6 +113,12 @@ impl CoreClr {
         if next(&mut lines)? == "generic" {
             return Err(Error::Other(
                 "a generic method's compiled code can take a hidden argument for its type arguments".into(),
+            ));
+        }
+        let is_of_a_struct = next(&mut lines)? == "struct";
+        if next(&mut lines)? == "generic" && (is_static || is_of_a_struct) {
+            return Err(Error::Other(
+                "a static or struct method of a generic type can take a hidden argument for the type arguments".into(),
             ));
         }
         let returns = parse_type(&mut lines)?;
@@ -99,13 +129,14 @@ impl CoreClr {
         while lines.clone().next().is_some() {
             parameters.push(parse_type(&mut lines)?);
         }
-        Ok(DescribedMethod {
+        Ok(Some(DescribedMethod {
             is_static,
+            is_of_a_struct,
             parameters,
             returns,
             returned_ref,
             first_object_before_hidden_return: false,
-        })
+        }))
     }
 
     pub(super) fn describe_struct(&self, structure: StructHandle) -> Result<DescribedStruct> {
@@ -125,6 +156,11 @@ impl CoreClr {
         } else {
             format!("{namespace}.{name}")
         };
+        let declared = match next(&mut lines)? {
+            "sequential" => LayoutKind::Sequential,
+            "explicit" => LayoutKind::Explicit,
+            _ => LayoutKind::Auto,
+        };
         let size = match parse_handle(next(&mut lines)?)? {
             // SAFETY (both): the type's handle and that of an array of it.
             0 => StructSize::RoundedUpTo8(unsafe { rounded_struct_size(structure.0) }),
@@ -140,7 +176,12 @@ impl CoreClr {
             })?;
             fields.push((offset, parse_type(&mut lines)?));
         }
-        Ok(DescribedStruct { name, size, fields })
+        Ok(DescribedStruct {
+            name,
+            declared: Some(declared),
+            size,
+            fields,
+        })
     }
 }
 
@@ -179,11 +220,13 @@ fn parse_handle(text: &str) -> Result<usize> {
 fn parse_type(lines: &mut std::str::Split<'_, char>) -> Result<DescribedType> {
     let (passed, name, handle) = (next(lines)?, next(lines)?, next(lines)?);
     Ok(match passed {
-        "&" | "*" => DescribedType::Address,
+        "&" => DescribedType::ByRef,
+        "*" => DescribedType::Pointer,
         "object" => DescribedType::Object,
         "value" => match name {
             "System.Void" => DescribedType::Void,
-            "System.Boolean" | "System.Byte" => DescribedType::Primitive(NativeType::U8),
+            "System.Boolean" => DescribedType::Boolean,
+            "System.Byte" => DescribedType::Primitive(NativeType::U8),
             "System.SByte" => DescribedType::Primitive(NativeType::I8),
             "System.Char" | "System.UInt16" => DescribedType::Primitive(NativeType::U16),
             "System.Int16" => DescribedType::Primitive(NativeType::I16),
@@ -288,6 +331,10 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                         TypeMethod::GetFieldsBF,
                         TypeMethod::GetIsByRef,
                         TypeMethod::GetIsByRefLike,
+                        TypeMethod::GetIsValueType,
+                        TypeMethod::GetIsGenericType,
+                        TypeMethod::GetIsLayoutSequential,
+                        TypeMethod::GetIsExplicitLayout,
                         TypeMethod::GetElementType,
                         TypeMethod::MakeArrayType,
                         TypeMethod::GetTypeHandle,
@@ -298,6 +345,7 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                         MethodBaseMethod::GetParameters,
                         MethodBaseMethod::GetIsStatic,
                         MethodBaseMethod::GetIsGenericMethod,
+                        MemberInfoMethod::GetDeclaringType,
                     }
                     class SystemReflectionType::MethodInfo {
                         MethodInfoMethod::GetReturnType,
@@ -320,22 +368,30 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                     }
                     type_handle_value = RuntimeTypeHandleMethod::GetValue;
                     field_handle_value = RuntimeFieldHandleMethod::GetValue;
+                    method_of_type = MethodBaseMethod::GetMethodFromHandleGeneric;
                     method_handle_from = RuntimeMethodHandleMethod::FromIntPtr;
                     type_handle_from = RuntimeTypeHandleMethod::FromIntPtr;
                 }
 
-                // `static` or `instance`, `generic` or `plain`, the return
-                // type, `ref` and what the `ref` returned points to or
+                // `static` or `instance`, `generic` or `plain` for the method,
+                // `struct` or `class` and `generic` or `plain` for the type
+                // declaring it, the return type, `ref` and what the `ref` returned points to or
                 // `value`, and the parameters' types.
                 #[unmanaged_callers_only]
-                fn DescribeMethod(method_handle: nint) -> nint = managed {
+                fn DescribeMethod(method_handle: nint, declaring_handle: nint) -> nint = managed {
                     exception: exception.clone(),
                     methods { append: static types.Append.clone() },
                     result: nint = 0,
                     body {
                         let handle: RuntimeMethodHandle = method_handle_from(method_handle);
-                        // Throws for a method of a generic type.
-                        let method: MethodBase = MethodBase.GetMethodFromHandle(handle);
+                        let method: MethodBase = null;
+                        if declaring_handle {
+                            let declaring_type: RuntimeTypeHandle = type_handle_from(declaring_handle);
+                            method = method_of_type(handle, declaring_type);
+                        } else {
+                            // Throws for a method of a generic type.
+                            method = MethodBase.GetMethodFromHandle(handle);
+                        }
                         if !method { return; }
                         let lines: List<object> = new List<object>();
                         if method.GetIsStatic() {
@@ -344,6 +400,17 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                             lines.Add("instance");
                         }
                         if method.GetIsGenericMethod() {
+                            lines.Add("generic");
+                        } else {
+                            lines.Add("plain");
+                        }
+                        let declaring: Type = method.GetDeclaringType();
+                        if declaring.GetIsValueType() {
+                            lines.Add("struct");
+                        } else {
+                            lines.Add("class");
+                        }
+                        if declaring.GetIsGenericType() {
                             lines.Add("generic");
                         } else {
                             lines.Add("plain");
@@ -378,7 +445,8 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                     },
                 };
 
-                // The namespace, the name, the handle of an array of the
+                // The namespace, the name, `sequential`, `explicit` or `auto`,
+                // the handle of an array of the
                 // struct (0 for a `ref struct`, which there are none of), and
                 // each instance field's handle and type.
                 #[unmanaged_callers_only]
@@ -394,6 +462,15 @@ fn assembly(major: u16) -> Result<Vec<u8>> {
                         lines.Add(namespace);
                         let name: string = ty.GetName();
                         lines.Add(name);
+                        if ty.GetIsLayoutSequential() {
+                            lines.Add("sequential");
+                        } else {
+                            if ty.GetIsExplicitLayout() {
+                                lines.Add("explicit");
+                            } else {
+                                lines.Add("auto");
+                            }
+                        }
                         if ty.GetIsByRefLike() {
                             lines.Add("0");
                         } else {

@@ -366,7 +366,7 @@ pub(super) fn check_invoke(status: i32, thrown: Thrown) -> Result<()> {
 /// The type name and message of the exception an `Invoke*` helper caught:
 /// read from the description at `thrown`, which is freed here, or made from
 /// the `HResult` in `status` when the helper could not describe it.
-pub(super) fn describe_thrown(status: i32, thrown: Thrown) -> (String, String) {
+pub(crate) fn describe_thrown(status: i32, thrown: Thrown) -> (String, String) {
     if thrown.is_null() {
         return (String::new(), format!("HResult {:#010x}", status as u32));
     }

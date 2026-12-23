@@ -93,6 +93,7 @@ impl Mono {
         let returned_ref = (unsafe { (signatures.type_is_by_ref)(returned) } != 0)
             .then(|| self.described_value_type(signatures, returned));
         Ok(DescribedMethod {
+            is_of_a_struct: false,
             is_static: unsafe { (signatures.is_instance)(signature) } == 0,
             parameters,
             returns: self.described_type(signatures, returned),
@@ -136,6 +137,7 @@ impl Mono {
         }
         Ok(DescribedStruct {
             name,
+            declared: None,
             size: StructSize::Exactly(size),
             fields,
         })
@@ -144,7 +146,7 @@ impl Mono {
     fn described_type(&self, api: &SignatureApi, ty: Ptr) -> DescribedType {
         // SAFETY: the caller has the type from the runtime.
         if unsafe { (api.type_is_by_ref)(ty) } != 0 {
-            return DescribedType::Address;
+            return DescribedType::ByRef;
         }
         self.described_value_type(api, ty)
     }
@@ -161,7 +163,8 @@ impl Mono {
         let kind: c_int = unsafe { (api.type_kind)(ty) };
         DescribedType::Primitive(match kind {
             VOID => return DescribedType::Void,
-            BOOLEAN | U1 => Type::U8,
+            BOOLEAN => return DescribedType::Boolean,
+            U1 => Type::U8,
             I1 => Type::I8,
             CHAR | U2 => Type::U16,
             I2 => Type::I16,
@@ -174,7 +177,7 @@ impl Mono {
             R4 => Type::F32,
             R8 => Type::F64,
             STRING | CLASS | OBJECT | SZARRAY | ARRAY => return DescribedType::Object,
-            POINTER | FUNCTION_POINTER => return DescribedType::Address,
+            POINTER | FUNCTION_POINTER => return DescribedType::Pointer,
             VALUE_TYPE | GENERIC_INSTANCE => {
                 let class = unsafe { (api.class_of_type)(ty) };
                 if class.is_null() {

@@ -281,32 +281,8 @@ impl InvokeHelper {
                 |e| {
                     e.stloc(caught);
                     e.ldloc(caught).callvirt(thrown.hresult.clone()).stloc(code);
-                    e.try_catch(
-                        exception.clone(),
-                        |e| {
-                            if self.keeps_exception {
-                                e.ldarg(exception_arg).if_then(|e| {
-                                    e.ldarg(exception_arg)
-                                        .ldloc(caught)
-                                        .call(thrown.handle_alloc.clone())
-                                        .call(thrown.handle_to_int_ptr.clone())
-                                        .op(OpCode::Stind_I);
-                                });
-                            }
-                            e.ldarg(thrown_arg);
-                            e.ldloc(caught)
-                                .callvirt(thrown.get_type.clone())
-                                .callvirt(thrown.full_name.clone());
-                            e.ldstr("\n");
-                            e.ldloc(caught).callvirt(thrown.message.clone());
-                            e.call(thrown.concat.clone())
-                                .call(thrown.to_cotask.clone())
-                                .op(OpCode::Stind_I);
-                        },
-                        |e| {
-                            e.pop();
-                        },
-                    );
+                    let exception = self.keeps_exception.then_some(exception_arg);
+                    thrown.keep_and_describe(e, caught, exception, thrown_arg);
                 },
             );
             e.ldloc(code).ret();
@@ -317,19 +293,19 @@ impl InvokeHelper {
 /// What the `Invoke*` helpers call: to describe a caught exception, and to
 /// turn objects into `GCHandle`s and back.
 pub(crate) struct HelperImports {
-    exception: TypeDefOrRef,
+    pub(crate) exception: TypeDefOrRef,
     hresult: MemberToken,
     get_type: MemberToken,
     full_name: MemberToken,
     message: MemberToken,
     concat: MemberToken,
     to_cotask: MemberToken,
-    gchandle: TypeSig,
+    pub(crate) gchandle: TypeSig,
     handle_alloc: MemberToken,
     handle_to_int_ptr: MemberToken,
-    handle_from_int_ptr: MemberToken,
-    handle_target: MemberToken,
-    handle_free: MemberToken,
+    pub(crate) handle_from_int_ptr: MemberToken,
+    pub(crate) handle_target: MemberToken,
+    pub(crate) handle_free: MemberToken,
 }
 
 impl HelperImports {
@@ -372,6 +348,45 @@ impl HelperImports {
             concat: module.import_well_known_method(StringMethod::Concat3)?,
             to_cotask: module.import_well_known_method(MarshalMethod::StringToCoTaskMemUni)?,
         })
+    }
+
+    /// In a `catch`, with the exception in the local `caught`: writes a new
+    /// `GCHandle` to it where the argument `exception_arg` points, if there
+    /// is one and it is not null, and then its description where the
+    /// argument `thrown_arg` points. What either throws is dropped.
+    pub(crate) fn keep_and_describe(
+        &self,
+        e: &mut Emitter,
+        caught: u16,
+        exception_arg: Option<u16>,
+        thrown_arg: u16,
+    ) {
+        e.try_catch(
+            self.exception.clone(),
+            |e| {
+                if let Some(exception_arg) = exception_arg {
+                    e.ldarg(exception_arg).if_then(|e| {
+                        e.ldarg(exception_arg)
+                            .ldloc(caught)
+                            .call(self.handle_alloc.clone())
+                            .call(self.handle_to_int_ptr.clone())
+                            .op(OpCode::Stind_I);
+                    });
+                }
+                e.ldarg(thrown_arg);
+                e.ldloc(caught)
+                    .callvirt(self.get_type.clone())
+                    .callvirt(self.full_name.clone());
+                e.ldstr("\n");
+                e.ldloc(caught).callvirt(self.message.clone());
+                e.call(self.concat.clone())
+                    .call(self.to_cotask.clone())
+                    .op(OpCode::Stind_I);
+            },
+            |e| {
+                e.pop();
+            },
+        );
     }
 }
 

@@ -20,6 +20,8 @@
 //! a method that is *already compiled*, so it works on methods an app loaded
 //! itself.
 //!
+//! A hook made with another library, or with types known only as it runs, jumps
+//! to a [`managed_detour`](crate::Runtime::managed_detour) for the same safety.
 //! A hook made with another library, at the address of a method's code, needs
 //! [`Runtime::keep_compiled_code`](crate::Runtime::keep_compiled_code) to stay
 //! in use when the method is called often.
@@ -45,6 +47,7 @@ mod body;
 mod callback;
 mod describe;
 mod kept_code;
+pub mod managed_detour;
 mod recompilation;
 mod signature;
 mod stub;
@@ -54,6 +57,7 @@ use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 pub use callback::{HookCallback, Original};
 pub(crate) use kept_code::method_of_code;
 pub use kept_code::KeptCode;
+pub use managed_detour::{CallOutcome, HookedCall, ManagedDetour};
 
 use crate::{
     call::{CallArgs, ClrAbi, ClrValue},

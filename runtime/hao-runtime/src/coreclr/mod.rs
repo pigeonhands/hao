@@ -34,6 +34,7 @@ use native::Library;
 
 pub use host::CoreClrOptions;
 use host::{coreclr_name, CreateDelegate, Framework, Host};
+pub(crate) use invoke::describe_thrown;
 use method_cache::MethodCache;
 
 use crate::error::{Error, Result};

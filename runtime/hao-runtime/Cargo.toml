@@ -62,6 +62,10 @@ name = "hook_managed"
 required-features = ["coreclr"]
 
 [[example]]
+name = "managed_detour"
+required-features = ["coreclr"]
+
+[[example]]
 name = "patch_in_memory"
 required-features = ["coreclr"]
 

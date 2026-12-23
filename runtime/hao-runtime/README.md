@@ -454,6 +454,42 @@ let runtime = Runtime::mono(&MonoOptions {
       Ok((code()?, kept))
   }
   ```
+- `Runtime::managed_detour` makes what such a hook jumps to. A method that jumps straight to native
+  code hides its callers' references from the collector: a collection during the hook leaves them
+  dangling. This detour is a managed method with the hooked one's own signature, asked of the
+  runtime, and calls a closure outside managed code, which may allocate, call managed code and wait
+  (CoreCLR, x86-64; not a generic method or one of a generic type). It says what happens next: the
+  original runs, with the arguments as the closure left them, or the caller gets a value, an object
+  or an exception.
+
+  ```rust,no_run
+  use std::{ffi::c_void, ptr::NonNull};
+
+  use hao_runtime::{hook::CallOutcome, OriginalArgument, Runtime};
+  use native::Value;
+
+  /// Halves what `static int TakeDamage(int health, int amount)`, with its code at `code`, takes.
+  fn halve_damage(
+      runtime: &Runtime,
+      code: NonNull<c_void>,
+  ) -> Result<hooking::Hook<'static>, Box<dyn std::error::Error>> {
+      let detour = runtime.managed_detour(code.as_ptr() as usize, |call| {
+          if let Value::I32(amount) = call.argument(1) {
+              let half = OriginalArgument::Value(Value::I32(amount / 2));
+              call.set_argument(1, &half).expect("the argument is an int");
+          }
+          CallOutcome::Resume
+      })?;
+      // SAFETY: the detour was made for the method with that code.
+      unsafe {
+          let mut hook = hooking::Hook::create(code, detour.entry())?;
+          detour.set_original(hook.original_function());
+          hook.apply_hook()?;
+          Ok(hook)
+      }
+  }
+  ```
+
 - `Runtime::native_signature` is how such a method is called: the
   [`native::Signature`](https://docs.rs/native) of its compiled code, with structs by value laid out
   as this runtime laid them out. It takes an address, so no assembly file is read and overloads don't
@@ -689,7 +725,7 @@ operation.
 | `with_objects_held` | in a raw detour, until the next call into managed code; an error on any other thread | on any thread |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |
-| `hook_method`, `hook_method_raw` | x86-64 | no |
+| `hook_method`, `hook_method_raw`, `managed_detour` | x86-64 | no |
 | `in_gc_safe_region` | a thread marked cooperative leaves managed code through a managed helper (needs `warm_try_call`); any other just runs the closure | a GC-unsafe thread enters a GC-safe region (`mono_threads_enter_gc_safe_region`); any other just runs the closure |
 | `gc_mode`, `warm_try_call`, `suppress_gc`, `resume_gc`, `dotnet_major` | yes | no (`dotnet_major` is `None`) |
 | `attach::on_clr_init`, `ClrHost` | x86-64 | no (`Runtime::mono_attach`) |
@@ -706,6 +742,7 @@ operation.
 cargo run -p hao-runtime --example generate_and_call
 cargo run -p hao-runtime --example patch_in_memory
 cargo run -p hao-runtime --example hook_managed
+cargo run -p hao-runtime --example managed_detour
 cargo run -p hao-runtime --example call_any_method
 cargo run -p hao-runtime --example registry_emit
 cargo run -p hao-runtime --features mono --example mono
@@ -716,6 +753,8 @@ cargo run -p hao-runtime --features mono --example mono_attach
   call into `System.Math`, and a loop built with the IL emitter), loads it and calls it.
 - [`patch_in_memory`](examples/patch_in_memory.rs): reads an assembly, patches two methods' IL,
   and loads the patched copy next to the original to compare them.
+- [`managed_detour`](examples/managed_detour.rs): hooks a compiled method at its address, with a
+  callback that is told the method's types, collects garbage and calls the original
 - [`hook_managed`](examples/hook_managed.rs): hooks managed methods with Rust functions that run
   before or after the original, by rewriting their IL to call a native function pointer.
 - [`mono`](examples/mono.rs): the Mono backend, including a call that throws.
