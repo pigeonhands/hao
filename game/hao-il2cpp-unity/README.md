@@ -23,8 +23,8 @@ common Unity functionality the same way for any Unity game:
 - `gl`: immediate-mode drawing (`GL.Begin`/`Vertex3`/`Color`/…) for use inside `on_render`
 - `Camera::world_to_overlay`: where on the overlay to draw something that is at a position in the
   world
-- `input` (keys and mouse; `KeyCode::from_name` finds a key by its name), `screen` (size), `time`, `application`, and
-  `log`/`log_warning`/`log_error` (`Debug.Log`, to the game's `Player.log`)
+- `input` (keys and mouse; `KeyCode::from_name` finds a key by its name), `screen` (size), `time`,
+  `application`, and `log`/`log_warning`/`log_error` (`Debug.Log`, to the game's `Player.log`)
 
 ### Drawing on top of the game
 
@@ -37,6 +37,20 @@ cameras. To draw on top of it, use an `OverlaySurface`: it renders your `gl` dra
 `RenderTexture` shown by a top-most screen-space-overlay canvas, following the screen size and
 surviving scene loads. (`OverlayCanvas` is the bare top-most canvas, and `TextOverlay` a line of
 text built on it.)
+
+`Camera::world_to_overlay` says where on the overlay an object is, for a label or a marker on it:
+
+```rust
+use hao_il2cpp_unity::{runtime::Result, Camera, GameObject, Vector2};
+
+/// Where to put a label on the object named `name`; `None` when it isn't in front of the camera.
+fn label_point(name: &str) -> Result<Option<Vector2>> {
+    let (Some(camera), Some(object)) = (Camera::main()?, GameObject::find(name)?) else {
+        return Ok(None);
+    };
+    camera.world_to_overlay(object.transform()?.position()?)
+}
+```
 
 For a full UI, enable the `egui` feature and call `egui::on_egui(|ctx| { … })`: it renders an
 [egui](https://github.com/emilk/egui) interface onto an `OverlaySurface`, above the game's own UI
@@ -70,7 +84,24 @@ extern "C" fn load() {
 ```
 
 Unity's API may only be used from its main thread, which hooks of methods the game calls there
-(like `on_scene_loaded`'s callbacks) run on.
+(like `on_scene_loaded`'s callbacks) run on. Other threads hand work over with `dispatch::queue`
+and `dispatch::call`; `dispatch::main_thread_queue` is the queue behind them, whose `on_stall`
+reports that nothing empties it. `shutdown` ends every wait, and `on_quit` is where to call it:
+
+```rust
+use hao_il2cpp_unity::{input, on_quit, on_update, runtime::Result, shutdown, KeyCode};
+
+/// Calls `toggle` when the key named `key` ("F2", as a config file has it) is pressed.
+fn watch_key(key: &str, toggle: fn()) -> Result<()> {
+    let key = KeyCode::from_name(key).unwrap_or(KeyCode::F2);
+    on_update(move || {
+        if input::key_down(key).unwrap_or(false) {
+            toggle();
+        }
+    })?;
+    on_quit(|_exit_code| shutdown())
+}
+```
 
 ## Examples
 
@@ -127,7 +158,7 @@ types; the modules are:
 | Feature | |
 | --- | --- |
 | `egui` | the egui overlay |
-| `reflect` | facet reflection roots, as in [hao](../hao#reflection) |
+| `reflect` | facet reflection roots, as in [hao](../../core/hao#reflection) |
 
 ## Tests
 
