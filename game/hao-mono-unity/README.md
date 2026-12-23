@@ -8,10 +8,9 @@ Typed bindings to a Mono (Unity) game's runtime, for native mods built on
 typed call surface) lives in `hao-runtime` and works for both CoreCLR and Mono,
 so this crate adds only the Unity-specific parts.
 
-Unlike `hao-godot`, this crate does **not** inject itself. The host (for example
-[`xur-stub`](https://github.com/pigeonhands/xur)) captures the running Mono
-runtime and stores it with `set_runtime` (hao-runtime's, re-exported); the
-wrappers then take objects by address and need no raw offsets or `write_u32`.
+This crate does **not** inject itself. Whatever loads the mod attaches to the
+running Mono runtime (`Runtime::mono_attach`) and stores it with `set_runtime`
+(hao-runtime's, re-exported); the wrappers then take objects by address and need no raw offsets or `write_u32`.
 
 - `unity`: `#[repr(transparent)]` newtypes over managed object addresses (made
   with an `unsafe` `from_addr`, read back with `addr`) whose methods call
@@ -22,11 +21,11 @@ wrappers then take objects by address and need no raw offsets or `write_u32`.
   - textures: `Texture`, `Texture2D`, `RenderTexture` and `Sprite`, with CPU
     readback (`Image`, `Graphics`, `crop_top_down`/`flip_rows`) for pulling a
     game's usually GPU-only images back to the CPU
-  - the declaring types come from the [`UnityType`] registry rather than raw
+  - the declaring types come from the [`UnityType`](https://docs.rs/hao-mono-unity/latest/hao_mono_unity/unity/enum.UnityType.html) registry rather than raw
     strings
-- `field`: [`FieldOf<T>`] names an instance field by its declaring type and field
+- `field`: [`FieldOf<T>`](https://docs.rs/hao-mono-unity/latest/hao_mono_unity/field/struct.FieldOf.html) names an instance field by its declaring type and field
   name, resolves its byte offset once (`Runtime::field_offset`, Mono's
-  `mono_field_get_offset`) and caches it; [`FieldOf::bind`] then gives a typed
+  `mono_field_get_offset`) and caches it; `FieldOf::bind` then gives a typed
   `Field<T>` over the object
 - value types `Vector2`, `Vector2I` and `Vector3`, re-exported from `hao-runtime`
 

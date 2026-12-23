@@ -10,8 +10,8 @@
 //! and texture readback ([`Sprite::read_rgba`](unity::Sprite::read_rgba)) for
 //! pulling a game's (usually GPU-only) images back to the CPU.
 //!
-//! The runtime itself is captured by whoever injects the mod (e.g. `xur-stub`);
-//! store it once with [`set_runtime`], then get it with [`runtime`] wherever a
+//! The runtime itself is attached to by whatever loads the mod
+//! ([`Runtime::mono_attach`]); store it once with [`set_runtime`], then get it with [`runtime`] wherever a
 //! wrapper needs it.
 //!
 //! ```no_run

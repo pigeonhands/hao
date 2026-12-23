@@ -1,7 +1,7 @@
 //! A minimal Mono (Unity) mod surface built on hao-mono-unity's typed wrappers.
 //!
-//! hao-mono-unity does **not** inject itself: the host (e.g. `xur-stub`)
-//! captures the running Mono runtime and hands it over with [`init`]. After
+//! hao-mono-unity does **not** inject itself: whatever loads the mod
+//! attaches to the running Mono runtime and hands it over with [`init`]. After
 //! that these helpers manipulate objects by address with no raw offsets and no
 //! `write_u32` — the typed wrappers place the arguments in the right registers
 //! and copy strings out.
