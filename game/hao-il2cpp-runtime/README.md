@@ -133,26 +133,7 @@ fn heal(il2cpp: &'static Il2Cpp, token: u32, player: Object) -> Result<i32> {
 }
 ```
 
-This crate is the engine-agnostic layer. [`hao-il2cpp-unity`](../hao-il2cpp-unity) builds typed
-wrappers for Unity on top of it (game objects, UI, scenes, logging) and has the example mods.
-
-## Examples
-
-Both run a game's Il2Cpp runtime in a normal process, without Unity:
-
-```sh
-cargo run -p hao-il2cpp-runtime --example call_methods -- <game folder>
-cargo run -p hao-il2cpp-runtime --example hook_methods -- <game folder>
-```
-
-- [`call_methods`](examples/call_methods.rs): lists a class's methods with their signatures, picks
-  an overload and calls it.
-- [`hook_methods`](examples/hook_methods.rs): hooks `String.Concat` with closures that change
-  its arguments or replace its result, then removes the hooks.
-
-Mods are loaded by adding `LD_PRELOAD=/path/to/libmy_mod.so %command%` to the game's Steam launch
-options. Class, method and field names come from the game's metadata, which
-[`hao-il2cpp`](../hao-il2cpp)'s `game_info` example shows.
+## Structs and objects
 
 Managed structs are passed as `#[repr(C)]` Rust structs that implement `Il2CppValue`:
 
@@ -175,6 +156,8 @@ objects kept between calls should be held through a `GcHandle`. An `Object` come
 runtime (a hook argument, a return value, `Class::new_object`); one for an address from elsewhere
 is made with the `unsafe` `Object::from_ptr`.
 
+## Fields, arrays and raw hooks
+
 - `Method::hook_raw` takes an `extern "C"` detour instead, with Il2Cpp's hidden `MethodInfo*` as
   the last parameter. `original!` gets the original function and must be the first thing the
   detour does: it reads the trampoline address from registers the hook sets.
@@ -185,16 +168,35 @@ is made with the `unsafe` `Object::from_ptr`.
   a collector that works while the game runs, and does static fields as the runtime wants them.
 - `Class::parent` and `Class::is_subclass_of` walk the class hierarchy, and
   `Il2Cpp::class_from_type` gives the class of a field's or parameter's type.
-- `Array<T>` reads a managed `T[]`: `len`, `get`, `to_vec`.
-- `Method::runtime_invoke` calls through `il2cpp_runtime_invoke`, which returns a managed
-  exception as `Error::Exception` instead of unwinding.
+- `Array<T>` reads a managed `T[]` (`len`, `get`, `to_vec`), and the `unsafe` `Array::new` makes one
+  from a slice.
+- A managed exception unwinds out of `Method::call`. `Method::runtime_invoke` calls through `il2cpp_runtime_invoke`, which returns it as `Error::Exception` instead, as
+  `Method::invoke_values` does.
+## Threads and the start of the runtime
+
+Code that runs whenever it likes, on a thread of its own, asks for the runtime when it needs it:
+
+```rust
+use hao_il2cpp_runtime::{Error, Il2Cpp, Result};
+
+/// How many assemblies the game has, or `None` while it is still starting.
+fn assembly_count() -> Result<Option<usize>> {
+    match Il2Cpp::started_attached() {
+        Ok(il2cpp) => Ok(Some(il2cpp.assemblies().len())),
+        Err(Error::NotFound(_) | Error::NotStarted) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+```
+
 - A thread the game didn't start calls `Il2Cpp::attach_thread` before it runs managed code and
   `detach_thread` before it ends. `init_thread` is the thread that ran `il2cpp_init`: Unity's
   main thread.
 - A thread can stay attached until the game quits. The game's `il2cpp_shutdown`, which would wait
   for it for good, is hooked by the first `attach_thread` and left out while such a thread is there.
-- `Il2Cpp::started()` gives the runtime once the game has started it, and `Error::NotStarted` before,
-  for code that asks when it needs it instead of waiting with `on_init`;
+- `Il2Cpp::started()` gives the runtime once the game has started it, and `Error::NotStarted`
+  before (`Error::NotFound` while the game binary isn't loaded), for code that asks when it needs
+  it instead of waiting with `on_init`;
   `Il2Cpp::started_attached()` attaches the calling thread too.
 - `Il2Cpp::has_started()` tells whether `il2cpp_init` has returned, for code that polls. Attaching a
   thread before then aborts the game.
@@ -202,6 +204,27 @@ is made with the `unsafe` `Object::from_ptr`.
   already started (it attaches the injecting thread first), not only when loaded before it.
 - `Il2Cpp::load` + `init_standalone` run a game's Il2Cpp runtime without Unity, which is how the
   tests work. Only code that doesn't call into Unity can run that way.
+
+This crate is the engine-agnostic layer. [`hao-il2cpp-unity`](../hao-il2cpp-unity) builds typed
+wrappers for Unity on top of it (game objects, UI, scenes, logging) and has the example mods.
+
+## Examples
+
+Both run a game's Il2Cpp runtime in a normal process, without Unity:
+
+```sh
+cargo run -p hao-il2cpp-runtime --example call_methods -- <game folder>
+cargo run -p hao-il2cpp-runtime --example hook_methods -- <game folder>
+```
+
+- [`call_methods`](examples/call_methods.rs): lists a class's methods with their signatures, picks
+  an overload and calls it.
+- [`hook_methods`](examples/hook_methods.rs): hooks `String.Concat` with closures that change
+  its arguments or replace its result, then removes the hooks.
+
+Mods are loaded by adding `LD_PRELOAD=/path/to/libmy_mod.so %command%` to the game's Steam launch
+options. Class, method and field names come from the game's metadata, which
+[`hao-il2cpp`](../hao-il2cpp)'s `game_info` example shows.
 
 The game binary is found at runtime, whatever it's called (`GameAssembly.so`, `GameAssembly.dll`):
 `find_game_assembly(dir)` in a game folder, `loaded_game_assembly()` in the running process, and
@@ -231,11 +254,12 @@ Then `RUST_LOG=hao_il2cpp_runtime=debug` in the game's launch options shows what
 
 The API docs are on [docs.rs](https://docs.rs/hao-il2cpp-runtime/latest/hao_il2cpp_runtime/): the crate page covers hooking and
 calling, with [`Api`](https://docs.rs/hao-il2cpp-runtime/latest/hao_il2cpp_runtime/struct.Api.html) for the raw `il2cpp_*`
-exports. The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+exports. The `reflect` feature adds facet reflection roots, as in [hao](../../core/hao#reflection).
 
 ## Tests
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-runtime` loads the game's Il2Cpp runtime
 into the test process, hooks `String.Concat` and `Int32.Parse` with raw and typed hooks, reads
 static fields, arrays and the class hierarchy, and checks Unity struct and enum types; another test
-reads and writes fields of every kind and calls methods with values of every kind. Without the variable those tests skip; the others hook functions of the test process itself.
+reads and writes fields of every kind and calls methods with values of every kind. Without the
+variable those tests skip; the others hook functions of the test process itself.

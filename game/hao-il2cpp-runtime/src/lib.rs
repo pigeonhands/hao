@@ -41,6 +41,42 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! # Types known only at run time
+//!
+//! Code that takes its field and method names from a script or a config file
+//! has no Rust type to name. It uses [`native::Value`]s instead, each checked
+//! against the field or parameter it is for:
+//!
+//! | | |
+//! |---|---|
+//! | [`Field::value_type`] | a field's C type and what kind of value it holds |
+//! | [`Field::read_value`], [`Field::write_value`] | the field's value, structs included |
+//! | [`Field::write_object`] | an object stored in a static or an instance field |
+//! | [`Method::native_arguments`], [`Method::native_return`] | the type and kind of each argument and of the result |
+//! | [`Method::invoke_values`] | a call with such values, returning a managed exception as an error |
+//! | [`Method::by_ref_parameter_type`] | the type of the variable a `ref` parameter points to |
+//!
+//! ```no_run
+//! use hao_il2cpp_runtime::{Class, Object, Result};
+//! use native::Value;
+//!
+//! /// Sets the `float` field `name` of `object`.
+//! ///
+//! /// # Safety
+//! /// `object` must be an instance of `class`.
+//! unsafe fn set_float(class: Class, object: Object, name: &str, value: f32) -> Result<()> {
+//!     // SAFETY: the caller's promise.
+//!     unsafe { class.field(name)?.write_value(Some(object), &Value::F32(value)) }
+//! }
+//! ```
+//!
+//! # Threads and the start of the runtime
+//!
+//! [`on_init`] waits for the runtime. [`Il2Cpp::started`] asks for it, and is
+//! [`Error::NotStarted`] while the game is still starting;
+//! [`Il2Cpp::started_attached`] attaches the calling thread too, which a
+//! thread the game didn't start needs before it runs managed code.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
@@ -242,13 +278,13 @@ impl Il2Cpp {
     /// of waiting with [`on_init`]. [`Il2Cpp::started`] is the whole check.
     ///
     /// ```no_run
-    /// # fn main() -> hao_il2cpp_runtime::Result<()> {
-    /// let il2cpp = hao_il2cpp_runtime::Il2Cpp::loaded()?;
-    /// if il2cpp.has_started() {
-    ///     il2cpp.attach_thread();
+    /// fn main() -> hao_il2cpp_runtime::Result<()> {
+    ///     let il2cpp = hao_il2cpp_runtime::Il2Cpp::loaded()?;
+    ///     if il2cpp.has_started() {
+    ///         il2cpp.attach_thread();
+    ///     }
+    ///     Ok(())
     /// }
-    /// # Ok(())
-    /// # }
     /// ```
     pub fn has_started(&self) -> bool {
         loader::has_started(self)
