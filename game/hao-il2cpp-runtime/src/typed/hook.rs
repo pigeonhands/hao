@@ -88,8 +88,11 @@ pub(super) unsafe fn install_with_state<State: Send + Sync + 'static>(
     make: impl FnOnce(hooking::HookBuilder<'static, 'static>) -> hooking::Result<hooking::Hook<'static>>,
 ) -> Result<(hooking::Hook<'static>, &'static State)> {
     let state = Box::into_raw(Box::new(state));
-    let applied = make(hooking::HookBuilder::at(code).context(state as usize))
-        .and_then(|mut hook| unsafe { hook.apply_hook() }.map(|()| hook));
+    // Patched in place: the game's code stays mapped from its file.
+    let builder = hooking::HookBuilder::at(code)
+        .context(state as usize)
+        .with_writer(hooking::HookWriter::in_place());
+    let applied = make(builder).and_then(|mut hook| unsafe { hook.apply_hook() }.map(|()| hook));
     match applied {
         // SAFETY: just allocated, and never freed from here on.
         Ok(hook) => Ok((hook, unsafe { &*state })),

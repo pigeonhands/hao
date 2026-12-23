@@ -222,6 +222,48 @@ fn a_blocked_void_method_does_not_run() {
     ));
 }
 
+#[inline(never)]
+extern "C" fn in_a_file(flag: &AtomicBool, _method: MethodInfo) {
+    std::hint::black_box(flag).store(true, Ordering::Relaxed);
+}
+
+/// The file the page of `address` is mapped from, as the system names it.
+#[cfg(target_os = "linux")]
+fn mapped_from(address: usize) -> String {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    maps.lines()
+        .find_map(|line| {
+            let mut columns = line.split_whitespace();
+            let (start, end) = columns.next()?.split_once('-')?;
+            let bounds = [start, end].map(|bound| usize::from_str_radix(bound, 16).unwrap());
+            (bounds[0]..bounds[1])
+                .contains(&address)
+                .then(|| columns.nth(4).unwrap_or_default().to_owned())
+        })
+        .expect("the address is mapped")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hooked_methods_page_stays_mapped_from_its_file() {
+    let address = in_a_file as *const () as usize;
+    let file = mapped_from(address);
+    assert!(file.starts_with('/'), "{file}");
+    let method = fake_method(
+        in_a_file as *const c_void,
+        false,
+        &[element::PTR],
+        element::VOID,
+    );
+    let hook = method.hook_void_block().unwrap();
+    hook.set_blocked(true);
+    let flag = AtomicBool::new(false);
+    let code: extern "C" fn(&AtomicBool, MethodInfo) = std::hint::black_box(in_a_file);
+    code(&flag, std::ptr::null_mut());
+    assert!(!flag.load(Ordering::Relaxed), "the hook is in place");
+    assert_eq!(mapped_from(address), file);
+}
+
 #[test]
 fn a_generic_hook_reads_and_writes_arguments_by_their_slots() {
     let method = fake_method(
