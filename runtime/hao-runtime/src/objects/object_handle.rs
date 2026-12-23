@@ -84,7 +84,9 @@ pub mod shared;
 #[cfg(test)]
 pub(crate) mod table_backend;
 
+#[doc(no_inline)]
 pub use pinned::PinnedObjectHandle;
+#[doc(no_inline)]
 pub use shared::{free_handles_on, free_pending_handles, SharedObjectHandle};
 
 /// An owned GC handle to a managed object, or to nothing (`null`). The object
