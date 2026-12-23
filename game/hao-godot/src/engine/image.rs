@@ -1,8 +1,7 @@
 //! `Godot.Image` — format conversion, decompression, pixel data.
 
-use hao_runtime::{ObjectHandle, Result, Runtime};
+use hao_runtime::{Backend, Binding, Error, ObjectHandle, Result, Runtime};
 
-use super::image_interop::{ExtractHeader, ImageSource};
 use super::GodotType;
 
 crate::binding::binding_class! {
@@ -102,97 +101,117 @@ pub fn resolve_all(rt: &Runtime) -> Result<()> {
     ])
 }
 
-/// Builds, loads and resolves the compound extraction methods behind
-/// [`extract_rgba`] and [`extract_rgba_compound`], caching their entry points.
-/// Doing that looks methods up, which a thread in cooperative GC mode (a
-/// callback of [`start_pump`](crate::lifecycle::start_pump)) can't do: call
-/// this beforehand there. Elsewhere the first extraction does it.
+/// Looks up and compiles what [`extract_rgba`] and [`extract_rgba_compound`]
+/// call, which a thread in cooperative GC mode (a callback of
+/// [`start_pump`](crate::lifecycle::start_pump), a hook on compiled code)
+/// can't do: call this beforehand there. Elsewhere the first extraction does
+/// it.
 pub fn warm_compound(rt: &Runtime) -> Result<()> {
-    super::image_interop::warm(rt)
+    resolve_all(rt)?;
+    super::rendering_server::resolve_all(rt)?;
+    rt.warm_try_call()
 }
 
-/// The pixel bytes the first attempt has room for; a larger image is fetched
-/// again with the size its header reports.
-const FIRST_PIXEL_CAPACITY: usize = 16 * 1024 * 1024;
-/// The largest image extracted.
-const MAX_PIXEL_CAPACITY: usize = 256 * 1024 * 1024;
+/// Calls `method`, an `int` method of the image without parameters.
+fn call_int(rt: &Runtime, method: &Binding, image: &ObjectHandle) -> Result<i32> {
+    let entry = method.resolve(rt)?;
+    // SAFETY: the caller names a method of `Godot.Image` returning an `int` or
+    // an enum, and `image` is one.
+    Ok(unsafe { rt.call_on_handle(entry, image, &[]) }? as i32)
+}
 
-/// Runs the compound extraction for `source` and returns `(width, height,
-/// rgba_pixels)`.
-fn extract(rt: &Runtime, source: ImageSource) -> Result<(u32, u32, Vec<u8>)> {
-    let header_size = std::mem::size_of::<ExtractHeader>();
-    let mut pixel_capacity = FIRST_PIXEL_CAPACITY;
-    loop {
-        // Not zeroed: the pages the extraction doesn't write are never touched.
-        let mut buffer: Vec<u8> = Vec::with_capacity(header_size + pixel_capacity);
-        // An error other than an overflow leaves the header as it is here.
-        buffer.resize(header_size, 0);
-        // SAFETY: the buffer has `header_size + pixel_capacity` bytes of
-        // capacity, and the source is what the caller vouched for.
-        let extracted = unsafe {
-            super::image_interop::extract_image_rgba(
-                rt,
-                source,
-                buffer.as_mut_ptr(),
-                buffer.capacity(),
-            )
-        };
-        // SAFETY: the header's bytes are initialised.
-        let header: ExtractHeader = unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast()) };
-        let pixel_len = usize::try_from(header.data_len).unwrap_or(0);
-        match extracted {
-            Ok(()) => {
-                if header.width <= 0 || header.height <= 0 {
-                    return Err(hao_runtime::Error::Other(
-                        "image has zero dimensions".into(),
-                    ));
-                }
-                if pixel_len > pixel_capacity {
-                    return Err(hao_runtime::Error::Other(format!(
-                        "image extraction reported {pixel_len} bytes in a buffer of {pixel_capacity}"
-                    )));
-                }
-                // SAFETY: the extraction wrote `pixel_len` bytes after the header.
-                unsafe { buffer.set_len(header_size + pixel_len) };
-                // Moves the pixels down over the header, in place.
-                buffer.drain(..header_size);
-                buffer.shrink_to_fit();
-                return Ok((header.width as u32, header.height as u32, buffer));
-            }
-            // On an overflow the header carries the length needed.
-            Err(_) if pixel_len > pixel_capacity && pixel_len <= MAX_PIXEL_CAPACITY => {
-                pixel_capacity = pixel_len;
-            }
-            Err(error) => return Err(error),
-        }
+/// The size and RGBA8 pixels of a `Godot.Image`: decompresses it (if
+/// compressed), converts it in place and copies the bytes out. The image and
+/// its bytes stay in handles from one step to the next, since each step lets
+/// the collector run.
+fn extract(rt: &Runtime, image: &ObjectHandle) -> Result<(u32, u32, Vec<u8>)> {
+    if rt.backend() != Backend::CoreClr {
+        return Err(Error::UnsupportedOnBackend {
+            backend: rt.backend(),
+            op: "reading an image's pixels",
+        });
     }
+    if image.is_null() {
+        return Err(Error::Other("the image is null".into()));
+    }
+    // An image that isn't compressed answers with an error code. Whether the
+    // image could be converted shows in its format afterwards.
+    call_int(rt, &DECOMPRESS, image)?;
+    let convert = CONVERT.resolve(rt)?;
+    // SAFETY: `void Image.Convert(Image.Format)`, on the image.
+    unsafe { rt.call_on_handle(convert, image, &[format::RGBA8 as u64]) }?;
+    let converted = call_int(rt, &GET_FORMAT, image)?;
+    if i64::from(converted) != format::RGBA8 {
+        return Err(Error::Other(format!(
+            "an image of format {converted} can't be converted to RGBA8"
+        )));
+    }
+    let width = call_int(rt, &GET_WIDTH, image)?;
+    let height = call_int(rt, &GET_HEIGHT, image)?;
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return Err(Error::Other(format!("an image of {width}x{height}")));
+    };
+    if width == 0 || height == 0 {
+        return Err(Error::Other("the image has no pixels".into()));
+    }
+    let get_data = GET_DATA.resolve(rt)?;
+    // SAFETY: `byte[] Image.GetData()`, on the image.
+    let data = unsafe { rt.call_on_handle_returning_handle(get_data, image, &[]) }?;
+    let pixels = copy_bytes(&data, width as usize * height as usize * 4)?;
+    Ok((width, height, pixels))
 }
 
-/// Extract RGBA8 pixel data from a Godot texture by RID, using a compound
-/// managed call that keeps the thread in cooperative GC mode throughout, so
-/// no object address is held where the collector could move it.
-///
-/// Returns `(width, height, rgba_pixels)`.
+/// The first `count` bytes of the `byte[]` behind `array`.
+fn copy_bytes(array: &ObjectHandle, count: usize) -> Result<Vec<u8>> {
+    /// Where a 64-bit CoreCLR keeps an array's length and its first element.
+    const LENGTH: usize = 8;
+    const FIRST_ELEMENT: usize = 16;
+
+    let array = array.pin()?;
+    if array.address() == 0 {
+        return Err(Error::Other("the image has no data".into()));
+    }
+    // SAFETY: a live array, held in place by `array`.
+    let length = unsafe { *((array.address() + LENGTH) as *const u32) } as usize;
+    // Mipmaps, where the image has them, follow the image itself.
+    if length < count {
+        return Err(Error::Other(format!(
+            "the image has {length} bytes of data, not {count}"
+        )));
+    }
+    // SAFETY: the array has at least `count` elements of one byte, and stays
+    // where it is until `array` is dropped.
+    let bytes = unsafe {
+        std::slice::from_raw_parts((array.address() + FIRST_ELEMENT) as *const u8, count)
+    };
+    Ok(bytes.to_vec())
+}
+
+/// Reads a Godot texture back from the GPU by RID and returns `(width,
+/// height, rgba_pixels)`, without mipmaps. No object address is held from one
+/// step to the next, so collections may run meanwhile.
 pub fn extract_rgba_compound(rt: &Runtime, rid: u64) -> Result<(u32, u32, Vec<u8>)> {
-    extract(rt, ImageSource::TextureRid(rid))
+    let texture_2d_get = super::rendering_server::TEXTURE_2D_GET.resolve(rt)?;
+    // SAFETY: `static Image RenderingServer.Texture2DGet(Rid)`, whose
+    // argument is a struct of one `ulong`.
+    let image = unsafe { rt.call_returning_handle(texture_2d_get, &[rid]) }?;
+    if image.is_null() {
+        return Err(Error::Other(format!(
+            "RenderingServer.Texture2DGet returned null for texture {rid:#x}"
+        )));
+    }
+    extract(rt, &image)
 }
 
 /// Extract RGBA8 pixel data from a Godot Image: decompresses it (if
-/// compressed), converts it to RGBA8 in place and copies the bytes out, all
-/// in one managed call, so the image's address is used once.
+/// compressed), converts it to RGBA8 in place and copies the bytes out,
+/// without mipmaps. The address is used once, to root the image: what follows
+/// may collect.
 ///
 /// Returns `(width, height, rgba_pixels)` or an error.
 pub fn extract_rgba(rt: &Runtime, instance: usize) -> Result<(u32, u32, Vec<u8>)> {
-    if instance == 0 {
-        return Err(hao_runtime::Error::Other("the image is null".into()));
-    }
-    let (width, height, pixels) = extract(rt, ImageSource::Image(instance))?;
-    let expected = width as usize * height as usize * 4;
-    if pixels.len() != expected {
-        return Err(hao_runtime::Error::Other(format!(
-            "data length mismatch: got {} expected {expected}",
-            pixels.len()
-        )));
-    }
-    Ok((width, height, pixels))
+    // SAFETY: as every wrapper here, this takes the address of a live
+    // `Godot.Image`, or 0.
+    let image = unsafe { ObjectHandle::from_object_address(rt, instance) }?;
+    extract(rt, &image)
 }

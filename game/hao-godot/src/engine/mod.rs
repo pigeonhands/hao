@@ -174,7 +174,6 @@ pub mod engine;
 pub mod gd;
 pub mod godot_object;
 pub mod image;
-mod image_interop;
 pub mod input;
 pub mod node;
 pub mod node2d;
