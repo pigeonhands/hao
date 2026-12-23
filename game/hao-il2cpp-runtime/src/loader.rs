@@ -18,6 +18,7 @@ use std::{
         Mutex, OnceLock,
     },
     thread::ThreadId,
+    time::Duration,
 };
 
 use native::{Library, ModuleHandle};
@@ -29,6 +30,8 @@ type Callback = Box<dyn FnOnce(&'static Il2Cpp) -> Result<()> + Send>;
 static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
 static LOADER_HOOKED: AtomicBool = AtomicBool::new(false);
 static INIT_HOOKED: AtomicBool = AtomicBool::new(false);
+/// Whether the game's call of `il2cpp_init` came through the hook.
+static INIT_ENTERED: AtomicBool = AtomicBool::new(false);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static INIT_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
@@ -48,6 +51,9 @@ pub(crate) fn record_init_thread() {
 ///
 /// The mod has to be loaded before the game binary initialises Il2Cpp, which
 /// `LD_PRELOAD` (Unix) or proxy/injection load order (Windows) guarantees.
+/// (When it is loaded while the game is already inside `il2cpp_init`, the
+/// callback runs on a thread of its own a little after the runtime is up.)
+/// The callback always runs on a thread attached to the runtime.
 /// Errors are logged, and so are panics: the callback usually runs inside the
 /// `il2cpp_init` hook, where unwinding into the game would abort it. (A managed
 /// exception raised through the callback is not a Rust panic and isn't caught.)
@@ -76,8 +82,22 @@ fn queue_unless_initialized(callback: Callback) -> Option<Callback> {
 
 fn run(callback: Callback) {
     match Il2Cpp::loaded() {
-        Ok(il2cpp) => run_with(callback, il2cpp),
+        Ok(il2cpp) => attached(il2cpp, || run_with(callback, il2cpp)),
         Err(e) => tracing::error!("{}", e),
+    }
+}
+
+/// Runs `work` with the calling thread attached to the runtime, and leaves
+/// the thread as it was found: one that ends while attached stalls the
+/// collector.
+fn attached(il2cpp: &Il2Cpp, work: impl FnOnce()) {
+    let was_attached = !unsafe { (il2cpp.api().il2cpp_thread_current)() }.is_null();
+    if !was_attached {
+        il2cpp.attach_thread();
+    }
+    work();
+    if !was_attached {
+        il2cpp.detach_thread();
     }
 }
 
@@ -155,10 +175,12 @@ fn install() -> Result<()> {
                 if runtime_started(il2cpp) {
                     // Injected after il2cpp_init: attach this thread and run now.
                     tracing::debug!("il2cpp already initialised; running callbacks immediately");
-                    il2cpp.attach_thread();
-                    run_callbacks();
+                    attached(il2cpp, run_callbacks);
                     return Ok(());
                 }
+                hook_init(&library)?;
+                watch_for_a_missed_init(il2cpp);
+                return Ok(());
             }
             return hook_init(&library);
         }
@@ -167,6 +189,64 @@ fn install() -> Result<()> {
         return Ok(());
     }
     hook_loader()
+}
+
+/// How often [`watch_for_a_missed_init`] looks.
+const MISSED_INIT_POLL: Duration = Duration::from_millis(100);
+/// How long the core library has to have been there, with no call through the
+/// hook, before the call counts as missed. The rest of `il2cpp_init` runs in
+/// this time.
+const MISSED_INIT_GRACE: Duration = Duration::from_secs(3);
+
+/// Sees to it that the callbacks run when the game was already inside
+/// `il2cpp_init` as it was hooked, so that no call will come through the
+/// hook. The binary being loaded and the runtime not started looks the same
+/// just before the call as during it.
+fn watch_for_a_missed_init(il2cpp: &'static Il2Cpp) {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let watcher = std::thread::Builder::new()
+        .name("il2cpp-init-watch".into())
+        .spawn(move || {
+            let missed = init_was_missed(
+                || INIT_ENTERED.load(Ordering::SeqCst),
+                || runtime_started(il2cpp),
+                || std::thread::sleep(MISSED_INIT_POLL),
+            );
+            if missed {
+                tracing::warn!(
+                    "il2cpp_init was called before it was hooked; running callbacks now"
+                );
+                attached(il2cpp, run_callbacks);
+            }
+        });
+    if let Err(e) = watcher {
+        tracing::error!("could not watch for a missed il2cpp_init: {}", e);
+    }
+}
+
+/// Waits until the call has come through the hook (`false`), or until the
+/// runtime's core library has been there for [`MISSED_INIT_GRACE`] without
+/// it (`true`).
+fn init_was_missed(
+    entered: impl Fn() -> bool,
+    core_library_is_set: impl Fn() -> bool,
+    wait: impl Fn(),
+) -> bool {
+    let polls_of_grace = MISSED_INIT_GRACE.as_millis() / MISSED_INIT_POLL.as_millis();
+    let mut polls_with_core_library = 0;
+    while polls_with_core_library < polls_of_grace {
+        if entered() {
+            return false;
+        }
+        if core_library_is_set() {
+            polls_with_core_library += 1;
+        }
+        wait();
+    }
+    !entered()
 }
 
 /// Hooks `il2cpp_init` in `library`, once. A failed attempt leaves it to be
@@ -221,6 +301,7 @@ fn detour_address(detour: *const ()) -> NonNull<c_void> {
 // the detour is shared.
 extern "C" fn init_detour(domain_name: *const c_char) -> i32 {
     let init = original!(extern "C" fn(*const c_char) -> i32);
+    INIT_ENTERED.store(true, Ordering::SeqCst);
     tracing::debug!("il2cpp_init called");
     let result = init(domain_name);
     tracing::debug!(result, "il2cpp_init returned");
@@ -365,6 +446,25 @@ mod tests {
             assert_eq!(runtime_started(&il2cpp), started);
             assert_eq!(il2cpp.has_started(), started);
         }
+    }
+
+    #[test]
+    fn an_init_is_missed_when_the_runtime_is_up_and_no_call_came_through() {
+        let polls = std::cell::Cell::new(0);
+        let wait = || polls.set(polls.get() + 1);
+        // Up from the tenth look, never entered: missed, after the grace.
+        assert!(init_was_missed(|| false, || polls.get() >= 10, wait));
+        assert_eq!(polls.get(), 40);
+        // Entered while the core library is there already: not missed.
+        polls.set(0);
+        assert!(!init_was_missed(
+            || polls.get() >= 20,
+            || polls.get() >= 10,
+            wait
+        ));
+        // The game takes its time before it starts the runtime.
+        polls.set(0);
+        assert!(!init_was_missed(|| polls.get() >= 5_000, || false, wait));
     }
 
     #[test]
