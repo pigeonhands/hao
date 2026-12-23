@@ -11,7 +11,8 @@ A library for reading, editing and writing .NET assemblies in Rust.
 - Writes modules back out by rebuilding the metadata from scratch.
   ReadyToRun images are converted back to IL only images.
 - Writes C#-like declarations (optionally with IL listings) through `CSharpWriter`.
-- Supports compressed (`#~`) and uncompressed (`#-`) metadata; an Edit and Continue delta (a `#JTD` stream) is rejected.
+- Supports compressed (`#~`) and uncompressed (`#-`) metadata; an Edit and Continue delta (a `#JTD`
+  stream) is rejected.
 
 ## Loading
 
@@ -272,8 +273,9 @@ is referenced on.
 ## Unity and Mono
 
 `PathAssemblyResolver::for_game(game_dir)` resolves from a Unity game's `*_Data/Managed` folder
-(or a Godot .NET export's `data_*` folder) and its bundled Mono. Assemblies referencing `mscorlib` are written the same way, and the tests
-run a patched .NET Framework build with Mono when it is installed.
+(or a Godot .NET export's `data_*` folder) and its bundled Mono. Assemblies referencing
+`mscorlib` are written the same way, and the tests run a patched .NET Framework build with Mono
+when it is installed.
 
 `PathAssemblyResolver::find_method` loads an assembly by name and finds one method in it, such as
 the one a mod is about to hook. A method with overloads needs its parameter count, and the error
@@ -322,7 +324,7 @@ The `reflect` feature derives [`facet::Facet`] across the modeled metadata graph
 such as a scripting runtime can register hao's types by walking the shapes in `hao::reflect::roots`
 rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLock` but not
 `Rc`/`RefCell`. bitflags sets are reflected opaquely; read their names through
-[`bitflags::Flags::FLAGS`]. The roots also list the parameter and result types that the graph
+[`bitflags::Flags::FLAGS`](https://docs.rs/bitflags/latest/bitflags/trait.Flags.html#associatedconstant.FLAGS). The roots also list the parameter and result types that the graph
 does not reach, such as `ModuleKind`, `TargetRuntime`, `MemberAccessibility` and
 `il::ManagedMethod` (with its `CallKind`).
 
