@@ -1051,7 +1051,8 @@ between runs is fine; after adding or removing types, members or references, cal
 
 An obfuscator that stores a compressed blob and inflates it at runtime folds the whole
 decode. A `DeflateStream` or `GZipStream` opened in `Decompress` mode over a known byte
-source is modeled at `newobj` time as a read-only stream over the *inflated* bytes, so
+source is modeled at `newobj` time as a read-only stream over the *inflated* bytes (from the
+source's current position, so a header read first is skipped), so
 `new DeflateStream(new MemoryStream(blob), Decompress).CopyTo(out)` followed by
 `out.ToArray()` collapses to the concrete decompressed `byte[]`. Inflation uses `flate2`'s
 pure-Rust `miniz_oxide` backend, so the `compression` feature still builds for `wasm32`. The

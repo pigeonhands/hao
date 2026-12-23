@@ -48,11 +48,16 @@ fn result_bytes(v: Option<Value>) -> Vec<u8> {
 
 /// Builds and evaluates:
 /// `byte[] Inflate(byte[] c) {`
-/// `  var o = new MemoryStream();`
-/// `  new <Codec>Stream(new MemoryStream(c), Decompress).CopyTo(o);`
+/// `  var o = new MemoryStream(); var s = new MemoryStream(c);`
+/// `  s.ReadByte(); // header_length times`
+/// `  new <Codec>Stream(s, Decompress).CopyTo(o);`
 /// `  return o.ToArray(); }`
 /// where `ctor` is the decompressing-stream constructor to use.
-fn inflate_via(ctor: WellKnownMethod, compressed: &[u8]) -> Vec<u8> {
+fn inflate_after_header(
+    ctor: WellKnownMethod,
+    header_length: usize,
+    source: Value,
+) -> Option<Value> {
     let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let ms_bytes = module
         .import_well_known_method(WellKnownMethod::MemoryStream(MemoryStreamMethod::NewBytes))
@@ -61,6 +66,9 @@ fn inflate_via(ctor: WellKnownMethod, compressed: &[u8]) -> Vec<u8> {
         .import_well_known_method(WellKnownMethod::MemoryStream(MemoryStreamMethod::New))
         .unwrap();
     let decompressor = module.import_well_known_method(ctor).unwrap();
+    let read_byte = module
+        .import_well_known_method(WellKnownMethod::Stream(StreamMethod::ReadByte))
+        .unwrap();
     let copy_to = module
         .import_well_known_method(WellKnownMethod::Stream(StreamMethod::CopyTo))
         .unwrap();
@@ -74,6 +82,11 @@ fn inflate_via(ctor: WellKnownMethod, compressed: &[u8]) -> Vec<u8> {
         e.stloc(out);
         e.ldarg(0);
         e.newobj(ms_bytes.clone());
+        for _ in 0..header_length {
+            e.dup();
+            e.callvirt(read_byte.clone());
+            e.pop();
+        }
         e.ldc_i4(0); // CompressionMode.Decompress
         e.newobj(decompressor.clone());
         e.ldloc(out);
@@ -83,7 +96,12 @@ fn inflate_via(ctor: WellKnownMethod, compressed: &[u8]) -> Vec<u8> {
         e.ret();
     });
 
-    result_bytes(eval(&body, &[byte_array(compressed)]))
+    eval(&body, &[source])
+}
+
+/// The bytes `ctor` inflates `compressed` to.
+fn inflate_via(ctor: WellKnownMethod, compressed: &[u8]) -> Vec<u8> {
+    result_bytes(inflate_after_header(ctor, 0, byte_array(compressed)))
 }
 
 #[test]
@@ -103,4 +121,35 @@ fn gzip_stream_inflates_to_the_known_bytes() {
         inflate_via(WellKnownMethod::GZipStream(GZipStreamMethod::New), GZIP),
         PLAIN
     );
+}
+
+#[test]
+fn inflating_starts_at_the_streams_position() {
+    let with_header = |compressed: &[u8]| byte_array(&[&[1, 2, 3], compressed].concat());
+    let deflate = WellKnownMethod::DeflateStream(DeflateStreamMethod::New);
+    assert_eq!(
+        result_bytes(inflate_after_header(deflate, 3, with_header(DEFLATE))),
+        PLAIN
+    );
+    let gzip = WellKnownMethod::GZipStream(GZipStreamMethod::New);
+    assert_eq!(
+        result_bytes(inflate_after_header(gzip, 3, with_header(GZIP))),
+        PLAIN
+    );
+}
+
+#[test]
+fn a_compressed_byte_the_run_doesnt_know_isnt_read_as_zero() {
+    // The first byte of a stored block's text: as zero it inflates to
+    // another text, not to an error.
+    let stored = [1, 2, 0, 0xFD, 0xFF, b'h', b'i'];
+    let source = byte_array(&stored);
+    let Value::Array(items) = &source else {
+        unreachable!()
+    };
+    items.borrow_mut()[5] = Value::Unknown;
+    let deflate = WellKnownMethod::DeflateStream(DeflateStreamMethod::New);
+    let inflated = inflate_after_header(deflate, 0, source);
+    assert!(!matches!(&inflated, Some(Value::Array(_))), "{inflated:?}");
+    assert_eq!(inflate_via(deflate, &stored), b"hi");
 }

@@ -1,6 +1,7 @@
 //! `System.IO` intrinsics (`Stream` and `MemoryStream`).
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use hao::dotnet::il::MemberToken;
@@ -10,7 +11,7 @@ use hao::prelude::well_known::{
 
 use crate::emul::Emulator;
 use crate::intrinsics::{exceptions, DefaultIntrinsics, Intrinsic, Thrown};
-use crate::value::{ArrayData, ByteStream, Native, StreamWriteError, Value};
+use crate::value::{Array, ArrayData, ByteStream, Native, StreamWriteError, Value};
 
 use super::member_param_count;
 
@@ -73,16 +74,17 @@ pub(super) fn call(
             emu.push(Value::I32(byte));
         }
         W::Stream(S::Read) => {
-            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let (count, offset) = (emu.pop().as_i32()?, emu.pop().as_i32()?);
             let (buffer, stream) = (emu.pop(), emu.pop());
-            let Value::Array(dst) = buffer else {
-                return None;
+            // A stream that isn't modeled may check its arguments its own way.
+            stream.with_native(|_: &ByteStream| ())?;
+            let (dst, range) = match buffer_range(buffer, offset, count)? {
+                Ok(range) => range,
+                Err(exception) => return Some(Intrinsic::Threw(exception)),
             };
-            let room = dst.borrow().len().checked_sub(offset)?;
             let read = stream.with_native_mut(|st: &mut ByteStream| {
                 let mut bytes = Vec::new();
-                while bytes.len() < count.min(room) {
+                while bytes.len() < range.len() {
                     match st.read_byte()? {
                         -1 => break,
                         byte => bytes.push(Value::I32(byte)),
@@ -92,23 +94,24 @@ pub(super) fn call(
             })??;
             emu.charge_elements(read.len());
             crate::provenance::write(&dst)?
-                .get_mut(offset..offset + read.len())?
+                .get_mut(range.start..range.start + read.len())?
                 .clone_from_slice(&read);
             emu.push(Value::I32(read.len() as i32));
         }
         W::Stream(S::Write) => {
-            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let (count, offset) = (emu.pop().as_i32()?, emu.pop().as_i32()?);
             let (buffer, stream) = (emu.pop(), emu.pop());
-            let Value::Array(src) = buffer else {
-                return None;
+            stream.with_native(|_: &ByteStream| ())?;
+            let (src, range) = match buffer_range(buffer, offset, count)? {
+                Ok(range) => range,
+                Err(exception) => return Some(Intrinsic::Threw(exception)),
             };
             // Read first: a stream written from its own buffer must not see
             // the bytes it is writing. A byte that isn't known can't be
             // written as if it were.
             let bytes: Vec<u8> = src
                 .borrow()
-                .get(offset..offset.checked_add(count)?)?
+                .get(range)?
                 .iter()
                 .map(|byte| Some(byte.as_i32()? as u8))
                 .collect::<Option<_>>()?;
@@ -147,6 +150,34 @@ pub(super) fn call(
         _ => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
+}
+
+/// The array and the elements of it that `Stream.Read` or `Stream.Write` is
+/// given as `(buffer, offset, count)`, or the exception .NET throws before
+/// touching the stream: `ArgumentNullException` for a null buffer,
+/// `ArgumentOutOfRangeException` for a range that isn't inside it. `None` when
+/// the buffer isn't known.
+fn buffer_range(
+    buffer: Value,
+    offset: i32,
+    count: i32,
+) -> Option<Result<(Array, Range<usize>), Thrown>> {
+    let throw = |exception| Some(Err(Thrown::new(exceptions::runtime(exception))));
+    let array = match buffer {
+        Value::Array(array) => array,
+        Value::Null => return throw(SystemType::ArgumentNullException),
+        _ => return None,
+    };
+    let length = array.borrow().len();
+    let range = usize::try_from(offset)
+        .ok()
+        .zip(usize::try_from(count).ok())
+        .and_then(|(start, count)| Some(start..start.checked_add(count)?))
+        .filter(|range| range.end <= length);
+    match range {
+        Some(range) => Some(Ok((array, range))),
+        None => throw(SystemType::ArgumentOutOfRangeException),
+    }
 }
 
 /// `stream.Write(bytes)`: every byte or none. What the stream grows by is
@@ -239,9 +270,10 @@ mod compression {
 
     /// Handles `newobj DeflateStream|GZipStream(Stream, CompressionMode[, bool])`:
     /// pops the optional `leaveOpen` flag, the `CompressionMode`, and the inner
-    /// stream; in `Decompress` mode, inflates the inner buffer and pushes a
-    /// read-only [`ByteStream`] over the result. Declines (aborting the eval) for
-    /// `Compress`/unknown mode or a non-stream inner.
+    /// stream; in `Decompress` mode, inflates what the inner stream has left
+    /// from its current position and pushes a read-only [`ByteStream`] over the
+    /// result. Declines (aborting the eval) for `Compress`/unknown mode, a
+    /// non-stream inner, or a compressed byte that isn't known.
     pub(crate) fn newobj_decompress_stream(
         callee: &MemberToken,
         emu: &mut Emulator,
@@ -262,10 +294,12 @@ mod compression {
         let compressed = inner.with::<ByteStream, _>(|s| {
             s.buf
                 .borrow()
+                .get(s.pos..)
+                .unwrap_or_default()
                 .iter()
-                .map(|v| v.as_i32().unwrap_or(0) as u8)
-                .collect::<Vec<u8>>()
-        })?;
+                .map(|byte| Some(byte.as_i32()? as u8))
+                .collect::<Option<Vec<u8>>>()
+        })??;
         // Cap the inflated size at the run's remaining heap budget: a
         // decompression bomb (a tiny blob that inflates to gigabytes) in hostile
         // IL must not exhaust the host. Declining the fold leaves the `newobj`

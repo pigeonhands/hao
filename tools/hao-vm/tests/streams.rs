@@ -197,3 +197,54 @@ fn stream_reads_are_charged_to_the_step_budget() {
     // times, not the tens of thousands its instruction count alone allows.
     assert!(report.steps < 200_000, "{}", report.steps);
 }
+
+/// `return new MemoryStream(from).<method>(buffer, offset, count);`, or 0 for
+/// a `method` without a result, with `buffer`, `offset` and `count` as the
+/// arguments.
+fn transfer(io: &mut Io, method: StreamMethod) -> hao::dotnet::il::MethodBody {
+    let byte = io.byte();
+    let (over, transfer) = (io.method(MemoryStreamMethod::NewBytes), io.method(method));
+    Emitter::build(|e| {
+        e.ldc_i4(3).newarr(byte);
+        e.emit(Instruction::newobj(over));
+        e.ldarg(0).ldarg(1).ldarg(2);
+        e.emit(Instruction::callvirt(transfer));
+        if method == StreamMethod::Write {
+            e.ldc_i4(0);
+        }
+        e.ret();
+    })
+}
+
+#[test]
+fn a_range_outside_the_buffer_throws() {
+    let mut io = Io::new();
+    let (read, write) = (
+        transfer(&mut io, StreamMethod::Read),
+        transfer(&mut io, StreamMethod::Write),
+    );
+    let buffer = || bytes(&[Value::I32(0), Value::I32(0)]);
+    let args = |buffer, offset, count| [buffer, Value::I32(offset), Value::I32(count)];
+    for body in [&read, &write] {
+        for (offset, count) in [(0, 3), (1, 2), (3, 0), (-1, 1), (0, -1), (1, i32::MAX)] {
+            let exception = thrown(
+                Run::body(body)
+                    .args(&args(buffer(), offset, count))
+                    .explained(),
+            );
+            assert!(
+                exception.starts_with("System.ArgumentOutOfRangeException"),
+                "{offset}, {count}: {exception}"
+            );
+        }
+        let exception = thrown(Run::body(body).args(&args(Value::Null, -1, -1)).explained());
+        assert!(
+            exception.starts_with("System.ArgumentNullException"),
+            "{exception}"
+        );
+    }
+    let run = |body, offset, count| Run::body(body).args(&args(buffer(), offset, count)).value();
+    assert_eq!(run(&read, 0, 2), Some(Value::I32(2)));
+    assert_eq!(run(&read, 2, 0), Some(Value::I32(0)));
+    assert_eq!(run(&write, 0, 2), Some(Value::I32(0)));
+}
