@@ -30,14 +30,6 @@ use crate::protections::{
 };
 use crate::Result;
 
-/// Generates [`BuiltinProtection`] from a single list of `Variant(PassType)`
-/// entries: the enum, [`all`](BuiltinProtection::all), a private `inner`
-/// accessor, and the [`Protection`] impl — which forwards `name`/`run`/
-/// `on_write` to the wrapped pass's own methods. One list is the only place
-/// the variants are named, so the forwarding can never drift from the passes.
-///
-/// Each entry may carry doc comments (kept on the enum variant) and an optional
-/// `#[cfg(..)]` (kept on the variant, the `all` push and the `inner` arm).
 /// `true` when a catalog entry carries the trailing `default` marker, `false`
 /// when it doesn't — lets [`builtin_protections`] turn the marker's presence
 /// into a compile-time flag.
@@ -50,6 +42,15 @@ macro_rules! default_flag {
     };
 }
 
+/// Generates [`BuiltinProtection`] from a single list of `Variant(PassType)`
+/// entries: the enum, [`all`](BuiltinProtection::all), a private `inner`
+/// accessor, and the [`Protection`] impl — which forwards `name`/`run`/
+/// `on_write` to the wrapped pass's own methods. One list is the only place
+/// the variants are named, so the forwarding can never drift from the passes.
+///
+/// Each entry may carry doc comments (kept on the enum variant) and an optional
+/// `#[cfg(..)]` (kept on the variant, the `all` push and the `inner` arm). A
+/// trailing `default` puts it in [`default_set`](BuiltinProtection::default_set).
 macro_rules! builtin_protections {
     ($(
         $(#[doc = $doc:literal])*

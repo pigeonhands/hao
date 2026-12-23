@@ -213,9 +213,10 @@ let signed = Obfuscator::all().with_signing_key(key);
 ## Command line
 
 The crate is also a binary. With no `--only`, it runs the default set
-(`Obfuscator::all`); the opt-in protections (`resources`, `anti-tamper`,
-`integrity`, `compressor`) are run
-only when named. Output goes through `Obfuscator::write`, so write-side
+(`Obfuscator::all`); the opt-in protections (`constant-pool`, `anti-dump`,
+`opaque-field-predicates`, `vm`, `body-encryption`, `resources`, `anti-tamper`,
+`integrity`, `unsorted-tables`, `decoy-stream`, `compressor`) are run only when
+named. `--without` takes names out of either set. Output goes through `Obfuscator::write`, so write-side
 protections (anti-tamper's trailer) are applied.
 
 ```sh
