@@ -128,6 +128,8 @@ is made with the `unsafe` `Object::from_ptr`.
 - A thread the game didn't start calls `Il2Cpp::attach_thread` before it runs managed code and
   `detach_thread` before it ends. `init_thread` is the thread that ran `il2cpp_init`: Unity's
   main thread.
+- `Il2Cpp::has_started()` tells whether `il2cpp_init` has returned, for code that polls. Attaching a
+  thread before then aborts the game.
 - `on_init` also runs straight away if the mod is injected after the game's Il2Cpp runtime has
   already started (it attaches the injecting thread first), not only when loaded before it.
 - `Il2Cpp::load` + `init_standalone` run a game's Il2Cpp runtime without Unity, which is how the

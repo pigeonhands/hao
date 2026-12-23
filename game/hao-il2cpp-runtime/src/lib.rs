@@ -161,6 +161,10 @@ impl Il2Cpp {
     }
 
     /// The runtime of the game binary already loaded in this process.
+    ///
+    /// The binary is loaded before the game starts the runtime in it. Until
+    /// [`has_started`](Il2Cpp::has_started), nothing else of the runtime may
+    /// be used, or wait for it with [`on_init`].
     pub fn loaded() -> Result<&'static Il2Cpp> {
         if let Some(il2cpp) = INSTANCE.get() {
             return Ok(il2cpp);
@@ -223,7 +227,28 @@ impl Il2Cpp {
         }
     }
 
+    /// Whether the game has started the runtime (`il2cpp_init` has returned).
+    /// Safe to ask at any time, from any thread; for code that polls instead
+    /// of waiting with [`on_init`].
+    ///
+    /// ```no_run
+    /// # fn main() -> hao_il2cpp_runtime::Result<()> {
+    /// let il2cpp = hao_il2cpp_runtime::Il2Cpp::loaded()?;
+    /// if il2cpp.has_started() {
+    ///     il2cpp.attach_thread();
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn has_started(&self) -> bool {
+        loader::has_started(self)
+    }
+
     /// Lets the calling thread run managed code. Needed on threads the game didn't start.
+    ///
+    /// Only once the runtime [has started](Il2Cpp::has_started): before that,
+    /// this makes the runtime's collector start early, and the game aborts
+    /// when it then starts the runtime itself.
     pub fn attach_thread(&self) {
         unsafe { (self.api.il2cpp_thread_attach)((self.api.il2cpp_domain_get)()) };
     }

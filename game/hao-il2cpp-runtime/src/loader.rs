@@ -136,6 +136,15 @@ fn runtime_started(il2cpp: &Il2Cpp) -> bool {
     !unsafe { (il2cpp.api().il2cpp_get_corlib)() }.is_null()
 }
 
+/// Whether the runtime can be used: `il2cpp_init` has returned. While this
+/// crate watches `il2cpp_init` only its return counts, since the core library
+/// is set part-way through. Unwatched, the core library is all there is to go
+/// by.
+pub(crate) fn has_started(il2cpp: &Il2Cpp) -> bool {
+    let init_returned = INITIALIZED.load(Ordering::SeqCst) || INIT_THREAD.get().is_some();
+    init_returned || (!INIT_HOOKED.load(Ordering::SeqCst) && runtime_started(il2cpp))
+}
+
 fn install() -> Result<()> {
     // The binary may already be loaded, and may already be initialised.
     if let Some(path) = loaded_game_assembly() {
@@ -348,8 +357,14 @@ mod tests {
             api.il2cpp_get_corlib = corlib;
             Il2Cpp::new(api, Library::current().unwrap())
         };
-        assert!(!runtime_started(&with_corlib(no_corlib)));
-        assert!(runtime_started(&with_corlib(a_corlib)));
+        for (corlib, started) in [
+            (no_corlib as unsafe extern "C" fn() -> _, false),
+            (a_corlib, true),
+        ] {
+            let il2cpp = with_corlib(corlib);
+            assert_eq!(runtime_started(&il2cpp), started);
+            assert_eq!(il2cpp.has_started(), started);
+        }
     }
 
     #[test]
