@@ -84,11 +84,41 @@ impl Object {
 }
 
 /// A managed string (`Il2CppString*`), possibly null.
+///
+/// One comes from the runtime ([`Il2Cpp::string`], a hook argument, a call's
+/// return) or, for an object known to be a string, from
+/// [`Il2CppString::from_object`]: [`to_rust`](Il2CppString::to_rust) reads
+/// the object as a string without checking, so any object won't do.
+///
+/// ```compile_fail,E0423
+/// use hao_il2cpp_runtime::{Il2CppString, Object};
+///
+/// fn read(object: Object) -> Option<String> {
+///     Il2CppString(object).to_rust()
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Il2CppString(pub Object);
+pub struct Il2CppString(pub(crate) Object);
 
 impl Il2CppString {
+    /// The null reference.
+    pub const NULL: Il2CppString = Il2CppString(Object::NULL);
+
+    /// `object` as the string it is.
+    ///
+    /// # Safety
+    /// `object` must be null or a `System.String`.
+    pub const unsafe fn from_object(object: Object) -> Self {
+        Self(object)
+    }
+
+    /// The string as an object, e.g. for
+    /// [`Field::write_object`](crate::Field::write_object).
+    pub const fn as_object(&self) -> Object {
+        self.0
+    }
+
     /// A new managed string holding `value`; see [`Il2Cpp::string`].
     pub fn new(il2cpp: &Il2Cpp, value: &str) -> Result<Self> {
         il2cpp.string(value)
@@ -102,7 +132,8 @@ impl Il2CppString {
     /// The string's contents, or `None` for null.
     pub fn to_rust(&self) -> Option<String> {
         let il2cpp = Il2Cpp::get()?;
-        // Values of this type only come from string typed arguments and returns.
+        // SAFETY: the object is null or a string: the runtime said so, or the
+        // caller of `from_object` did.
         unsafe { il2cpp.read_string(self.0) }
     }
 }
@@ -111,12 +142,40 @@ impl Il2CppString {
 /// [`Class::type_object`](crate::Class::type_object).
 ///
 /// Only matches parameters declared as `System.Type`, so an overload taking a
-/// `Type` is told apart from one taking a `string` or another class.
+/// `Type` is told apart from one taking a `string` or another class. One comes
+/// from the runtime (a hook argument, a call's return) or, for an object known
+/// to be a `System.Type`, from [`SystemType::from_object`]:
+///
+/// ```
+/// use hao_il2cpp_runtime::{Class, SystemType};
+///
+/// fn type_of(class: &Class) -> SystemType {
+///     // SAFETY: `type_object` gives the class's `System.Type`.
+///     unsafe { SystemType::from_object(class.type_object()) }
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SystemType(pub Object);
+pub struct SystemType(pub(crate) Object);
 
 impl SystemType {
+    /// The null reference.
+    pub const NULL: SystemType = SystemType(Object::NULL);
+
+    /// `object` as the `System.Type` it is.
+    ///
+    /// # Safety
+    /// `object` must be null or a `System.Type`.
+    pub const unsafe fn from_object(object: Object) -> Self {
+        Self(object)
+    }
+
+    /// The type as an object, e.g. to call its methods with
+    /// [`Method::invoke_values`](crate::Method::invoke_values).
+    pub const fn as_object(&self) -> Object {
+        self.0
+    }
+
     /// Whether this is a null reference.
     pub fn is_null(&self) -> bool {
         self.0.is_null()

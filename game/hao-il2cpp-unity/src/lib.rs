@@ -116,17 +116,17 @@ unity_class! {
 
 /// `Debug.Log`: writes to the game's log (`Player.log`).
 pub fn log(message: &str) -> Result<()> {
-    debug_log(il2cpp()?.string(message)?.0)
+    debug_log(il2cpp()?.string(message)?.as_object())
 }
 
 /// `Debug.LogWarning`.
 pub fn log_warning(message: &str) -> Result<()> {
-    debug_log_warning(il2cpp()?.string(message)?.0)
+    debug_log_warning(il2cpp()?.string(message)?.as_object())
 }
 
 /// `Debug.LogError`.
 pub fn log_error(message: &str) -> Result<()> {
-    debug_log_error(il2cpp()?.string(message)?.0)
+    debug_log_error(il2cpp()?.string(message)?.as_object())
 }
 
 /// `Time`.

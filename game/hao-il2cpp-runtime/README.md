@@ -154,7 +154,9 @@ unsafe impl Il2CppValue for Vector2 {
 Enums are passed as their underlying integer. The garbage collector doesn't scan Rust memory, so
 objects kept between calls should be held through a `GcHandle`. An `Object` comes from the
 runtime (a hook argument, a return value, `Class::new_object`); one for an address from elsewhere
-is made with the `unsafe` `Object::from_ptr`.
+is made with the `unsafe` `Object::from_ptr`. An object known to be a string or a
+`System.Type` becomes an `Il2CppString` or a `SystemType` with their `unsafe` `from_object`,
+and `as_object` goes the other way.
 
 ## Fields, arrays and raw hooks
 

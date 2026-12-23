@@ -26,7 +26,7 @@ impl Field {
     ///     let field = il2cpp.class("Assembly-CSharp", "Game", "Player")?.field("_name")?;
     ///     let name = il2cpp.string(name)?;
     ///     // SAFETY: `player` is a `Player`, and `_name` a string.
-    ///     unsafe { field.write_object(Some(player), name.0) }
+    ///     unsafe { field.write_object(Some(player), name.as_object()) }
     /// }
     /// ```
     ///

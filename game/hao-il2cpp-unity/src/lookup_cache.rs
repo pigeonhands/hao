@@ -137,15 +137,15 @@ mod tests {
         let type_at = |address: usize| {
             lookups.set(lookups.get() + 1);
             // SAFETY: only the address is read back.
-            Ok(SystemType(unsafe {
-                Object::from_ptr(address as *mut std::ffi::c_void)
-            }))
+            Ok(unsafe {
+                SystemType::from_object(Object::from_ptr(address as *mut std::ffi::c_void))
+            })
         };
         for _ in 0..3 {
             let player = cache.get::<Player>(|| type_at(0x10)).unwrap();
             let enemy = cache.get::<Enemy>(|| type_at(0x20)).unwrap();
-            assert_eq!(player.0.as_ptr() as usize, 0x10);
-            assert_eq!(enemy.0.as_ptr() as usize, 0x20);
+            assert_eq!(player.as_object().as_ptr() as usize, 0x10);
+            assert_eq!(enemy.as_object().as_ptr() as usize, 0x20);
         }
         assert_eq!(lookups.get(), 2);
     }

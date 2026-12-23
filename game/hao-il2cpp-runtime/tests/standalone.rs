@@ -102,18 +102,18 @@ fn hooks_il2cpp_code() {
 
     // An object is stored in a static field, and in a field of an object.
     let other = il2cpp.string("other").unwrap();
-    unsafe { empty.write_object(None, other.0) }.unwrap();
+    unsafe { empty.write_object(None, other.as_object()) }.unwrap();
     let stored: Il2CppString = unsafe { empty.read_static() };
-    unsafe { empty.write_object(None, empty_string.0) }.unwrap();
+    unsafe { empty.write_object(None, empty_string.as_object()) }.unwrap();
     assert_eq!(stored, other);
     let exception = il2cpp.class("mscorlib", "System", "Exception").unwrap();
     let message = exception.field("_message").unwrap();
     let thrown = exception.new_object();
-    unsafe { message.write_object(Some(thrown), other.0) }.unwrap();
+    unsafe { message.write_object(Some(thrown), other.as_object()) }.unwrap();
     let stored: Il2CppString = unsafe { message.read(thrown) };
     assert_eq!(stored.to_rust().as_deref(), Some("other"));
     assert!(matches!(
-        unsafe { message.write_object(None, other.0) },
+        unsafe { message.write_object(None, other.as_object()) },
         Err(Error::Value(_))
     ));
 
@@ -199,7 +199,7 @@ fn hooks_il2cpp_code() {
                     il2cpp.string(b).unwrap(),
                     method.as_ptr(),
                 )
-                .0,
+                .as_object(),
             )
             .unwrap()
     };
@@ -284,7 +284,7 @@ fn hooks_il2cpp_code() {
         .hook(|s: Il2CppString, original: Original<_, i32>| original.call((s,)) + 1)
         .unwrap();
     let invoke = |text: &str| {
-        let mut args = [il2cpp.string(text).unwrap().0.as_ptr()];
+        let mut args = [il2cpp.string(text).unwrap().as_object().as_ptr()];
         let mut exception = std::ptr::null_mut();
         let result = unsafe {
             (il2cpp.api().il2cpp_runtime_invoke)(
@@ -346,7 +346,8 @@ fn hooks_il2cpp_code() {
         unsafe { il2cpp.class_of(game_object.new_object()) }.name(),
         "GameObject"
     );
-    let pinned = hao_il2cpp_runtime::GcHandle::new(il2cpp, il2cpp.string("kept").unwrap().0);
+    let pinned =
+        hao_il2cpp_runtime::GcHandle::new(il2cpp, il2cpp.string("kept").unwrap().as_object());
     assert_eq!(
         unsafe { il2cpp.read_string(pinned.target()) }.as_deref(),
         Some("kept")

@@ -165,7 +165,8 @@ fn component_type<T: ComponentType>() -> Result<SystemType> {
     let il2cpp = il2cpp()?;
     TYPE_OBJECTS.get::<T>(|| {
         let class = il2cpp.class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?;
-        Ok(SystemType(class.type_object()))
+        // SAFETY: `type_object` gives the class's `System.Type`.
+        Ok(unsafe { SystemType::from_object(class.type_object()) })
     })
 }
 
@@ -489,7 +490,9 @@ impl GameObject {
     /// `AddComponent(typeof(T))`.
     pub fn add_component<T: ComponentType>(&self) -> Result<T> {
         let class = il2cpp()?.class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?;
-        let component = self.add_component_raw(SystemType(class.type_object()))?;
+        // SAFETY: `type_object` gives the class's `System.Type`.
+        let component_type = unsafe { SystemType::from_object(class.type_object()) };
+        let component = self.add_component_raw(component_type)?;
         Ok(T::from_object(component.0))
     }
 

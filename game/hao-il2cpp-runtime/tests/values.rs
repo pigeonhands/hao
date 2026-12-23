@@ -56,7 +56,7 @@ fn fields(il2cpp: &'static Il2Cpp) {
         message.value_type().unwrap(),
         (Type::Pointer, NativeKind::Object)
     );
-    let text = il2cpp.string("on fire").unwrap().0;
+    let text = il2cpp.string("on fire").unwrap().as_object();
     unsafe { message.write_value(Some(exception), &Value::Ptr(text.as_ptr())) }.unwrap();
     assert_eq!(unsafe { message.read::<Object>(exception) }, text);
 
@@ -147,7 +147,7 @@ fn calls(il2cpp: &'static Il2Cpp) {
         .unwrap();
     let mut parsed = 0i32;
     let arguments = [
-        il2cpp.string("1234").unwrap().0.into(),
+        il2cpp.string("1234").unwrap().as_object().into(),
         Value::from(&raw mut parsed).into(),
     ];
     let succeeded = native(unsafe { try_parse.invoke_values(None, &arguments) });
@@ -181,7 +181,7 @@ fn calls(il2cpp: &'static Il2Cpp) {
 
     // An exception comes back as an error.
     let parse = int32.method("Parse", 1).unwrap();
-    let word = il2cpp.string("a word").unwrap().0;
+    let word = il2cpp.string("a word").unwrap().as_object();
     assert!(matches!(
         unsafe { parse.invoke_values(None, &[word.into()]) },
         Err(Error::Exception(_))
