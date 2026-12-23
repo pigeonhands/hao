@@ -88,7 +88,9 @@ impl From<crate::jit::JitError> for Error {
             crate::jit::JitError::TooManyArguments { given, max } => {
                 Error::TooManyArguments { given, max }
             }
-            crate::jit::JitError::NotAPrecode => Error::Other(error.to_string()),
+            crate::jit::JitError::NotAPrecode | crate::jit::JitError::TooManyStubs { .. } => {
+                Error::Other(error.to_string())
+            }
         }
     }
 }

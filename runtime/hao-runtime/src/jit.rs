@@ -12,9 +12,13 @@
 //! slot to redirect a method. Both decode the instruction with iced-x86 rather
 //! than matching raw opcode bytes.
 //!
+//! More than one stub can stand between a method's entry point and its code.
 //! With tiered compilation a not-yet-promoted method's precode points at a
-//! *CallCountingStub* (a call counter) rather than the body; [`resolve_jit_body`]
-//! sees through that stub to the method's current native code.
+//! *CallCountingStub* (a call counter) rather than the body, and the entry
+//! point the runtime hands out for a virtual method is a precode of its own
+//! that jumps to the method's precode. [`resolve_jit_body`] follows them all
+//! to the method's current native code, and [`stub_target`] is one step of
+//! that.
 //!
 //! [`call_native`] and [`call_native_float`] are small trampolines that call a
 //! native function pointer with up to 6 integer arguments, used by script
@@ -32,6 +36,15 @@ pub enum JitError {
     /// The code at the address isn't a `jmp qword ptr [rip+slot]` precode stub,
     /// so there is no target pointer to patch.
     NotAPrecode,
+    /// [`resolve_jit_body`] followed as many stubs as it follows and was
+    /// still at one: the stubs jump in a circle, or this is not a method's
+    /// entry point.
+    TooManyStubs {
+        /// How many stubs were followed.
+        followed: usize,
+        /// The stub the last of them jumps to.
+        stopped_at: usize,
+    },
     /// A [`call_native`]-family call was given more arguments than it passes
     /// in registers; nothing was called.
     TooManyArguments {
@@ -46,6 +59,13 @@ impl fmt::Display for JitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             JitError::NotAPrecode => write!(f, "not a precode (expected ff 25)"),
+            JitError::TooManyStubs {
+                followed,
+                stopped_at,
+            } => write!(
+                f,
+                "followed {followed} stubs and the code at {stopped_at:#x} is still one"
+            ),
             JitError::TooManyArguments { given, max } => {
                 write!(
                     f,
@@ -135,10 +155,10 @@ fn indirect_jmp_slot(insn: &Instruction) -> Option<usize> {
     Some(cell as usize)
 }
 
-/// If `addr` is a CoreCLR tiered-compilation CallCountingStub, returns the
-/// method's current native body (the target of its `jmp qword ptr [cell]`);
-/// otherwise returns `addr`. The stub decrements a call counter and, until it
-/// trips, jumps to the real code:
+/// The method body a CoreCLR tiered-compilation CallCountingStub at `addr`
+/// currently jumps to (the target of its `jmp qword ptr [cell]`), or `None`
+/// when the code there is not one. The stub decrements a call counter and,
+/// until it trips, jumps to the real code:
 ///
 /// ```text
 /// mov rax, [counter_cell]
@@ -154,7 +174,7 @@ fn indirect_jmp_slot(insn: &Instruction) -> Option<usize> {
 ///
 /// `addr` must point to readable code (at least the stub's length).
 #[cfg(target_arch = "x86_64")]
-unsafe fn follow_call_counting_stub(addr: usize) -> usize {
+unsafe fn call_counting_stub_target(addr: usize) -> Option<usize> {
     let code = unsafe { std::slice::from_raw_parts(addr as *const u8, 32) };
     let mut decoder = Decoder::with_ip(64, code, addr as u64, DecoderOptions::NONE);
     let mut saw_counter_dec = false;
@@ -169,33 +189,79 @@ unsafe fn follow_call_counting_stub(addr: usize) -> usize {
             Mnemonic::Dec if insn.op0_kind() == OpKind::Memory => saw_counter_dec = true,
             // `jmp qword ptr [cell]` after the counter — dispatches to the body.
             Mnemonic::Jmp if saw_counter_dec => {
-                if let Some(slot) = indirect_jmp_slot(&insn) {
-                    let body = unsafe { *(slot as *const usize) };
-                    if body != 0 {
-                        return body;
-                    }
-                }
-                break;
+                let body = unsafe { *(indirect_jmp_slot(&insn)? as *const usize) };
+                return (body != 0).then_some(body);
             }
             // A control-flow transfer before the counter: not a counting stub.
             Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Call => break,
             _ => {}
         }
     }
-    addr
+    None
 }
 
-/// Like [`resolve_jit`], but additionally sees through a CoreCLR tiered-
-/// compilation CallCountingStub to the method's current native body. Use this
-/// to get real code to hook; use [`resolve_jit`] for the raw one-level precode
-/// target.
+/// Where the stub at `addr` currently sends a call, or `None` when the code
+/// there is not one of the stubs CoreCLR puts in front of a method's code:
+///
+/// - a precode, which starts with a jump through a slot
+///   (`jmp qword ptr [rip+slot]`) or a relative jump (`jmp rel32`);
+/// - a tiered-compilation call-counting stub, which loads and decrements a
+///   counter and then jumps through a slot.
+///
+/// One step of [`resolve_jit_body`]. A precode of a method that has not been
+/// compiled yet sends the call to its own second half, which is not a stub
+/// in this sense: that is where following ends.
 ///
 /// # Safety
 ///
-/// Same as [`resolve_jit`]; `addr` and any stub it points to must be readable.
+/// `addr` must point to at least 32 bytes of readable memory holding code,
+/// and a jump found there must go through a readable slot.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn resolve_jit_body(addr: usize) -> usize {
-    unsafe { follow_call_counting_stub(resolve_jit(addr)) }
+pub unsafe fn stub_target(addr: usize) -> Option<usize> {
+    let next = unsafe { resolve_jit(addr) };
+    if next != addr {
+        return (next != 0).then_some(next);
+    }
+    unsafe { call_counting_stub_target(addr) }
+}
+
+/// The most stubs [`resolve_jit_body`] follows. A method has at most three in
+/// front of its code: the entry point handed out for it, its own precode
+/// and a call-counting stub.
+#[cfg(target_arch = "x86_64")]
+pub const MAX_STUBS_FOLLOWED: usize = 8;
+
+/// The current native code of the method whose entry point is `addr`:
+/// follows every stub ([`stub_target`]) from there until the code is not a
+/// stub. Use this to get real code to hook; use [`resolve_jit`] for the raw
+/// one-level precode target.
+///
+/// A method that has not been compiled yet resolves to the part of its
+/// precode that compiles it. [`JitError::TooManyStubs`] when
+/// [`MAX_STUBS_FOLLOWED`] stubs do not lead to anything else.
+///
+/// A method whose whole compiled code is one jump (a tail call) reads as a
+/// stub and is followed too; nothing in the code tells the two apart.
+///
+/// # Safety
+///
+/// As for [`stub_target`], for `addr` and each stub it leads to.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn resolve_jit_body(addr: usize) -> Result<usize, JitError> {
+    let mut code = addr;
+    for _ in 0..MAX_STUBS_FOLLOWED {
+        match unsafe { stub_target(code) } {
+            Some(next) => code = next,
+            None => return Ok(code),
+        }
+    }
+    match unsafe { stub_target(code) } {
+        Some(_) => Err(JitError::TooManyStubs {
+            followed: MAX_STUBS_FOLLOWED,
+            stopped_at: code,
+        }),
+        None => Ok(code),
+    }
 }
 
 /// Read `count` bytes starting at `addr` as a hex string, capped at 64.
@@ -386,11 +452,73 @@ mod tests {
             0x74, 0x02, // je +2
             0xff, 0x25, 0x0e, 0x00, 0x00, 0x00, // jmp qword ptr [rip+0x0e] -> cell@32
         ]);
-        write_usize(&mut v, 32, 0xDEAD_BEEF);
+        // The cell holds an address that is read, so it has to be real: a body.
+        let body = buf(&[0x55, 0x48, 0x89, 0xe5]);
+        write_usize(&mut v, 32, body.as_ptr() as usize);
         let base = v.as_ptr() as usize;
         // resolve_jit alone stops at the stub; resolve_jit_body sees through it.
         assert_eq!(unsafe { resolve_jit(base) }, base);
-        assert_eq!(unsafe { resolve_jit_body(base) }, 0xDEAD_BEEF);
+        assert_eq!(unsafe { stub_target(base) }, Some(body.as_ptr() as usize));
+        assert_eq!(
+            unsafe { resolve_jit_body(base) }.unwrap(),
+            body.as_ptr() as usize
+        );
+    }
+
+    /// `jmp qword ptr [rip+2]`, padding, and the slot it jumps through.
+    fn precode_to(target: usize) -> Vec<u8> {
+        let mut precode = buf(&[0xff, 0x25, 0x02, 0x00, 0x00, 0x00]);
+        write_usize(&mut precode, 8, target);
+        precode
+    }
+
+    #[test]
+    fn resolve_jit_body_follows_a_precode_to_a_precode_to_a_counting_stub() {
+        let body = buf(&[0x55, 0x48, 0x89, 0xe5]);
+        let mut counting = buf(&[
+            0x48, 0x8b, 0x05, 0x11, 0x00, 0x00, 0x00, // mov rax,[rip+0x11]
+            0x66, 0xff, 0x08, // dec word ptr [rax]
+            0x74, 0x02, // je +2
+            0xff, 0x25, 0x0e, 0x00, 0x00, 0x00, // jmp qword ptr [rip+0x0e] -> cell@32
+        ]);
+        write_usize(&mut counting, 32, body.as_ptr() as usize);
+        let method_precode = precode_to(counting.as_ptr() as usize);
+        let handed_out = precode_to(method_precode.as_ptr() as usize);
+        let entry = handed_out.as_ptr() as usize;
+
+        // One step at a time, and all of them.
+        assert_eq!(
+            unsafe { resolve_jit(entry) },
+            method_precode.as_ptr() as usize
+        );
+        assert_eq!(
+            unsafe { stub_target(method_precode.as_ptr() as usize) },
+            Some(counting.as_ptr() as usize)
+        );
+        assert_eq!(unsafe { stub_target(body.as_ptr() as usize) }, None);
+        assert_eq!(
+            unsafe { resolve_jit_body(entry) }.unwrap(),
+            body.as_ptr() as usize
+        );
+    }
+
+    #[test]
+    fn resolve_jit_body_gives_up_on_stubs_that_never_end() {
+        // Two precodes that jump to each other.
+        let mut first = precode_to(0);
+        let second = precode_to(first.as_ptr() as usize);
+        write_usize(&mut first, 8, second.as_ptr() as usize);
+        assert!(matches!(
+            unsafe { resolve_jit_body(first.as_ptr() as usize) },
+            Err(JitError::TooManyStubs {
+                followed: MAX_STUBS_FOLLOWED,
+                ..
+            })
+        ));
+        // A slot nothing has been put in yet ends the chain where it is.
+        let empty = precode_to(0);
+        let base = empty.as_ptr() as usize;
+        assert_eq!(unsafe { resolve_jit_body(base) }.unwrap(), base);
     }
 
     #[test]
@@ -424,6 +552,6 @@ mod tests {
     fn resolve_jit_body_passthrough_on_real_body() {
         let v = buf(&[0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
         let base = v.as_ptr() as usize;
-        assert_eq!(unsafe { resolve_jit_body(base) }, base);
+        assert_eq!(unsafe { resolve_jit_body(base) }.unwrap(), base);
     }
 }

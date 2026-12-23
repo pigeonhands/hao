@@ -164,7 +164,7 @@ impl Fixture {
     /// Where `Step`'s code currently is.
     fn step_code(&self) -> usize {
         let entry = self.runtime.method_pointer(ASSEMBLY, TYPE, "Step").unwrap();
-        unsafe { jit::resolve_jit_body(entry as usize) }
+        unsafe { jit::resolve_jit_body(entry as usize) }.unwrap()
     }
 
     fn call_often(&self) {

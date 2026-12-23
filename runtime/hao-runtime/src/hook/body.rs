@@ -2,9 +2,11 @@
 //! patches.
 //!
 //! A method's entry point is normally a precode, a jump through a slot that the
-//! runtime points at the code. Two things stand between it and the code:
+//! runtime points at the code. Three things stand between it and the code:
 //!
 //! - Tiered compilation inserts a call-counting stub.
+//! - The entry point the runtime hands out for a virtual method is a precode
+//!   of its own, which jumps to the method's precode.
 //! - A virtual method's callers go through the type's vtable, so the runtime
 //!   keeps the code in the vtable slot and leaves the precode's slot pointing
 //!   at the precode's own fixup thunk, which only compiles and never becomes
@@ -29,11 +31,23 @@ const STUB_LEN: usize = 32;
 /// # Safety
 /// `handles` must be a live method's, and `entry` that method's entry point.
 pub(super) unsafe fn find(entry: usize, handles: Handles) -> Option<usize> {
-    let follow = |address: usize| {
-        check_readable(address, STUB_LEN).ok()?;
-        Some(unsafe { jit::resolve_jit_body(address) })
-    };
     let is_code = |&address: &usize| unsafe { is_jitted_code_of(address, handles.method) };
+    // Through every stub, and no further than the method's code: code that
+    // is one jump (a tail call) reads as a stub too.
+    let follow = |address: usize| {
+        let mut address = address;
+        for _ in 0..jit::MAX_STUBS_FOLLOWED {
+            if is_code(&address) {
+                break;
+            }
+            check_readable(address, STUB_LEN).ok()?;
+            match unsafe { jit::stub_target(address) } {
+                Some(next) => address = next,
+                None => break,
+            }
+        }
+        Some(address)
+    };
 
     let target = follow(entry)?;
     [target]
@@ -47,8 +61,11 @@ pub(super) unsafe fn find(entry: usize, handles: Handles) -> Option<usize> {
         .chain(unsafe { words_at(handles.method, 8) })
         .find(is_code)
         // Precompiled (ReadyToRun) code has no JIT header. The precode jumping
-        // somewhere that isn't a thunk is all there is to go by.
-        .or_else(|| (target != entry && !unsafe { is_thunk(target) }).then_some(target))
+        // somewhere that is neither a thunk nor one more stub is all there is
+        // to go by.
+        .or_else(|| {
+            (target != entry && !unsafe { is_thunk(target) || is_stub(target) }).then_some(target)
+        })
 }
 
 /// Whether `address` is the start of code the JIT produced for `method`.
@@ -96,6 +113,11 @@ unsafe fn vtable_slots(method_table: usize) -> Vec<usize> {
         .into_iter()
         .flat_map(|chunk| unsafe { words_at(chunk, SLOTS_PER_CHUNK) })
         .collect()
+}
+
+/// Whether the code at `address` is a stub that sends calls on somewhere.
+unsafe fn is_stub(address: usize) -> bool {
+    check_readable(address, STUB_LEN).is_err() || unsafe { jit::stub_target(address) }.is_some()
 }
 
 /// Whether `address` is a precode (or its fixup part), which loads the method
