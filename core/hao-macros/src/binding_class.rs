@@ -28,7 +28,7 @@
 //! ```ignore
 //! #[allow(clippy::enum_variant_names)]
 //! #[derive(::hao::MethodRegistry)]
-//! #[registry(on = GodotType::Control)]
+//! #[registry(on = GodotType::Control, crate = ::hao)]
 //! enum ControlMethod {
 //!     #[sig(instance "get_GlobalPosition" () -> { GodotType::Vector2 })] GetGlobalPosition,
 //!     // ...
@@ -53,6 +53,9 @@
 //! grammar as `#[sig(..)]` (primitives, `[T]`, `{ TypeName }`). `first` sets the
 //! binding's first-parameter type to pick between same-arity overloads. Any
 //! `#[doc]`/attributes on a line land on the generated static.
+//!
+//! A leading `crate = <path>,` names the path the expansion reaches `hao`
+//! through; `hao_runtime` is always reached as `::hao_runtime`.
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
@@ -264,7 +267,7 @@ pub fn expand(block: &BindingClass) -> TokenStream {
         #[doc = #doc]
         #[allow(clippy::enum_variant_names)]
         #[derive(::hao::MethodRegistry)]
-        #[registry(on = #declaring)]
+        #[registry(on = #declaring, crate = ::hao)]
         enum #enum_name {
             #(#variants)*
         }

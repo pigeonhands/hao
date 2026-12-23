@@ -38,7 +38,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, LitStr};
 
-pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
+pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
 
     // Container attribute `#[dotnet(name = "Ns.Type")]`; default = struct name.

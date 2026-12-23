@@ -160,6 +160,8 @@ pub use hao_macros::callchain;
 /// catalog (`SystemType`, …) and a user's own registry for a custom DLL are the
 /// same kind of thing. See [`dotnet::entries::well_known`] for the trait
 /// (`TypeName` + `is_value_type`) it implements.
+///
+/// `#[registry(crate = <path>)]` names another path to `hao` than `::hao`.
 pub use hao_macros::TypeRegistry;
 
 // The registry traits share the derives' names, so `use hao::TypeRegistry;`
@@ -199,17 +201,23 @@ pub use dotnet::entries::well_known::{MethodRegistry, NamespaceRegistry, TypeReg
 /// assert_eq!(stats.namespace(), GameNamespace::Core);
 /// assert_eq!(GameNamespace::Core.name(), "Game.Core");
 /// ```
+///
+/// `#[registry(crate = <path>)]` names another path to `hao` than `::hao`.
 pub use hao_macros::NamespaceRegistry;
 
 /// Derive a *method registry* for an enum naming a type's methods — each variant
 /// carries its signature in `#[sig(..)]`; the enum's `#[registry(on = Type)]`
 /// names the declaring type. See [`dotnet::entries::well_known::RegistryImport`].
+///
+/// `#[registry(crate = <path>)]` names another path to `hao` than `::hao`.
 pub use hao_macros::MethodRegistry;
 
 /// Derive a *field registry* for an enum naming a type's fields — each variant
 /// carries `#[field(<static?> "name" : <ty>)]`; the enum's `#[registry(on = Type)]`
 /// names the declaring type. Generates `field_name`/`is_static`/`declaring` plus
 /// `emit_load`/`emit_store` (import + emit `ldfld`/`stfld` against an `Emitter`).
+///
+/// `#[registry(crate = <path>)]` names another path to `hao` than `::hao`.
 pub use hao_macros::FieldRegistry;
 
 /// A [`MethodBody`](dotnet::il::MethodBody) of managed calls with typed locals

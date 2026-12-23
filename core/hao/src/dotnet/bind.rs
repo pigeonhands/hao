@@ -57,7 +57,8 @@ use crate::dotnet::il::Const;
 
 /// Derives [`DotnetObject`] for a struct from its fields. `#[dotnet(name =
 /// "Ns.Type")]` sets the .NET type name (default: the struct name);
-/// `#[dotnet(rename = "F")]` on a field sets its .NET field name.
+/// `#[dotnet(rename = "F")]` on a field sets its .NET field name, and
+/// `#[dotnet(crate = <path>)]` names another path to `hao` than `::hao`.
 pub use hao_macros::DotnetObject;
 
 /// A described .NET object: its type's full name and field values by name. A

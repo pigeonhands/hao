@@ -14,8 +14,8 @@
 //! `extern crate self as hao;` for its own in-crate uses.
 //!
 //! A crate that reaches hao through another path (a re-export, a renamed
-//! dependency) names it with a leading `crate = <path>,` argument, which
-//! `managed_body!`, `callchain!` and `dotnet_class!` accept:
+//! dependency) names it with `crate = <path>`. The function-like macros take
+//! it as a leading argument:
 //!
 //! ```ignore
 //! let body = my_sdk::hao::managed_body! {
@@ -24,6 +24,15 @@
 //!     result: i32,
 //!     body { return n; },
 //! };
+//! ```
+//!
+//! and the derives in the item's `#[registry(..)]` (or, for `DotnetObject`,
+//! `#[dotnet(..)]`) attribute:
+//!
+//! ```ignore
+//! #[derive(my_sdk::hao::TypeRegistry, Clone, Copy)]
+//! #[registry(crate = ::my_sdk::hao, namespace = "Game", assembly = "Game")]
+//! enum GameType { Player }
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -161,8 +170,11 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro]
 pub fn binding_class(input: TokenStream) -> TokenStream {
-    let block = syn::parse_macro_input!(input as binding_class::BindingClass);
-    binding_class::expand(&block).into()
+    crate_path::expand_with_crate_path(input.into(), |input| {
+        let block: binding_class::BindingClass = syn::parse2(input)?;
+        Ok(binding_class::expand(&block))
+    })
+    .into()
 }
 
 /// `dotnet_class!` — declare a .NET class (a `static class` of static methods,
@@ -258,9 +270,7 @@ pub fn dotnet_class(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(DotnetObject, attributes(dotnet))]
 pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    dotnet_object::expand(input)
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    crate_path::expand_derive_with_crate_path(input, "dotnet", dotnet_object::expand).into()
 }
 
 /// Derives the type-registry surface for an enum whose variants name .NET types
@@ -277,7 +287,10 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(TypeRegistry, attributes(registry))]
 pub fn derive_type_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    registry::expand_type_registry(&input).into()
+    crate_path::expand_derive_with_crate_path(input, "registry", |input| {
+        Ok(registry::expand_type_registry(input))
+    })
+    .into()
 }
 
 /// Derives a *namespace registry* for an enum whose variants name .NET namespaces
@@ -293,9 +306,12 @@ pub fn derive_type_registry(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(NamespaceRegistry, attributes(registry, aggregate))]
 pub fn derive_namespace_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    registry::expand_namespace_registry(&input)
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    crate_path::expand_derive_with_crate_path(
+        input,
+        "registry",
+        registry::expand_namespace_registry,
+    )
+    .into()
 }
 
 /// Derives a *method registry* for an enum whose variants name a declaring type's
@@ -312,8 +328,7 @@ pub fn derive_namespace_registry(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(MethodRegistry, attributes(registry, sig))]
 pub fn derive_method_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    registry::expand_method_registry(&input)
-        .unwrap_or_else(|e| e.to_compile_error())
+    crate_path::expand_derive_with_crate_path(input, "registry", registry::expand_method_registry)
         .into()
 }
 
@@ -326,7 +341,6 @@ pub fn derive_method_registry(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(FieldRegistry, attributes(registry, field))]
 pub fn derive_field_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    registry::expand_field_registry(&input)
-        .unwrap_or_else(|e| e.to_compile_error())
+    crate_path::expand_derive_with_crate_path(input, "registry", registry::expand_field_registry)
         .into()
 }

@@ -376,8 +376,8 @@ fn bump(module: &mut Module) -> hao::error::Result<Entry<Method>> {
 Because a procedural macro emits absolute paths, the generated code refers to
 hao as `::hao::…`, so a crate that invokes these macros normally has a direct
 `hao` dependency. A crate that reaches hao another way (through a re-export, or
-under another name) says where with a leading `crate = <path>,` argument, which
-`managed_body!`, `dotnet_class!` and `callchain!` accept:
+under another name) says where with `crate = <path>`. The function-like macros
+take it as a leading argument:
 
 ```rust,ignore
 let body = my_sdk::hao::managed_body! {
@@ -388,7 +388,16 @@ let body = my_sdk::hao::managed_body! {
 };
 ```
 
-The derives always use `::hao`.
+The derives take it in the item's `#[registry(..)]` attribute (`#[dotnet(..)]`
+for `DotnetObject`):
+
+```rust,ignore
+#[derive(my_sdk::hao::TypeRegistry, Clone, Copy)]
+#[registry(crate = ::my_sdk::hao, namespace = "Game", assembly = "Game")]
+enum GameType {
+    Player,
+}
+```
 
 ## How it works
 
