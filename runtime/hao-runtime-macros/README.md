@@ -78,7 +78,7 @@ parameters.
 
 ## How it works
 
-The macro reads the assembly with [`hao`](../hao) and builds a small thunk assembly with
+The macro reads the assembly with [`hao`](../../core/hao) and builds a small thunk assembly with
 `Module::new`: one static wrapper per bound method that converts arguments, makes the call inside
 a try/catch, and passes objects as `GCHandle`s. Two variants are embedded in your binary, one
 marked `[UnmanagedCallersOnly]` for CoreCLR and one for Mono's unmanaged thunks. At runtime the
@@ -111,4 +111,4 @@ cargo run -p hao-runtime-macros --example regex
   exceptions as errors.
 
 Both bind assemblies of the installed .NET with `framework = "..."`, so they need .NET 8+ but no
-SDK. [`hao-runtime-tests`](../hao-runtime-tests) binds a C# library built from source.
+SDK. [`hao-runtime-tests`](../../tests/hao-runtime-tests) binds a C# library built from source.
