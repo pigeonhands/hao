@@ -18,14 +18,14 @@ static LOAD: extern "C" fn() = load;
 
 extern "C" fn load() {
     hao_godot::init_logging();
-    // Before the CLR loads GodotSharp: has the engine's per-frame method call the mod.
-    hao_godot::lifecycle::hook_scene_tree("libmymod.so");
+    // Before the CLR loads GodotSharp: has the method Godot calls every frame call the mod.
+    hao_godot::lifecycle::hook_frame_callback("libmymod.so");
     hao_godot::on_clr_init(|host| {
         // Attach to the game's CLR and keep the runtime for the rest of the mod.
         let runtime = host.attach_detected().unwrap();
         let _ = hao_godot::set_runtime(runtime.clone());
-        // Patches the compiled method instead if GodotSharp was already loaded.
-        hao_godot::lifecycle::ensure_scene_tree_pump(&runtime).unwrap();
+        // Hooks the compiled method instead if GodotSharp was already loaded.
+        hao_godot::lifecycle::ensure_frame_pump(&runtime).unwrap();
         hao_godot::on_process(|| {
             // Every frame, on Godot's main thread, where the engine's API may be called.
             let runtime = hao_godot::runtime().unwrap();
@@ -46,7 +46,8 @@ extern "C" fn load() {
   work during `coreclr_initialize` corrupts the runtime's bootstrap
 - the engine's API belongs to Godot's main thread: `lifecycle` runs callbacks there every frame,
   and `dispatch::queue` / `dispatch::call` carry a closure there from any other thread (a `call`
-  made on the main thread runs inline, and none is left waiting by `lifecycle::shutdown`)
+  made on the main thread runs inline, and none is left waiting by `lifecycle::shutdown`);
+  `lifecycle::wait_for_first_frame` tells whether the frames arrive
 - `engine` wraps GodotSharp types; more methods are bound with `hao_runtime::bindings!`, or typed
   bindings generated for the game's own assemblies with
   [`hao-runtime-macros`](../hao-runtime-macros)

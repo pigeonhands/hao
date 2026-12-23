@@ -9,10 +9,10 @@
 //! # Architecture
 //!
 //! - **[`lifecycle`]** — per-frame callbacks on the game's main thread.
-//!   [`hook_scene_tree`](lifecycle::hook_scene_tree) is the simplest path
-//!   (rewrites `SceneTree.InvokeGodotClassMethod`, which the engine calls for
-//!   the tree's per-frame notifications, in GodotSharp via IL patching — works
-//!   for any game, with auto-fallback to native patching for DLL injection).
+//!   [`hook_frame_callback`](lifecycle::hook_frame_callback) and
+//!   [`ensure_frame_pump`](lifecycle::ensure_frame_pump) set them up in any
+//!   game with C#, on the method Godot itself calls into C# every frame:
+//!   rewritten as GodotSharp loads, or hooked where it was loaded before.
 //! - **[`dispatch`]** — work handed to the main thread from other threads, run
 //!   each frame by the lifecycle pump.
 //! - **[`engine`]** — lazy-resolved bindings to `GodotSharp` engine types
@@ -30,14 +30,14 @@
 //!
 //! extern "C" fn load() {
 //!     hao_godot::init_logging();
-//!     // Set up IL rewrite before the CLR loads GodotSharp.
-//!     hao_godot::lifecycle::hook_scene_tree("libmymod.so");
+//!     // Before the CLR loads GodotSharp, which is rewritten as it loads.
+//!     hao_godot::lifecycle::hook_frame_callback("libmymod.so");
 //!     hao_godot::on_clr_init(|host| {
 //!         let runtime = host.attach_detected().unwrap();
 //!         // For `hao_godot::runtime()`, which `scene` and queued closures use.
 //!         let _ = hao_godot::set_runtime(runtime.clone());
-//!         // Falls back to native patching if GodotSharp was already loaded.
-//!         hao_godot::lifecycle::ensure_scene_tree_pump(&runtime).unwrap();
+//!         // Hooks the compiled method if GodotSharp was already loaded.
+//!         hao_godot::lifecycle::ensure_frame_pump(&runtime).unwrap();
 //!         hao_godot::on_process(|| {
 //!             // Every frame, on Godot's main thread.
 //!         });
