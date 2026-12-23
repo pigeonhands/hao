@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/hao-il2cpp.svg)](https://crates.io/crates/hao-il2cpp) [![docs.rs](https://img.shields.io/docsrs/hao-il2cpp)](https://docs.rs/hao-il2cpp) [![license](https://img.shields.io/crates/l/hao-il2cpp.svg)](https://github.com/pigeonhands/hao)
 
-Read Unity Il2Cpp games and regenerate their .NET assemblies with [`hao`](../hao): typed
+Read Unity Il2Cpp games and regenerate their .NET assemblies with [`hao`](../../core/hao): typed
 declaration ("dummy") DLLs to browse in ILSpy and compile against. Calling the game at runtime is
 done from Rust with [`hao-il2cpp-runtime`](../hao-il2cpp-runtime), not a managed C# host — so
 these assemblies are reference artifacts, and the execution path is Rust rather than managed
@@ -25,7 +25,8 @@ proxy classes.
       values from v29+ metadata (primitives, strings, enums, simple `System.Type`, arrays);
       attributes whose blob can't be re-encoded exactly (`object` params, generic/array `Type`)
       are dropped, never guessed
-- [x] metadata **v31** (later Unity 2022.3 LTS / 2023.x): **unverified against a real v31 game**
+- [x] metadata **v31** (later Unity 2022.3 LTS / 2023.x) and **v38** (Unity 6): **unverified
+      against a real game**
 - [x] call the game's methods at runtime — done from **Rust**, not a managed C# host. The
       generated assemblies are reference artifacts (browse in ILSpy, compile against); live calls
       and hooks run through [`hao-il2cpp-runtime`](../hao-il2cpp-runtime)'s typed `call`/`hook`,
@@ -101,7 +102,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/). St
 | [`binary`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/binary/index.html) | the game binary's registration tables |
 | [`fixtures`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/fixtures/index.html) | a small game built in code, for tests (the `test-fixtures` feature) |
 
-The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+The `reflect` feature adds facet reflection roots, as in [hao](../../core/hao#reflection).
 
 ## A game for your tests
 

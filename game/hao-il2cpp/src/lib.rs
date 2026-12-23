@@ -1,6 +1,8 @@
 //! Reads Unity Il2Cpp games, to generate .NET declaration assemblies with hao.
 //!
-//! Work in progress: metadata v29 with ELF game binaries.
+//! Reads metadata v29, v31, v38 and v39 (Unity 2021.2 to Unity 6) and ELF and PE
+//! game binaries; [`metadata`] says which versions are checked against real
+//! games.
 //!
 //! [`Game`] is the entry point. It finds a game's `global-metadata.dat` and
 //! `GameAssembly`, and gives types, fields and methods by name with their types

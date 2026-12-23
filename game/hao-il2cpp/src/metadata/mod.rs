@@ -3,7 +3,7 @@
 //! Types of fields, parameters and return values are indices into the
 //! `Il2CppType` table, which lives in the game binary, not in this file.
 //!
-//! Three metadata versions are supported:
+//! Four metadata versions are supported:
 //! - **v29** (Unity 2021.2 – 2023.x): header entries are `(offset, size)` pairs.
 //! - **v31** (later Unity 2022.3 LTS / 2023.x): identical to v29 except the
 //!   method record gained a `returnParameterToken` field (so each record is 4
@@ -11,14 +11,14 @@
 //!   layouts match v29. **Unverified against a real v31 game** (none available).
 //! - **v38 / v39** (Unity 6): each header entry carries a record count (12-byte
 //!   entries), and index fields are **variable-width** — as narrow as their
-//!   target table's count allows (≤255→1 byte, ≤65535→2, else 4). So "v39" is not one fixed layout; record sizes depend on
-//!   the game's table sizes, and the counts are the ground truth. `read_tables`
+//!   target table's count allows (≤255→1 byte, ≤65535→2, else 4). So "v39" is not one
+//!   fixed layout; record sizes depend on the game's table sizes, and the counts are the ground truth. `read_tables`
 //!   derives the widths from them (see `index_size`); `TypeIndex` is inferred
 //!   from the parameter record's stride since the Il2CppType table is in the
 //!   binary and must come out as 1, 2 or 4 bytes; each table's size must equal
 //!   its record count times the derived record size, or parsing fails with
-//!   [`Error::BadSection`]. v39 additionally drops `element_type_index`. Validated end-to-end
-//!   against real Unity 6 games; v38 shares the reader but is unverified.
+//!   [`Error::BadSection`]. v39 additionally drops `element_type_index`.
+//!   Validated end-to-end against real Unity 6 games; v38 shares the reader but is unverified.
 //!
 //! ```no_run
 //! use hao_il2cpp::Metadata;
