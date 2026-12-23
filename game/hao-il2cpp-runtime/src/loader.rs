@@ -293,7 +293,7 @@ fn game_binary_loaded(name: &str, handle: *mut c_void) {
 }
 
 /// A detour function's address, as the hooking calls take it.
-fn detour_address(detour: *const ()) -> NonNull<c_void> {
+pub(crate) fn detour_address(detour: *const ()) -> NonNull<c_void> {
     NonNull::new(detour.cast_mut().cast()).expect("a function's address is never null")
 }
 

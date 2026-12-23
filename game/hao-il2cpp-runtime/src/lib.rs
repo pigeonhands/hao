@@ -52,6 +52,7 @@ mod loader;
 mod lookup_generation;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+mod shutdown;
 mod typed;
 
 use std::{
@@ -127,7 +128,7 @@ static INSTANCE: OnceLock<Il2Cpp> = OnceLock::new();
 /// The game's Il2Cpp runtime.
 pub struct Il2Cpp {
     api: Api,
-    _library: Library,
+    library: Library,
     /// `MethodInfo*` by metadata token, per `Il2CppImage*`, filled the first
     /// time [`Il2Cpp::method`] looks in an image.
     methods_by_token: Mutex<HashMap<usize, HashMap<u32, usize>>>,
@@ -149,7 +150,7 @@ impl Il2Cpp {
     fn new(api: Api, library: Library) -> Self {
         Self {
             api,
-            _library: library,
+            library,
             methods_by_token: Mutex::new(HashMap::new()),
         }
     }
@@ -249,8 +250,19 @@ impl Il2Cpp {
     /// Only once the runtime [has started](Il2Cpp::has_started): before that,
     /// this makes the runtime's collector start early, and the game aborts
     /// when it then starts the runtime itself.
+    ///
+    /// A thread may stay attached until the game quits. The game's
+    /// `il2cpp_shutdown` would wait for it for good, so this hooks that
+    /// function, and the call is left out while such a thread is attached.
     pub fn attach_thread(&self) {
-        unsafe { (self.api.il2cpp_thread_attach)((self.api.il2cpp_domain_get)()) };
+        unsafe {
+            if !(self.api.il2cpp_thread_current)().is_null() {
+                return;
+            }
+            shutdown::watch(&self.library);
+            shutdown::thread_attached();
+            (self.api.il2cpp_thread_attach)((self.api.il2cpp_domain_get)());
+        }
     }
 
     /// Takes the calling thread back out of the runtime, undoing
@@ -261,6 +273,7 @@ impl Il2Cpp {
             let thread = (self.api.il2cpp_thread_current)();
             if !thread.is_null() {
                 (self.api.il2cpp_thread_detach)(thread);
+                shutdown::thread_detached();
             }
         }
     }

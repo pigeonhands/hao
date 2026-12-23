@@ -346,4 +346,20 @@ fn hooks_il2cpp_code() {
         LATE_RAN.load(Ordering::SeqCst),
         "on_init after init should run immediately"
     );
+
+    // The game quits while a mod's thread is attached and never detaches:
+    // the shutdown returns instead of waiting for it.
+    let (attached, is_attached) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        il2cpp.attach_thread();
+        attached.send(()).unwrap();
+        loop {
+            std::thread::park();
+        }
+    });
+    is_attached.recv().unwrap();
+    let binary = native::Library::loaded(hao_il2cpp_runtime::find_game_assembly(&game).unwrap());
+    let shutdown = binary.unwrap().get_ptr("il2cpp_shutdown").unwrap();
+    let shutdown: extern "C" fn() = unsafe { std::mem::transmute(shutdown) };
+    shutdown();
 }
