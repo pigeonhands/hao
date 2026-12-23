@@ -156,8 +156,9 @@ impl MainThreadQueue {
     /// Records `thread` as the main thread, if none is recorded yet. For code
     /// that learns which thread is the engine's main thread while running on
     /// another one: from then on a [`call`](Self::call) on `thread` runs
-    /// inline, and one from any other thread is queued for it, before the
-    /// first [`pump`](Self::pump) has run.
+    /// inline, and one from any other thread is queued for it once a pump is
+    /// known to be there ([`mark_pump_installed`](Self::mark_pump_installed),
+    /// or a first [`pump`](Self::pump)).
     ///
     /// ```
     /// use hao_runtime::dispatch::MainThreadQueue;

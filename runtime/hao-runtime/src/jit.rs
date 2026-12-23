@@ -28,15 +28,19 @@
 //!
 //! ```no_run
 //! use hao_runtime::{jit, Runtime};
-//! # fn f(runtime: &Runtime) -> Result<(), Box<dyn std::error::Error>> {
-//! let entry = runtime.method_pointer("Game", "Game.Player", "Heal")? as usize;
-//! // SAFETY: a method's entry point.
-//! let code = unsafe { jit::resolve_jit_body(entry) }?;
-//! if unsafe { jit::is_jit_compiled_code(code) } && unsafe { jit::stub_target(code) }.is_some() {
-//!     println!("{code:#x} is the method's code and starts with a jump: it is patched");
+//!
+//! fn f(runtime: &Runtime) -> Result<(), Box<dyn std::error::Error>> {
+//!     let entry = runtime.method_pointer("Game", "Game.Player", "Heal")? as usize;
+//!     // SAFETY: a method's entry point.
+//!     let code = unsafe { jit::resolve_jit_body(entry) }?;
+//!     // SAFETY: the method's code.
+//!     let is_patched =
+//!         unsafe { jit::is_jit_compiled_code(code) && jit::stub_target(code).is_some() };
+//!     if is_patched {
+//!         println!("{code:#x} is the method's code and starts with a jump");
+//!     }
+//!     Ok(())
 //! }
-//! # Ok(())
-//! # }
 //! ```
 //!
 //! [`call_native`] and [`call_native_float`] are small trampolines that call a

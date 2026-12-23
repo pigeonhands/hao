@@ -11,8 +11,9 @@
 //! only readability is checked before a write.
 //!
 //! The guard catches inaccessible memory, not a wrong type or a misaligned
-//! offset, so the address-taking functions are `unsafe`. [`Field<T>`] is the typed handle: made `unsafe`ly from an object and
-//! an offset, it then offers guarded [`get`](Field::get)/[`set`](Field::set)
+//! offset, so the address-taking functions are `unsafe`. [`Field<T>`] is the
+//! typed handle: made `unsafe`ly from an object and an offset, it then offers
+//! guarded [`get`](Field::get)/[`set`](Field::set)
 //! (where a stale pointer stays recoverable) and unguarded
 //! [`read`](Field::read)/[`write`](Field::write). A type only known at run time
 //! is read and written with [`read_value_at`] and [`write_value_at`].

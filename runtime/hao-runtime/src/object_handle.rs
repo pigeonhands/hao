@@ -30,8 +30,8 @@
 //!     // SAFETY: the pointers are those methods, called with their arguments.
 //!     let node = unsafe { runtime.call_returning_handle(root, &[]) }?;
 //!     if !node.is_null() {
-//!         let name_length = unsafe { runtime.call_on_handle(get_name, &node, &[]) }?;
-//!         println!("{name_length}");
+//!         let name = unsafe { runtime.call_on_handle_returning_string(get_name, &node, &[]) }?;
+//!         println!("{name:?}");
 //!     }
 //!     Ok(())
 //! }

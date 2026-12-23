@@ -28,11 +28,10 @@ use crate::Error;
 /// let ty = field_type("float").unwrap();
 /// // SAFETY: a `float` is at the address.
 /// unsafe {
-///     assert_eq!(read_value_at(&ty, address)?, Value::F32(80.0));
-///     write_value_at(address, &Value::F32(100.0))?;
+///     assert_eq!(read_value_at(&ty, address).unwrap(), Value::F32(80.0));
+///     write_value_at(address, &Value::F32(100.0)).unwrap();
 /// }
 /// assert_eq!(health, 100.0);
-/// # Ok::<(), hao_runtime::Error>(())
 /// ```
 ///
 /// # Safety

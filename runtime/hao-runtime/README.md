@@ -46,7 +46,9 @@ let runtime = Runtime::mono(&MonoOptions {
   `bool`, raw pointers and `ClrObject` (a managed object by address); `new_managed_string` /
   `read_managed_string` convert strings, on both backends. Arbitrary value-type structs are out of
   scope. Every function that takes a raw method pointer or object address is `unsafe`: nothing
-  checks that the pointer is a method with the signature the call assumes.
+  checks that the pointer is a method with the signature the call assumes. `call` goes straight to
+  the pointer, so on CoreCLR, from a thread outside managed code, it is only for a method that
+  neither allocates nor waits; a `Binding`, `invoke` or `call_managed` calls any method.
 
   ```rust
   use hao_runtime::{Result, Runtime};
@@ -58,7 +60,10 @@ let runtime = Runtime::mono(&MonoOptions {
   }
   ```
 - A managed exception comes back as `Error::Managed { type_name, message }`, the exception type's
-  full name and its `Message`, from every call route on both backends:
+  full name and its `Message`. On CoreCLR every call but the typed `call` catches it. On Mono
+  `call_managed`, `invoke_method`, `OriginalCall` and `call_with_handles_keeping_exception` catch
+  it; the direct calls (`call`, `invoke`, `try_call_*`, `call_on_handle` and `Binding::call*`
+  among them) do not, and an exception ends the process:
 
   ```rust
   use hao_runtime::{Error, Result, Runtime};
@@ -270,7 +275,7 @@ let runtime = Runtime::mono(&MonoOptions {
   ```rust
   use hao_runtime::{MethodHook, Original, Result, Runtime};
 
-  /// The hook lasts as long as the value returned.
+  /// The hook stays until `MethodHook::remove` is called on the value returned.
   fn quarter_damage(runtime: &Runtime) -> Result<MethodHook> {
       runtime.hook_method(
           "Game", "Game.Player", "TakeDamage",
@@ -419,7 +424,19 @@ let runtime = Runtime::mono(&MonoOptions {
   ```
 
   On Mono the runtime's own invoke makes the calls no helper can (a struct by value, more than 16
-  arguments), and enters the hook again for them; `OriginalCall::let_through` tells that entry.
+  arguments), and enters the hook again for them. So each hook on the method starts by asking
+  whether to go straight on to the code beneath it: `OriginalCall::let_through` tells the entry the
+  hook's own call makes, and `OriginalCall::is_on_its_way_to` one that a hook further down is
+  making:
+
+  ```rust
+  use hao_runtime::OriginalCall;
+
+  /// `own` is the hook's `OriginalCall`, if it has one, and `hooked` the address it is on.
+  fn goes_straight_on(own: Option<&OriginalCall>, hooked: usize) -> bool {
+      own.is_some_and(OriginalCall::let_through) || OriginalCall::is_on_its_way_to(hooked)
+  }
+  ```
 - `Runtime::keep_compiled_code` keeps such a hook in use on .NET. Tiered compilation replaces the code
   of a method that is called often, and a hook at an address is left behind in the old code; while the
   returned `KeptCode` lives, the method keeps the code it has (x86-64, .NET 8 to 10; `hook_method`
@@ -541,8 +558,9 @@ let runtime = Runtime::mono(&MonoOptions {
   A `call` on the main thread runs inline; one made before the main thread is known, before
   anything pumps the queue, or after `shut_down` returns a `DispatchError` instead of waiting
   forever. A thread that learns the main thread's id records it with
-  `QUEUE.set_main_thread_id(thread)`, so calls are taken before the first pump. A pump that sits
-  in a method the game never calls holds every closure for good; `on_stall` reports that:
+  `QUEUE.set_main_thread_id(thread)`, and `QUEUE.mark_pump_installed()` says that the per-frame
+  callback is registered; after both, calls are taken before the first pump. A pump that sits in a
+  method the game never calls holds every closure for good; `on_stall` reports that:
 
   ```rust
   use std::time::Duration;
@@ -555,13 +573,14 @@ let runtime = Runtime::mono(&MonoOptions {
   }
   ```
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
-  with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
+  with `coreclr`) loads a [`hao`](../../core/hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
   needed.
 - `Runtime::mono_attach` attaches to a Mono runtime already running in the process, for a mod
   loaded into a Unity Mono game (point `MonoOptions.library` at the game's own Mono, or leave it
-  unset to find a loaded Mono by its usual names, passing over one that isn't running). It never loads a Mono itself, so it fails when
-  none is running. Loading assemblies and calling methods then work as usual. For a CoreCLR game,
+  unset to find a loaded Mono by its usual names, passing over one that isn't running). It never
+  loads a Mono itself, so it fails when none is running. Loading assemblies and calling methods
+  then work as usual. For a CoreCLR game,
   `attach::on_clr_init` captures the game's host as it starts (or once it has started) and
   `ClrHost::attach_detected` builds a `Runtime` on it, reading the game's .NET version off the
   loaded runtime (`ClrHost::attach(major)` when you'd rather say it).
@@ -596,10 +615,14 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
 | [`binding`](https://docs.rs/hao-runtime/latest/hao_runtime/binding/index.html) | `Binding`: a method found by name once and called through typed `call*` methods; declared with [`bindings!`](https://docs.rs/hao-runtime/latest/hao_runtime/macro.bindings.html) |
 | [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted; `SharedObjectHandle`: one handle with several owners |
+| [`managed_method`](https://docs.rs/hao-runtime/latest/hao_runtime/managed_method/index.html) | `call_managed`: a call by the route its arguments, the thread and the runtime need |
+| [`original_call`](https://docs.rs/hao-runtime/latest/hao_runtime/original_call/index.html) | `OriginalCall`: calling a hooked method from inside its hook |
+| [`invoke`](https://docs.rs/hao-runtime/latest/hao_runtime/invoke/index.html) | reflective calls on Mono, structs by value included |
 | [`handle_call`](https://docs.rs/hao-runtime/latest/hao_runtime/handle_call/index.html) | `call_with_handles`: calls with handles, integers and floats in any argument order |
 | [`caught_exception`](https://docs.rs/hao-runtime/latest/hao_runtime/caught_exception/index.html) | calls that keep what the method threw as an object, and throwing it again from a detour |
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
 | [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
+| [`math`](https://docs.rs/hao-runtime/latest/hao_runtime/math/index.html) | `Vector2`, `Vector2I` and `Vector3` |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
 | [`gc_safe_region`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_safe_region/index.html) | the thread states of both runtimes, and `in_gc_safe_region` for waits in native code that managed code entered |
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
@@ -615,7 +638,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | `coreclr` | yes | the CoreCLR backend |
 | `mono` | | the Mono backend |
 | `hao` | (with `coreclr`) | `Runtime::load_module` for modules built or edited with hao |
-| `reflect` | | facet reflection roots, as in [hao](../hao#reflection) |
+| `reflect` | | facet reflection roots, as in [hao](../../core/hao#reflection) |
 
 With no backend feature the crate still builds: `dispatch`, `memory`, `math` and the error types
 are there, and a `Runtime` can't be made.
@@ -631,10 +654,12 @@ operation.
 | `function_pointer` | `[UnmanagedCallersOnly]` static methods | any static method, through a thunk with a trailing exception argument |
 | `method_pointer`, `method_pointer_from_loaded`, `corlib_method_pointer` | yes | yes |
 | `find_method_from_loaded`, `_typed`, `_sig`; `Binding`, `bindings!` | yes | yes |
-| `call`, `invoke`, `invoke_float`, `Binding::call*` | yes, routed by GC mode | yes |
+| `call` | yes, straight to the pointer; does not catch an exception | yes, a direct call, which does not catch an exception |
+| `invoke`, `invoke_float`, `Binding::call*` | yes, routed by GC mode | yes, a direct call, which does not catch an exception |
 | `try_call_integers`, `try_call_f64`, `try_call_void_f32`, `try_call_void_f64` | yes, routed by GC mode; an exception is an error in a raw detour too | a direct call, which does not catch an exception |
-| `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
-| `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
+| `ObjectHandle` | yes | yes |
+| `call_returning_handle`, `call_returning_string` | yes | yes, a direct call, which does not catch an exception |
+| `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes, a direct call, which does not catch an exception |
 | `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
 | `SharedObjectHandle`, `free_handles_on`, `free_pending_handles` | yes | yes |
 | `can_call_here` | `false` in a raw detour before `warm_try_call` has run | always `true` |
@@ -670,7 +695,10 @@ operation.
 cargo run -p hao-runtime --example generate_and_call
 cargo run -p hao-runtime --example patch_in_memory
 cargo run -p hao-runtime --example hook_managed
+cargo run -p hao-runtime --example call_any_method
+cargo run -p hao-runtime --example registry_emit
 cargo run -p hao-runtime --features mono --example mono
+cargo run -p hao-runtime --features mono --example mono_attach
 ```
 
 - [`generate_and_call`](examples/generate_and_call.rs): builds a class with hao (arithmetic, a
@@ -680,5 +708,10 @@ cargo run -p hao-runtime --features mono --example mono
 - [`hook_managed`](examples/hook_managed.rs): hooks managed methods with Rust functions that run
   before or after the original, by rewriting their IL to call a native function pointer.
 - [`mono`](examples/mono.rs): the Mono backend, including a call that throws.
-- [`call_any_method`](examples/call_any_method.rs): calls plain static methods (no `[UnmanagedCallersOnly]`) with `method_pointer`, including one whose IL was patched before loading.
-- [`mono_attach`](examples/mono_attach.rs): attaches to a Mono runtime already running in the process and calls into it.
+- [`call_any_method`](examples/call_any_method.rs): calls plain static methods (no
+  `[UnmanagedCallersOnly]`) with `method_pointer`, including one whose IL was patched before
+  loading.
+- [`registry_emit`](examples/registry_emit.rs): builds method bodies from registry types, methods
+  and fields that import themselves, then runs them.
+- [`mono_attach`](examples/mono_attach.rs): attaches to a Mono runtime already running in the process
+  and calls into it.
