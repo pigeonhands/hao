@@ -199,6 +199,10 @@ and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericPar
 `Module::embedded_resource` write and read embedded resources. `Method::with_attribute` with
 `Module::corlib_attribute` adds attributes such as `[UnmanagedCallersOnly]`.
 `Property::new` and `Event::new` start a property or event to wire accessors onto.
+`Constant::new` encodes a `bool`, integer, float or string (and `Constant::null` a null
+reference) as the value of a `const` field, an enum member, a parameter default or a property,
+set with `Field::set_constant`/`Param::set_constant`/`Property::set_constant`;
+`Constant::decode` reads one back as a typed `ConstantValue`.
 
 `Module::add_type` and `add_nested_type` make the added type the declaring type of the members
 it lists. To add a copy of an existing type, pass `TypeDef::deep_clone()`, which copies every

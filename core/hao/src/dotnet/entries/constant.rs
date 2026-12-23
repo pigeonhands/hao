@@ -2,7 +2,10 @@ use crate::dotnet::signature::ElementType;
 
 /// A compile time constant for a field, parameter or property (ECMA-335
 /// II.22.9). [`value`](Self::value) is the raw little-endian blob;
-/// [`decode`](Self::decode) turns it into a typed [`ConstantValue`].
+/// [`decode`](Self::decode) turns it into a typed [`ConstantValue`], and
+/// [`new`](Self::new) builds one from a Rust value. Set it on a field,
+/// parameter or property with their `set_constant`, which keeps the
+/// `HasDefault` flag in step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Constant {

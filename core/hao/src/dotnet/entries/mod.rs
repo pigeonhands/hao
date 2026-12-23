@@ -37,6 +37,7 @@ mod attribute_value;
 mod attributes;
 mod base_types;
 mod constant;
+mod constant_encode;
 mod deep_clone;
 mod handle;
 mod members;
