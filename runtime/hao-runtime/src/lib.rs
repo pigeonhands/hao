@@ -27,6 +27,8 @@
 //! | [`ObjectHandle::read_object_field`], [`ObjectHandle::write_object_field`] | a reference field of a handle's object read into a new handle, or stored through the collector's write barrier ([`object_handle::contents`]) |
 //! | [`ObjectHandle::enumerate_objects`], [`ObjectHandle::is_same_object`] | each element of a collection as a rooted handle, and whether two handles name one object |
 //! | [`ObjectHandle::pin`], [`ObjectHandle::with_pinned_address`] | an address that stays the object's: a pinning handle ([`PinnedObjectHandle`]) for what the runtime pins, or any object held in place while a closure runs ([`object_handle::pinned`]) |
+//! | [`SharedObjectHandle`], [`free_handles_on`], [`free_pending_handles`] | a counted handle that can be dropped on any thread and in any state, and is freed later by the main thread or a call made anyway ([`object_handle::shared`]) |
+//! | [`Runtime::can_call_here`] | whether the calling thread can make these calls right now |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
 //!
 //! Nothing can check that a raw pointer is a method with the signature a call
@@ -167,7 +169,9 @@ pub use hook::{HookCallback, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
-pub use object_handle::{ObjectHandle, PinnedObjectHandle};
+pub use object_handle::{
+    free_handles_on, free_pending_handles, ObjectHandle, PinnedObjectHandle, SharedObjectHandle,
+};
 pub use shared_runtime::{runtime, set_runtime};
 
 // hao's types appear in this crate's own public API (`load_module`,

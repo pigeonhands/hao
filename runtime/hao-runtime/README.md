@@ -112,6 +112,25 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
+- Dropping an `ObjectHandle` calls the runtime, which not every thread can do at every moment. A
+  `SharedObjectHandle` is a counted reference to one that can be dropped anywhere: its last drop
+  only puts the handle on a list. The main thread behind `free_handles_on` frees the list, or
+  `free_pending_handles` does, called next to a call that is made anyway.
+  `Runtime::can_call_here` says whether the calling thread is one that can.
+
+  ```rust
+  use hao_runtime::{free_handles_on, MainThreadQueue, ObjectHandle, SharedObjectHandle};
+
+  static QUEUE: MainThreadQueue = MainThreadQueue::new();
+
+  /// The player for the game's code, and the same one for the overlay's thread, which may be
+  /// the last to drop it.
+  fn share(player: ObjectHandle) -> (SharedObjectHandle, SharedObjectHandle) {
+      free_handles_on(&QUEUE);
+      let player = SharedObjectHandle::from(player);
+      (player.clone(), player)
+  }
+  ```
 - `call_with_handles` passes handles in any argument position, mixed with integers, `float`s and
   `double`s, and returns nothing, an integer, a float, a copied `string` or a new handle. Each
   handle becomes its object inside managed code, so no address is held in between. On CoreCLR a
@@ -424,7 +443,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | --- | --- |
 | [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
 | [`binding`](https://docs.rs/hao-runtime/latest/hao_runtime/binding/index.html) | `Binding`: a method found by name once and called through typed `call*` methods; declared with [`bindings!`](https://docs.rs/hao-runtime/latest/hao_runtime/macro.bindings.html) |
-| [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted |
+| [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted; `SharedObjectHandle`: one handle with several owners |
 | [`handle_call`](https://docs.rs/hao-runtime/latest/hao_runtime/handle_call/index.html) | `call_with_handles`: calls with handles, integers and floats in any argument order |
 | [`caught_exception`](https://docs.rs/hao-runtime/latest/hao_runtime/caught_exception/index.html) | calls that keep what the method threw as an object, and throwing it again from a detour |
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
@@ -465,6 +484,8 @@ operation.
 | `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
 | `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
 | `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
+| `SharedObjectHandle`, `free_handles_on`, `free_pending_handles` | yes | yes |
+| `can_call_here` | `false` in a raw detour before `warm_try_call` has run | always `true` |
 | `ObjectHandle::read_object_field`, `write_object_field` | yes, inside managed code; the store is a managed reference store | yes, on the attached thread; the store is `mono_gc_wbarrier_set_field`, unsupported on a Mono that does not export it |
 | `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |

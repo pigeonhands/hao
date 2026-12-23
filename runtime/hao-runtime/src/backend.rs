@@ -29,6 +29,12 @@ pub(crate) trait RuntimeBackend: Send + Sync {
     /// Lets the calling thread run managed code.
     fn attach_thread(&self) {}
 
+    /// Whether the calling thread can call managed methods in the state it is
+    /// in.
+    fn can_call_here(&self) -> bool {
+        true
+    }
+
     /// Runs `managed_work`, a call of a method through its code pointer,
     /// with the calling thread in the state the runtime expects of a thread
     /// running managed code. Here: as it is.

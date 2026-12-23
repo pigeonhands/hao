@@ -781,6 +781,10 @@ impl crate::backend::RuntimeBackend for CoreClr {
         unsafe { CoreClr::in_gc_safe_region(self, callback, context) }
     }
 
+    fn can_call_here(&self) -> bool {
+        !crate::gc_mode::is_cooperative() || self.is_warm()
+    }
+
     fn as_coreclr(&self) -> Option<&CoreClr> {
         Some(self)
     }

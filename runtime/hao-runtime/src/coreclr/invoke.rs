@@ -110,6 +110,12 @@ impl CoreClr {
         self.rethrow_entry().map(drop)
     }
 
+    /// Whether everything [`warm_try_call`](Self::warm_try_call) compiles is.
+    pub(crate) fn is_warm(&self) -> bool {
+        // The last thing `warm_try_call` compiles.
+        self.cooperative.get().is_some() && self.rethrow.get().is_some()
+    }
+
     /// The invoke helper for the calling thread's GC mode: the
     /// `[UnmanagedCallersOnly]` one `preemptive` picks, or its cooperative twin,
     /// which has to have been compiled by [`warm_try_call`](Self::warm_try_call).

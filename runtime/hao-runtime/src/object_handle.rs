@@ -69,6 +69,9 @@
 //! [`ObjectHandle::with_pinned_address`] hold the object in place for as long
 //! as it is used (see [`pinned`]).
 //!
+//! A handle with several owners, or one whose owner may be dropped where the
+//! runtime cannot be called, is a [`SharedObjectHandle`] (see [`shared`]).
+//!
 //! On CoreCLR a thread in cooperative mode (see [`gc_mode`](crate::gc_mode))
 //! can make these calls once [`Runtime::warm_try_call`] has run.
 
@@ -76,8 +79,12 @@ use crate::{Result, Runtime};
 
 pub mod contents;
 pub mod pinned;
+pub mod shared;
+#[cfg(test)]
+pub(crate) mod table_backend;
 
 pub use pinned::PinnedObjectHandle;
+pub use shared::{free_handles_on, free_pending_handles, SharedObjectHandle};
 
 /// An owned GC handle to a managed object, or to nothing (`null`). The object
 /// stays alive, and the handle keeps naming it wherever the collector moves
@@ -393,165 +400,11 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashMap,
-        ffi::c_void,
-        path::Path,
-        sync::{Arc, Mutex},
+    use super::{
+        table_backend::{live_handles, table_runtime},
+        *,
     };
-
-    use super::*;
-    use crate::{backend::RuntimeBackend, Backend, Error};
-
-    /// A backend that keeps handles in a table and runs no managed code.
-    /// `supports_handles` off leaves the handle operations at their defaults.
-    #[derive(Default)]
-    struct TableBackend {
-        supports_handles: bool,
-        /// Live handles and the object address each one names.
-        handles: Mutex<HashMap<isize, usize>>,
-        next_handle: Mutex<isize>,
-    }
-
-    impl TableBackend {
-        fn new_handle(&self, object_address: usize) -> isize {
-            let mut next = self.next_handle.lock().unwrap();
-            *next += 8;
-            self.handles.lock().unwrap().insert(*next, object_address);
-            *next
-        }
-
-        fn target(&self, handle: isize) -> Result<usize> {
-            let handles = self.handles.lock().unwrap();
-            let target = handles.get(&handle).copied();
-            target.ok_or_else(|| Error::Other(format!("handle {handle:#x} is not live")))
-        }
-    }
-
-    impl RuntimeBackend for TableBackend {
-        fn backend(&self) -> Backend {
-            Backend::Mono
-        }
-
-        fn load_assembly(&self, _path: &Path) -> Result<()> {
-            Err(self.unsupported("load_assembly"))
-        }
-
-        fn load_assembly_bytes(&self, _name: &str, _bytes: &[u8]) -> Result<()> {
-            Err(self.unsupported("load_assembly_bytes"))
-        }
-
-        fn function_pointer(
-            &self,
-            _assembly: &str,
-            _type_name: &str,
-            _method: &str,
-        ) -> Result<*const c_void> {
-            Err(self.unsupported("function_pointer"))
-        }
-
-        fn method_pointer(
-            &self,
-            _assembly: &str,
-            _type_name: &str,
-            _method: &str,
-        ) -> Result<*const c_void> {
-            Err(self.unsupported("method_pointer"))
-        }
-
-        #[cfg(feature = "hao")]
-        fn corlib_method_pointer(
-            &self,
-            _namespace: &str,
-            _type_name: &str,
-            _method: &str,
-            _param_count: i32,
-        ) -> Result<*const c_void> {
-            Err(self.unsupported("corlib_method_pointer"))
-        }
-
-        fn find_method(
-            &self,
-            _assembly: &str,
-            _type_name: &str,
-            _method: &str,
-            _param_count: i32,
-        ) -> Result<*const c_void> {
-            Err(self.unsupported("find_method"))
-        }
-
-        fn find_method_by_parameter_types(
-            &self,
-            _assembly: &str,
-            _type_name: &str,
-            _method: &str,
-            _param_count: i32,
-            _leading_parameter_types: &[&str],
-        ) -> Result<*const c_void> {
-            Err(self.unsupported("find_method_by_parameter_types"))
-        }
-
-        fn new_managed_string(&self, _value: &str) -> Result<usize> {
-            Err(self.unsupported("new_managed_string"))
-        }
-
-        fn warm_enumerate(&self) -> Result<()> {
-            Err(self.unsupported("warm_enumerate"))
-        }
-
-        fn enumerate(&self, _object: usize) -> Result<Vec<usize>> {
-            Err(self.unsupported("enumerate"))
-        }
-
-        fn type_names(&self, _assembly: &str) -> Result<Vec<String>> {
-            Err(self.unsupported("type_names"))
-        }
-
-        fn method_names(&self, _assembly: &str, _type_name: &str) -> Result<Vec<String>> {
-            Err(self.unsupported("method_names"))
-        }
-
-        fn free_object_handle(&self, handle: isize) -> Result<()> {
-            let freed = self.handles.lock().unwrap().remove(&handle);
-            freed
-                .map(drop)
-                .ok_or_else(|| Error::Other(format!("handle {handle:#x} is not live")))
-        }
-
-        unsafe fn object_handle_from_address(&self, object_address: usize) -> Result<isize> {
-            if !self.supports_handles {
-                return Err(self.unsupported("object_handle_from_address"));
-            }
-            assert_ne!(object_address, 0, "null never reaches the backend");
-            Ok(self.new_handle(object_address))
-        }
-
-        fn object_handle_target_address(&self, handle: isize) -> Result<usize> {
-            if !self.supports_handles {
-                return Err(self.unsupported("object_handle_target_address"));
-            }
-            self.target(handle)
-        }
-
-        fn clone_object_handle(&self, handle: isize) -> Result<isize> {
-            if !self.supports_handles {
-                return Err(self.unsupported("clone_object_handle"));
-            }
-            Ok(self.new_handle(self.target(handle)?))
-        }
-    }
-
-    fn table_runtime(supports_handles: bool) -> (Runtime, Arc<TableBackend>) {
-        let backend = Arc::new(TableBackend {
-            supports_handles,
-            ..TableBackend::default()
-        });
-        (Runtime(backend.clone()), backend)
-    }
-
-    fn live_handles(backend: &TableBackend) -> usize {
-        backend.handles.lock().unwrap().len()
-    }
+    use crate::Error;
 
     #[test]
     fn address_zero_is_the_null_handle_and_asks_the_backend_nothing() {
