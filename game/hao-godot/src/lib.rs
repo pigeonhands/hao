@@ -15,7 +15,7 @@
 //!   rewritten as GodotSharp loads, or hooked where it was loaded before.
 //! - **[`dispatch`]** — work handed to the main thread from other threads, run
 //!   each frame by the lifecycle pump.
-//! - **[`objects`]** — [`SceneTree`] and [`Node`], Rust
+//! - **[`objects`]** — [`SceneTree`], [`Node`] and [`Texture2D`], Rust
 //!   types with methods for the game's own objects, safe to keep between
 //!   frames.
 //! - **[`engine`]** — the low-level layer: lazy-resolved bindings to `GodotSharp` engine types
@@ -67,11 +67,12 @@ pub mod objects;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 
+pub use engine::image::TextureRgba;
 pub use hao_runtime::attach::{on_clr_init, ClrHost};
 pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
 pub use hao_runtime::{math, runtime, set_runtime, Runtime};
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
-pub use objects::{Node, SceneTree};
+pub use objects::{Node, SceneTree, Texture2D};
 
 /// Allocates a console (on platforms that need one) and installs a `tracing`
 /// subscriber writing to stderr, so a mod's logs are visible. The level comes

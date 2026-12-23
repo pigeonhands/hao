@@ -79,6 +79,7 @@ pub const DISPOSED: &str = "System.ObjectDisposedException";
 ///     public static object MakeTexture(ulong rid);
 ///     public static object MakeAtlas(Texture2D atlas, float x, float y, float width, float height);
 ///     public static int Readbacks() => readbacks;
+///     [NoInlining] public static long Frame(long x) => x / 7 * 7 + x % 7 + 9;   // long enough to patch
 /// }
 /// ```
 pub fn stand_in() -> Vec<u8> {
@@ -434,6 +435,19 @@ pub fn stand_in() -> Vec<u8> {
             e.ldarg(0).ldc_i4(1).stfld(freed.clone()).ret();
         },
     );
+    let frame = fixed(
+        &probe,
+        "Frame",
+        TypeSig::INT64,
+        vec![TypeSig::INT64],
+        &|e| {
+            e.ldarg(0).ldc_i8(7).op(OpCode::Div);
+            e.ldc_i8(7).op(OpCode::Mul);
+            e.ldarg(0).ldc_i8(7).op(OpCode::Rem).op(OpCode::Add);
+            e.ldc_i8(9).op(OpCode::Add).ret();
+        },
+    );
+    frame.get_mut().impl_flags |= MethodImplFlags::NoInlining;
     fixed(&probe, "Readbacks", TypeSig::INT32, vec![], &|e| {
         e.ldsfld(readbacks.clone()).ret();
     });

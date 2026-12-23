@@ -130,7 +130,7 @@
 //! | [`input`] | `Godot.Input` | Actions, keys, mouse, mouse mode |
 //! | [`resource_loader`] | `Godot.ResourceLoader` | Load/exists |
 //! | [`texture2d`] | `Godot.Texture2D` | GetImage, dimensions |
-//! | [`image`] | `Godot.Image` | Decompress, convert, get data, extract RGBA |
+//! | [`image`] | `Godot.Image` | Decompress, convert, get data, extract RGBA, prepare texture reads |
 //! | [`timer`] | `Godot.Timer` | Start/stop, wait time, one-shot |
 //! | [`animation_player`] | `Godot.AnimationPlayer` | Play/stop, speed scale |
 
@@ -165,6 +165,7 @@ fn call_returning_handle(
 }
 
 pub mod animation_player;
+mod atlas_cache;
 pub mod atlas_texture;
 pub mod camera2d;
 
@@ -183,11 +184,13 @@ pub mod node2d;
 pub mod node3d;
 pub mod os;
 pub mod performance;
+mod rect_call;
 pub mod rendering_server;
 pub mod resource_loader;
 pub mod scene_tree;
 pub mod string_name;
 pub mod texture2d;
+pub(crate) mod texture_readback;
 pub mod time;
 pub mod timer;
 pub mod viewport;

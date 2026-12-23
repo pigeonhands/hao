@@ -4,6 +4,8 @@ use hao_runtime::{Backend, Binding, Error, ObjectHandle, Result, Runtime};
 
 use super::GodotType;
 
+pub use super::texture_readback::{clear_atlas_cache, warm_texture_readback, TextureRgba};
+
 crate::binding::binding_class! {
     ImageMethod on GodotType::Image;
     instance decompress = "Decompress" () -> { GodotType::Error };

@@ -1,6 +1,6 @@
 //! Godot objects as Rust types with methods.
 //!
-//! A [`SceneTree`] or [`Node`] holds its object by a GC handle,
+//! A [`SceneTree`], [`Node`] or [`Texture2D`] holds its object by a GC handle,
 //! and every method reads the object out of the handle inside managed code. No
 //! address is ever held, so a value can be kept from one frame to the next,
 //! and the collector is free to move the object at any time. Cloning one is
@@ -65,7 +65,9 @@
 //! A thread there is in cooperative GC mode
 //! (see [`gc_mode`](hao_runtime::gc_mode)), where methods can't be looked up.
 //! The calls work once each has been made elsewhere and
-//! [`Runtime::warm_try_call`](crate::Runtime::warm_try_call) has run.
+//! [`Runtime::warm_try_call`](crate::Runtime::warm_try_call) has run;
+//! [`warm_texture_readback`](crate::engine::image::warm_texture_readback)
+//! does all of that for [`Texture2D::read_rgba`].
 //!
 //! # Anything else
 //!
@@ -92,7 +94,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hao_runtime::{Binding, Error, ObjectHandle, Result, Runtime, SharedObjectHandle};
 
-use crate::engine::{engine, godot_object, node, scene_tree, string_name};
+use crate::engine::{
+    engine, godot_object, image::TextureRgba, node, scene_tree, string_name, texture_readback,
+};
 
 macro_rules! object_type {
     ($(#[$documentation:meta])* $name:ident, $managed:literal) => {
@@ -260,5 +264,41 @@ impl Node {
             children.extend(self.child(index)?);
         }
         Ok(children)
+    }
+}
+
+object_type! {
+    /// A `Godot.Texture2D`, of whatever class derived from it.
+    Texture2D, "Godot.Texture2D"
+}
+
+impl Texture2D {
+    /// The texture's pixels, read back from the GPU. An `AtlasTexture` gives
+    /// its region of the atlas, without its margin.
+    ///
+    /// The readback waits for the GPU, so it costs a good part of a frame or
+    /// more. The atlases of regions are kept, up to 256 MiB with those used
+    /// longest ago dropped first, so reading many regions of one atlas takes a
+    /// single readback; where the game changes an atlas's pixels, call
+    /// [`clear_atlas_cache`](crate::engine::image::clear_atlas_cache). Other
+    /// textures are read back every time.
+    ///
+    /// ```no_run
+    /// use hao_godot::{Texture2D, TextureRgba};
+    ///
+    /// /// The colour in the middle of an icon.
+    /// fn middle(icon: &Texture2D) -> hao_runtime::Result<[u8; 4]> {
+    ///     let TextureRgba { width, height, pixels } = icon.read_rgba()?;
+    ///     let pixel = (height / 2 * width + width / 2) as usize * 4;
+    ///     Ok(pixels[pixel..pixel + 4].try_into().unwrap())
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// The texture has no pixels on the GPU, Godot can't convert them to
+    /// RGBA8, or the region reaches outside its atlas.
+    pub fn read_rgba(&self) -> Result<TextureRgba> {
+        let (runtime, texture) = self.receiver()?;
+        texture_readback::read_texture(runtime, texture)
     }
 }

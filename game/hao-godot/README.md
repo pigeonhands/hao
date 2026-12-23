@@ -58,6 +58,7 @@ fn scene_children() -> hao_runtime::Result<Vec<String>> {
   `lifecycle::wait_for_first_frame` tells whether the frames arrive
 - `SceneTree` and `Node` hold game objects by GC handle: walk the tree, keep a node between frames,
   and get an error, not a crash, from one Godot has freed
+- `Texture2D::read_rgba` gives a texture's pixels, atlas regions included
 - `engine` is the layer below, with a function per GodotSharp method on object addresses; more methods are bound with `hao_runtime::bindings!`, or typed
   bindings generated for the game's own assemblies with
   [`hao-runtime-macros`](../hao-runtime-macros)
@@ -92,7 +93,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-godot/latest/hao_godot/):
 | | |
 | --- | --- |
 | [`engine`](https://docs.rs/hao-godot/latest/hao_godot/engine/index.html) | typed bindings to GodotSharp engine types |
-| [`objects`](https://docs.rs/hao-godot/latest/hao_godot/objects/index.html) | `SceneTree` and `Node`, types with methods |
+| [`objects`](https://docs.rs/hao-godot/latest/hao_godot/objects/index.html) | `SceneTree`, `Node` and `Texture2D`, types with methods |
 | [`lifecycle`](https://docs.rs/hao-godot/latest/hao_godot/lifecycle/index.html) | per-frame callbacks on Godot's main thread |
 | [`dispatch`](https://docs.rs/hao-godot/latest/hao_godot/dispatch/index.html) | run code on the main thread |
 | [`binding`](https://docs.rs/hao-godot/latest/hao_godot/binding/index.html) | bind any GodotSharp method by name |
