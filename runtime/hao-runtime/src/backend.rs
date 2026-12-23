@@ -426,7 +426,7 @@ pub(crate) trait RuntimeBackend: Send + Sync {
 
     /// The method with compiled code at `code`: how its arguments and result
     /// are passed, as far as [`crate::native_signature`] needs it.
-    #[cfg(feature = "hao")]
+    #[cfg(any(feature = "coreclr", feature = "mono"))]
     fn describe_method_of_code(
         &self,
         _code: usize,
@@ -438,7 +438,7 @@ pub(crate) trait RuntimeBackend: Send + Sync {
     /// function named.
     ///
     /// [`describe_method_of_code`]: Self::describe_method_of_code
-    #[cfg(feature = "hao")]
+    #[cfg(any(feature = "coreclr", feature = "mono"))]
     fn describe_struct(
         &self,
         _structure: crate::native_signature::StructHandle,

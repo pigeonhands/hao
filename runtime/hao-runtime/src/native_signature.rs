@@ -123,6 +123,7 @@ impl StructSize {
 
 /// How a struct was declared to be laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "coreclr"), allow(dead_code))]
 pub(crate) enum LayoutKind {
     Sequential,
     Explicit,

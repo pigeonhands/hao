@@ -158,7 +158,7 @@ mod managed_call;
 pub mod managed_method;
 pub mod math;
 pub mod memory;
-#[cfg(feature = "hao")]
+#[cfg(any(feature = "coreclr", feature = "mono"))]
 pub mod native_signature;
 pub mod object_handle;
 pub mod original_call;
