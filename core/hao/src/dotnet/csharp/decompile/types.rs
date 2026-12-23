@@ -72,16 +72,6 @@ fn primitive_of(ty: &TypeDefOrRef) -> Option<TypeSig> {
     Some(TypeSig::Primitive(p))
 }
 
-/// Whether values of `ty` are references (compared with `null`).
-pub(crate) fn is_reference(ty: &TypeSig) -> bool {
-    match ty.unmodified() {
-        TypeSig::Primitive(p) => matches!(p, PrimitiveType::String | PrimitiveType::Object),
-        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => true,
-        TypeSig::GenericInst { generic, .. } => matches!(**generic, TypeSig::Class(_)),
-        _ => false,
-    }
-}
-
 /// Whether `ty` is an integer, char or pointer (compared with `0`).
 pub(crate) fn is_numeric(ty: &TypeSig) -> bool {
     match ty.unmodified() {
@@ -221,7 +211,7 @@ impl Types<'_> {
         }
         match self.of(&e) {
             Some(t) if is_numeric(&t) => Expr::binary(BinOp::Ne, e, Expr::i4(0)),
-            Some(t) if is_reference(&t) || matches!(t, TypeSig::Var(_) | TypeSig::MVar(_)) => {
+            Some(t) if t.is_reference() || matches!(t, TypeSig::Var(_) | TypeSig::MVar(_)) => {
                 Expr::binary(BinOp::Ne, e, Expr::Const(Const::Null))
             }
             _ if matches!(e, Expr::As(..)) => Expr::binary(BinOp::Ne, e, Expr::Const(Const::Null)),
@@ -284,7 +274,7 @@ impl Types<'_> {
         {
             return if op == BinOp::Ne { a.not() } else { a };
         }
-        let a_ref = self.of(&a).is_some_and(|t| is_reference(&t)) || matches!(a, Expr::As(..));
+        let a_ref = self.of(&a).is_some_and(|t| t.is_reference()) || matches!(a, Expr::As(..));
         if a_ref && zero(&b) {
             // `cgt.un x, null` is how C# writes `x != null`.
             let op = if op == BinOp::Gt { BinOp::Ne } else { op };
@@ -323,7 +313,7 @@ impl Types<'_> {
                 _ => self.compare(op, a, b),
             };
         }
-        let a_ref = self.of(&a).is_some_and(|t| is_reference(&t)) || matches!(a, Expr::As(..));
+        let a_ref = self.of(&a).is_some_and(|t| t.is_reference()) || matches!(a, Expr::As(..));
         let null = matches!(b, Expr::Const(Const::Null));
         if matches!(op, BinOp::Eq | BinOp::Ne) || a_ref || null || self.is_bool(&a) {
             return self.compare(op, a, b);

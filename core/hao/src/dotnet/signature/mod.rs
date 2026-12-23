@@ -461,6 +461,46 @@ impl TypeSig {
         matches!(self.unmodified(), Self::Primitive(PrimitiveType::Void))
     }
 
+    /// Whether a value of this type is a reference to an object: a class,
+    /// interface, delegate, `string`, `object` or array, or a generic
+    /// instance of one. Custom modifiers are looked through.
+    ///
+    /// `false` for a generic parameter (`!n`, `!!n`), which is a reference
+    /// only where it stands for one:
+    /// [`instantiate`](Self::instantiate) the signature first. `false` too
+    /// for `ref T` and `T*`, which are addresses, not objects.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    ///
+    /// assert!(TypeSig::STRING.is_reference());
+    /// assert!(TypeSig::sz_array(TypeSig::INT32).is_reference());
+    /// assert!(!TypeSig::INT32.is_reference());
+    /// assert!(!TypeSig::by_ref(TypeSig::STRING).is_reference());
+    ///
+    /// let parameter = TypeSig::Var(0);
+    /// assert!(!parameter.is_reference());
+    /// assert!(parameter.instantiate(&[TypeSig::STRING], &[]).is_reference());
+    /// ```
+    pub fn is_reference(&self) -> bool {
+        match self.unmodified() {
+            Self::Primitive(primitive) => {
+                matches!(primitive, PrimitiveType::String | PrimitiveType::Object)
+            }
+            Self::Class(_) | Self::SzArray(_) | Self::Array { .. } => true,
+            Self::GenericInst { generic, .. } => generic.is_reference(),
+            Self::ValueType(_)
+            | Self::Ptr(_)
+            | Self::ByRef(_)
+            | Self::Var(_)
+            | Self::MVar(_)
+            | Self::FnPtr(_) => false,
+            Self::Modified { .. } | Self::Pinned(_) => {
+                unreachable!("`unmodified` removes modifiers and `pinned`")
+            }
+        }
+    }
+
     /// The type with any custom modifiers and `pinned` removed.
     pub fn unmodified(&self) -> &TypeSig {
         match self {
@@ -1166,6 +1206,40 @@ mod tests {
             TypeSig::Modified { required: true, .. }
         ));
         assert_eq!(write_method(&sig, &mut tokens), blob);
+    }
+
+    #[test]
+    fn only_objects_are_references() {
+        let named = || TypeDefOrRef::TypeRef(Entry::new(TypeRef::default()));
+        let modified = |ty| TypeSig::Modified {
+            required: true,
+            modifier: named(),
+            ty: Box::new(ty),
+        };
+        let matrix = |element| TypeSig::array(element, ArrayShape::default());
+        for reference in [
+            TypeSig::OBJECT,
+            TypeSig::class(named()),
+            matrix(TypeSig::INT32),
+            TypeSig::generic_class(named(), vec![TypeSig::INT32]),
+            modified(TypeSig::STRING),
+            TypeSig::pinned(modified(TypeSig::class(named()))),
+        ] {
+            assert!(reference.is_reference(), "{reference:?}");
+        }
+        for value in [
+            TypeSig::VOID,
+            TypeSig::NATIVE_INT,
+            TypeSig::TYPED_REFERENCE,
+            TypeSig::value_type(named()),
+            TypeSig::generic_value_type(named(), vec![TypeSig::STRING]),
+            TypeSig::ptr(TypeSig::INT32),
+            TypeSig::MVar(0),
+            TypeSig::FnPtr(Box::new(MethodSig::new_static(TypeSig::OBJECT, vec![]))),
+            modified(TypeSig::INT32),
+        ] {
+            assert!(!value.is_reference(), "{value:?}");
+        }
     }
 
     #[test]
