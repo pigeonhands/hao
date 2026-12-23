@@ -92,7 +92,8 @@ unsafe fn print_fields(class: Class, object: Object) -> Result<()> {
 
 `Method::invoke_values` does the same for a call: each argument is an `InvokeValue`, a
 `native::Value` or an `Object`, checked against its parameter before the method runs. A `ref`
-parameter takes the address of a variable, and a managed exception comes back as an error:
+parameter takes the address of a variable, whose type `Method::by_ref_parameter_type` gives,
+and a managed exception comes back as an error:
 
 ```rust,no_run
 use hao_il2cpp_runtime::{InvokeValue, Method, Object, Result};

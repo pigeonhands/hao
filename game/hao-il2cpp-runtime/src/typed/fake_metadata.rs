@@ -64,6 +64,28 @@ pub(crate) fn primitive(element: i32) -> *const FakeType {
     })
 }
 
+/// [`primitive`], with a class that tells the type, as the runtime's have.
+pub(crate) fn primitive_with_class(element: i32) -> *const FakeType {
+    let class = Box::leak(Box::new(FakeClass {
+        namespace: c"System",
+        name: c"Primitive".to_owned(),
+        is_value_type: true,
+        parent: system_class("ValueType"),
+        enum_base: std::ptr::null(),
+        fields: Vec::new(),
+        value_size: 0,
+        alignment: 0,
+        this_type: std::ptr::null(),
+    }));
+    let this_type = leak(FakeType {
+        element,
+        by_reference: false,
+        class,
+    });
+    class.this_type = this_type;
+    this_type
+}
+
 pub(crate) fn by_reference(to: *const FakeType) -> *const FakeType {
     let to = unsafe { &*to };
     leak(FakeType {
