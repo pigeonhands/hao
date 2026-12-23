@@ -78,6 +78,16 @@ pub const THROWN: &str = "System.InvalidOperationException";
 ///     public static long TakesPair(object o, Pair pair) => pair.Count + (long)pair.Weight;
 ///     public static object SameAfterCollecting(object o) { Garbage(512); Collect(2); return o; }
 ///     [NoInlining] public static int Detoured(object o, int x) => x + 1;   // long enough to patch
+///     public static float FloatFirst(float f, object o, int x) => o == null ? -1 : f + x;
+///     public static int Overloaded(int x) => x;
+///     public static int Overloaded(object o) => 100;
+///     public static int DayAfter(DayOfWeek day) => (int)day + 1;
+///     public static int Increment(ref int x) => x = x + 1;
+///     public static int* PointerTo(ref int x) => &x;
+///     public static ref int RefTo(ref int x) => ref x;
+///     public static int HasValue(int? x) => 5;
+///     public static int Seventeen(int a, …, int q) => a + … + q;
+///     public static class Inner { public static int Twice(int x) => x * 2; }
 ///     public static int CallDetoured(int x) => Detoured(string.Concat("seen", "-9"), x);
 /// }
 /// ```
@@ -503,6 +513,81 @@ pub fn assembly(target: Target) -> Vec<u8> {
             e.ldc_i4(2).call(collect_times.clone());
             e.ldarg(0).ret();
         },
+    );
+    add(
+        "FloatFirst",
+        TypeSig::FLOAT32,
+        vec![TypeSig::FLOAT32, TypeSig::OBJECT, TypeSig::INT32],
+        &|e| {
+            e.ldarg(1).if_else(
+                |e| {
+                    e.ldarg(0).ldarg(2).op(OpCode::Conv_R4).op(OpCode::Add);
+                },
+                |e| {
+                    e.ldc_i4(-1).op(OpCode::Conv_R4);
+                },
+            );
+            e.ret();
+        },
+    );
+    add("Overloaded", TypeSig::INT32, vec![TypeSig::INT32], &|e| {
+        e.ldarg(0).ret();
+    });
+    add("Overloaded", TypeSig::INT32, vec![TypeSig::OBJECT], &|e| {
+        e.ldc_i4(100).ret();
+    });
+    let day_of_week = TypeSig::ValueType(module.corlib_type("System.DayOfWeek").unwrap());
+    add("DayAfter", TypeSig::INT32, vec![day_of_week], &|e| {
+        e.ldarg(0).ldc_i4(1).op(OpCode::Add).ret();
+    });
+    let int_ref = TypeSig::ByRef(Box::new(TypeSig::INT32));
+    add("Increment", TypeSig::INT32, vec![int_ref.clone()], &|e| {
+        e.ldarg(0).ldarg(0).op(OpCode::Ldind_I4);
+        e.ldc_i4(1).op(OpCode::Add).op(OpCode::Stind_I4);
+        e.ldarg(0).op(OpCode::Ldind_I4).ret();
+    });
+    let int_pointer = TypeSig::Ptr(Box::new(TypeSig::INT32));
+    add("PointerTo", int_pointer, vec![int_ref.clone()], &|e| {
+        e.ldarg(0).op(OpCode::Conv_U).ret();
+    });
+    add("RefTo", int_ref.clone(), vec![int_ref.clone()], &|e| {
+        e.ldarg(0).ret();
+    });
+    let nullable = TypeSig::GenericInst {
+        generic: Box::new(TypeSig::ValueType(
+            module.corlib_type("System.Nullable`1").unwrap(),
+        )),
+        args: vec![TypeSig::INT32],
+    };
+    add("HasValue", TypeSig::INT32, vec![nullable], &|e| {
+        e.ldc_i4(5).ret();
+    });
+    add(
+        "Seventeen",
+        TypeSig::INT32,
+        vec![TypeSig::INT32; 17],
+        &|e| {
+            e.ldarg(0);
+            for index in 1..17 {
+                e.ldarg(index).op(OpCode::Add);
+            }
+            e.ret();
+        },
+    );
+    let inner = TypeDef::new(
+        TypeAttributes::NestedPublic | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Inner",
+        Some(object.clone()),
+    );
+    ty.add_nested_type(inner).add_method(
+        Method::public_static(
+            "Twice",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(2).op(OpCode::Mul).ret();
+        })),
     );
     let detoured = add(
         "Detoured",

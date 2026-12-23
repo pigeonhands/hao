@@ -21,6 +21,7 @@
 //! | [`Runtime::try_call_void_f32`], [`Runtime::try_call_void_f64`] | such a call to a `void` method taking integer-sized arguments and then one `float` or `double` |
 //! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) or copied |
 //! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
+//! | [`Runtime::call_managed`] | a call of any of the shapes above and below, by the route its arguments, the thread and the runtime need ([`managed_method`]) |
 //! | [`Runtime::call_with_handles`], [`Runtime::warm_handle_call`] | a call with handles, integers, `float`s and `double`s in any argument order, returning nothing, an integer, a float, a copied string or a rooted object ([`handle_call`]) |
 //! | [`Runtime::call_with_handles_keeping_exception`], [`Runtime::invoke_method_keeping_exception`] | the same call (or a reflective one) with what the method threw kept as a rooted object ([`CaughtException`]), which [`Runtime::rethrow_entry`] or [`CaughtException::rethrow_on_resume`] throws again ([`caught_exception`]) |
 //! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
@@ -130,10 +131,13 @@ pub mod handle_call;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 pub mod invoke;
+#[cfg(feature = "mono")]
+mod invoked_method;
 pub mod jit;
 #[cfg(target_arch = "x86_64")]
 mod jit_code_header;
 mod managed_call;
+pub mod managed_method;
 pub mod math;
 pub mod memory;
 pub mod object_handle;
@@ -170,6 +174,7 @@ pub use handle_call::{
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};
+pub use managed_method::{CallTarget, ManagedMethodName};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 pub use object_handle::{

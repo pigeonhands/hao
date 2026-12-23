@@ -44,6 +44,13 @@ impl crate::backend::RuntimeBackend for Mono {
         self.in_managed_code(|| Mono::load_assembly_bytes(self, name, bytes))
     }
 
+    fn invoked_method(
+        &self,
+        name: &crate::ManagedMethodName,
+    ) -> Result<std::sync::Arc<crate::invoked_method::InvokedMethod>> {
+        Mono::invoked_method(self, name)
+    }
+
     fn function_pointer(
         &self,
         assembly: &str,

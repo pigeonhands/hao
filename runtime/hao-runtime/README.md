@@ -356,6 +356,34 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
+- `Runtime::call_managed` calls a method without the caller choosing between the call functions
+  above: it looks at the arguments, the result, the runtime and the calling thread. On Mono, where an
+  exception from a direct call ends the process, it is always caught, and a method that is given by
+  name too has its arguments checked and converted:
+
+  ```rust
+  use hao_runtime::{
+      CallTarget, HandleCallArgument, HandleCallResult, HandleCallResultKind, ManagedMethodName,
+      ObjectHandle, Result, Runtime,
+  };
+
+  /// `void Game.Player.Give(Item item, float weight)`.
+  fn give(runtime: &Runtime, player: &ObjectHandle, item: &ObjectHandle) -> Result<()> {
+      let name = ManagedMethodName::new("Game", "Game.Player", "Give");
+      let address = runtime.method_pointer("Game", "Game.Player", "Give")? as usize;
+      let target = CallTarget::Method { name: &name, address };
+      let arguments = [
+          HandleCallArgument::Handle(player),
+          HandleCallArgument::Handle(item),
+          HandleCallArgument::Float32(1.5),
+      ];
+      // SAFETY: the method takes these and returns nothing.
+      match unsafe { runtime.call_managed(target, &arguments, HandleCallResultKind::Nothing) }? {
+          HandleCallResult::Nothing => Ok(()),
+          other => unreachable!("asked for nothing, got {other:?}"),
+      }
+  }
+  ```
 - `memory` reads and writes fields by address, with an address that leads nowhere as an error.
   `read_at` and `write_at` take the type at compile time, `read_value_at` and `write_value_at` a
   [`native::Type`](https://docs.rs/native) and `Value` picked at run time:
@@ -562,6 +590,7 @@ operation.
 | `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
+| `call_managed` | yes, up to 16 arguments of any kind; from a raw detour, for a shape not warmed before, up to 6 integers and objects (and a last float for a `void` method) | yes, up to 16 arguments of any kind (64 for a method given by name); an exception is an error |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |
 | `rethrow_entry`, `prepare_rethrow`, `rethrow_on_resume` | yes; `warm_try_call` compiles it for a raw detour | yes |

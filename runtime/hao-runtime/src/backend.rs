@@ -414,6 +414,16 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         None
     }
 
+    /// The method `name` as a call through the runtime's invoke needs it, or
+    /// why it can't be called that way.
+    #[cfg(feature = "mono")]
+    fn invoked_method(
+        &self,
+        _name: &crate::ManagedMethodName,
+    ) -> Result<std::sync::Arc<crate::invoked_method::InvokedMethod>> {
+        Err(self.unsupported("invoked_method"))
+    }
+
     /// This backend as CoreCLR, whose invoke helpers and hooks have no
     /// counterpart elsewhere.
     #[cfg(feature = "coreclr")]

@@ -183,6 +183,15 @@ impl CaughtException {
     pub fn into_rethrow_argument(self) -> isize {
         self.exception.into_raw()
     }
+
+    /// The exception as [`Error::Managed`](crate::Error::Managed), which
+    /// keeps no object.
+    pub fn into_error(self) -> crate::Error {
+        crate::Error::Managed {
+            type_name: self.type_name,
+            message: self.message,
+        }
+    }
 }
 
 impl std::fmt::Display for CaughtException {

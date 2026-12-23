@@ -6,6 +6,7 @@ mod catching_helper;
 mod gc_region;
 mod handle_call;
 mod invoke;
+mod invoked_method;
 mod lookup;
 mod object_access;
 mod pinning;
@@ -121,6 +122,10 @@ pub(crate) struct Mono {
     catching_calls: catching_call::CatchingCallHelpers,
     /// `Hao.Rethrower::Rethrow`, generated and compiled on first use.
     rethrow: OnceLock<usize>,
+    /// What looks into a method's signature, when this Mono has it.
+    signatures: Option<invoked_method::SignatureApi>,
+    /// The methods called through the runtime's invoke by name.
+    invoked_methods: invoked_method::InvokedMethods,
 }
 
 // Mono is thread safe once threads are attached, which every call does.
@@ -341,6 +346,7 @@ impl Mono {
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
             gc_regions,
+            signatures: invoked_method::SignatureApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -348,6 +354,7 @@ impl Mono {
             enum_methods: OnceLock::new(),
             catching_calls: Default::default(),
             rethrow: OnceLock::new(),
+            invoked_methods: Default::default(),
         })
     }
 
@@ -384,6 +391,7 @@ impl Mono {
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
             gc_regions: gc_region::GcRegionApi::resolve(&library),
+            signatures: invoked_method::SignatureApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -391,6 +399,7 @@ impl Mono {
             enum_methods: OnceLock::new(),
             catching_calls: Default::default(),
             rethrow: OnceLock::new(),
+            invoked_methods: Default::default(),
         })
     }
 

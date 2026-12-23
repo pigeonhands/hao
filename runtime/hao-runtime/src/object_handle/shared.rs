@@ -114,6 +114,14 @@ pub fn free_pending_handles() -> usize {
     PENDING.free()
 }
 
+/// As [`free_pending_handles`], for a call that frees what waits in passing:
+/// leaves the handles to the main thread when it was asked to free them.
+pub(crate) fn free_pending_handles_in_passing() {
+    if !PENDING.is_queued.load(Ordering::Acquire) {
+        PENDING.free();
+    }
+}
+
 /// Handles waiting to be freed, and who was asked to free them.
 struct PendingHandles {
     handles: Mutex<Vec<ObjectHandle>>,
