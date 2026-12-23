@@ -61,6 +61,7 @@ mod lookup_cache;
 pub mod mesh;
 mod objects;
 mod overlay;
+mod quit;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 mod scene;
@@ -85,6 +86,7 @@ pub use objects::{
     Texture2D, Transform, UnityObject,
 };
 pub use overlay::{OverlayCanvas, OverlaySurface, TextOverlay};
+pub use quit::on_quit;
 pub use scene::{on_scene_loaded, Scene};
 pub use values::{
     Color, FilterMode, HideFlags, KeyCode, LoadSceneMode, Matrix4x4, Quaternion, RenderMode,
@@ -218,7 +220,8 @@ pub mod application {
         /// Whether the game is running (always true in a built game; false in
         /// the editor outside play mode).
         pub fn is_playing() -> bool = "get_isPlaying";
-        /// Quits the game with an exit code.
+        /// Quits the game with an exit code, after the
+        /// [`on_quit`] callbacks.
         pub fn quit(exit_code: i32) -> () = "Quit";
     }
 }

@@ -24,14 +24,14 @@ type RenderCallback = dyn Fn(Camera) + Send + Sync;
 
 /// Callbacks that run every frame and are registered rarely: a frame takes
 /// the list by its reference count, and registering builds a new list.
-struct CallbackList<F: ?Sized>(Mutex<Option<Arc<[Arc<F>]>>>);
+pub(crate) struct CallbackList<F: ?Sized>(Mutex<Option<Arc<[Arc<F>]>>>);
 
 impl<F: ?Sized> CallbackList<F> {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(Mutex::new(None))
     }
 
-    fn push(&self, callback: Arc<F>) {
+    pub(crate) fn push(&self, callback: Arc<F>) {
         let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let longer: Vec<Arc<F>> = list
             .iter()
@@ -42,7 +42,7 @@ impl<F: ?Sized> CallbackList<F> {
     }
 
     /// The callbacks as they are now; `None` when there are none.
-    fn snapshot(&self) -> Option<Arc<[Arc<F>]>> {
+    pub(crate) fn snapshot(&self) -> Option<Arc<[Arc<F>]>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
@@ -76,8 +76,8 @@ pub fn is_shutting_down() -> bool {
 /// Signals all lifecycle hooks to stop firing, and stops the
 /// [`dispatch`](crate::dispatch) queue: nothing more is accepted, and no
 /// [`dispatch::call`](crate::dispatch::call) is left waiting. Call from an
-/// `Application.quitting` handler or a `dtor` to prevent crashes
-/// during engine teardown.
+/// [`on_quit`](crate::on_quit) callback, an `Application.quitting` handler or
+/// a `dtor` to prevent crashes during engine teardown.
 pub fn shutdown() {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
     crate::dispatch::shut_down();

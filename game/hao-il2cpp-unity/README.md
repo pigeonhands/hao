@@ -17,8 +17,9 @@ common Unity functionality the same way for any Unity game:
 - `find_objects_of_type::<T>()` / `find_object_of_type::<T>()` and `GameObject::get_component`
   / `Component::get_component` query live objects by type (`Object.FindObjectsOfType`,
   `GetComponent`)
-- lifecycle: `on_scene_loaded` (a scene loads), `on_update` (each frame), and `on_render` (on the
-  render thread after each camera renders — where to draw an overlay)
+- lifecycle: `on_scene_loaded` (a scene loads), `on_update` (each frame), `on_render` (on the
+  render thread after each camera renders — where to draw an overlay), and `on_quit` (before
+  `Application.Quit`, to end what the mod has running)
 - `gl`: immediate-mode drawing (`GL.Begin`/`Vertex3`/`Color`/…) for use inside `on_render`
 - `input` (keys and mouse), `screen` (size), `time`, `application`, and
   `log`/`log_warning`/`log_error` (`Debug.Log`, to the game's `Player.log`)
@@ -130,5 +131,6 @@ types; the modules are:
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-unity` starts the game's Il2Cpp runtime
 without Unity and checks every wrapped method exists with the expected signature, that
-`dispatch::call` from an `on_init` callback runs inline, and (for Megabonk) that the `heal_mod`
+`dispatch::call` from an `on_init` callback runs inline, that `on_quit` callbacks run,
+and (for Megabonk) that the `heal_mod`
 example installs its hook. Without the variable those tests skip.
