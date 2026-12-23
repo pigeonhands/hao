@@ -1,6 +1,12 @@
 //! Member accessibility: what a member's access flags let other code do, as
 //! the runtime checks it.
 //!
+//! [`Method::accessibility`], [`Field::accessibility`] and
+//! [`TypeDef::accessibility`] read the declared accessibility as one
+//! [`MemberAccessibility`], and each type's `set_accessibility` changes it.
+//! Properties and events have no accessibility of their own in metadata:
+//! theirs is that of their accessor methods.
+//!
 //! Two questions are answered here. Whether another assembly can reach a
 //! member ([`Method::is_externally_visible`], [`Field::is_externally_visible`]),
 //! which decides whether a member is part of the assembly's contract. And
@@ -16,7 +22,7 @@ use crate::dotnet::signature::MemberRefSig;
 
 /// The declared accessibility of a method or field: the value of a method's
 /// `MemberAccessMask` bits or a field's `FieldAccessMask` bits, which share
-/// one encoding.
+/// one encoding. A type's visibility is read and set in the same terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemberAccessibility {
     /// Not referenceable by name; reached only through its definition token.

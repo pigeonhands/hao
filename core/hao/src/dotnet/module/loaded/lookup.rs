@@ -281,6 +281,38 @@ impl Module {
         })
     }
 
+    /// Removes the manifest resource named `name` (the one
+    /// [`find_resource`](Self::find_resource) finds) and returns it, or `None`
+    /// when there is none. Embedded or linked, the resource is no longer
+    /// written.
+    ///
+    /// ```
+    /// use hao::dotnet::ManifestResourceFlags;
+    /// use hao::prelude::*;
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// module.add_embedded_resource("data.bin", ManifestResourceFlags::Public, vec![1, 2, 3]);
+    ///
+    /// let removed = module.remove_resource("data.bin").unwrap();
+    /// assert_eq!(removed.get().name, "data.bin");
+    /// assert!(module.find_resource("data.bin").is_none());
+    /// assert!(module.remove_resource("data.bin").is_none());
+    /// ```
+    pub fn remove_resource(&mut self, name: &str) -> Option<Entry<ManifestResource>> {
+        let position = self.resources.iter().position(|r| r.get().name == name)?;
+        Some(self.resources.remove(position))
+    }
+
+    /// Removes the manifest resource `resource` (the inverse of
+    /// [`add_resource`](Self::add_resource)), returning whether it was
+    /// present. Compared by identity, so of two resources with one name only
+    /// the given one goes.
+    pub fn remove_resource_entry(&mut self, resource: &Entry<ManifestResource>) -> bool {
+        let before = self.resources.len();
+        self.resources.retain(|r| !r.ptr_eq(resource));
+        self.resources.len() != before
+    }
+
     /// The manifest resource named `name`, if any.
     pub fn find_resource(&self, name: &str) -> Option<Entry<ManifestResource>> {
         self.resources
@@ -416,6 +448,38 @@ mod tests {
         let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
         assert_eq!(reloaded.embedded_resource("greeting.txt"), Some(bytes));
         assert!(reloaded.find_resource("greeting.txt").is_some());
+    }
+
+    #[test]
+    fn a_removed_resource_is_gone_and_not_written() {
+        let mut module = Module::new("Res", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let public = ManifestResourceFlags::Public;
+        module.add_embedded_resource("keep.txt", public, b"keep".to_vec());
+        let by_name = module.add_embedded_resource("by-name.txt", public, b"name".to_vec());
+        // Two resources may share a name; identity tells them apart.
+        let first = module.add_embedded_resource("twin.txt", public, b"first".to_vec());
+        let second = module.add_embedded_resource("twin.txt", public, b"second".to_vec());
+
+        let removed = module.remove_resource("by-name.txt").unwrap();
+        assert!(removed.ptr_eq(&by_name));
+        assert!(module.remove_resource("by-name.txt").is_none());
+        assert!(module.remove_resource("never-there").is_none());
+
+        assert!(module.remove_resource_entry(&second));
+        assert!(!module.remove_resource_entry(&second));
+        assert!(module.find_resource("twin.txt").unwrap().ptr_eq(&first));
+        // By name, the first of a name goes.
+        assert!(module.remove_resource("twin.txt").unwrap().ptr_eq(&first));
+        assert_eq!(module.resources.len(), 1);
+
+        let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+        assert_eq!(reloaded.resources.len(), 1);
+        assert_eq!(
+            reloaded.embedded_resource("keep.txt"),
+            Some(b"keep".to_vec())
+        );
+        assert!(reloaded.find_resource("by-name.txt").is_none());
+        assert!(reloaded.find_resource("twin.txt").is_none());
     }
 
     #[test]

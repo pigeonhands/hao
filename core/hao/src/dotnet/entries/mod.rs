@@ -44,6 +44,7 @@ mod members;
 mod nested_types;
 mod refs;
 pub(crate) mod serialized_type_name;
+mod set_accessibility;
 mod stand_alone_sig;
 mod token;
 mod type_def;

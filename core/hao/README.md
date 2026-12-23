@@ -196,7 +196,10 @@ of every call site.
 A type is filled out with `add_field`/`add_method`/`add_property`/`add_event`/`add_nested_type`
 and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericParam::new` and
 `add_generic_param` author generic types and methods, and `Module::add_embedded_resource` with
-`Module::embedded_resource` write and read embedded resources. `Method::with_attribute` with
+`Module::embedded_resource` write and read embedded resources (`remove_resource` takes one out
+by name, `remove_resource_entry` by entry). `set_accessibility` on a method, field or type
+changes its declared accessibility (`MemberAccessibility`), picking the nested or top-level
+visibility value for a type. `Method::with_attribute` with
 `Module::corlib_attribute` adds attributes such as `[UnmanagedCallersOnly]`.
 `Property::new` and `Event::new` start a property or event to wire accessors onto.
 `Constant::new` encodes a `bool`, integer, float or string (and `Constant::null` a null

@@ -106,6 +106,10 @@ pub enum HaoError {
     /// A lookup found nothing: a type, member or assembly.
     #[error("{0}")]
     NotFound(String),
+    /// A type was given an accessibility it can't have where it is declared:
+    /// see [`TypeDef::set_accessibility`](crate::dotnet::entries::TypeDef::set_accessibility).
+    #[error("Invalid accessibility: {0}")]
+    InvalidAccessibility(String),
     /// A signature is the wrong kind for its entry. Currently never returned.
     #[error("The provided signature does not match what is expected for the entry.")]
     InvalidSignatureForEntry(&'static str),
