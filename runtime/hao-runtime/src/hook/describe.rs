@@ -71,15 +71,6 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
             args: vec![TypeSig::OBJECT],
         };
 
-        let method = |class: &Entry<TypeDef>, name: &str| {
-            MemberToken::Method(
-                class
-                    .get()
-                    .find_method(name)
-                    .expect("declared in the class"),
-            )
-        };
-
         let names = hao::dotnet_class! { &mut module =>
             static class "Hao".TypeNames {
                 import {
@@ -112,7 +103,6 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                 };
             }
         }?;
-        let passed_as = method(&names, "PassedAs");
 
         let shapes = hao::dotnet_class! { &mut module =>
             static class "Hao".TypeShapes {
@@ -137,7 +127,7 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                 // Adds how the type is passed and, for a plain struct, `{`, its
                 // size, how each field would be passed, and `}`.
                 fn Append(lines_arg: { list_sig.clone() }, type_arg: { type_sig.clone() }) -> () = managed {
-                    methods { passed_as: static passed_as.clone() },
+                    methods { passed_as: static names.PassedAs.clone() },
                     body {
                         let lines: List<object> = lines_arg;
                         let ty: Type = type_arg;
@@ -164,7 +154,6 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                 };
             }
         }?;
-        let append = method(&shapes, "Append");
 
         let lookup = hao::dotnet_class! { &mut module =>
             static class "Hao".TypeLookup {
@@ -203,7 +192,6 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                 };
             }
         }?;
-        let find_type = method(&lookup, "FindType");
 
         hao::dotnet_class! { &mut module =>
             static class "Hao".HookTargets {
@@ -251,8 +239,8 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                 fn Describe(type_name_ptr: nint, assembly_name_ptr: nint, method_name_ptr: nint, handles: nint) -> nint = managed {
                     exception: exception.clone(),
                     methods {
-                        find_type: static find_type.clone(),
-                        append: static append.clone(),
+                        find_type: static lookup.FindType.clone(),
+                        append: static shapes.Append.clone(),
                     },
                     result: nint = 0,
                     body {
