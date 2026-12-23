@@ -95,7 +95,9 @@ impl HandleCallArgument<'_> {
     }
 
     /// The argument as the 8 bytes a call passes: the handle's value, the
-    /// integer, or the float's bits in the low bytes.
+    /// integer, or the float's bits in the low bytes. CoreCLR's helpers take
+    /// every argument this way.
+    #[cfg(feature = "coreclr")]
     pub(crate) fn slot(&self) -> u64 {
         match *self {
             HandleCallArgument::Handle(handle) => handle.as_raw() as u64,
@@ -158,7 +160,15 @@ pub enum HandleCallResult {
 }
 
 /// A [`HandleCallResult`] as a backend returns it: a new handle is still its
-/// raw value.
+/// raw value. Only a backend makes one, and a build without a backend
+/// feature has none.
+#[cfg_attr(
+    not(any(feature = "coreclr", feature = "mono")),
+    allow(
+        dead_code,
+        reason = "made by the backends, which this build has none of"
+    )
+)]
 pub(crate) enum RawHandleCallResult {
     Nothing,
     Integer(u64),
