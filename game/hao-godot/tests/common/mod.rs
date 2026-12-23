@@ -474,6 +474,7 @@ pub fn stand_in() -> Vec<u8> {
     fixed(&probe, "MakeTree", TypeSig::OBJECT, vec![], &|e| {
         let made = e.declare_local(class_of(&tree));
         let made_root = e.declare_local(class_of(&node));
+        litter(e);
         e.newobj(new_tree.clone()).stloc(made);
         e.ldloc(made).ldstr("SceneTree").stfld(engine_class.clone());
         e.ldstr("root").ldnull().ldc_i4(2).call(make_node.clone());

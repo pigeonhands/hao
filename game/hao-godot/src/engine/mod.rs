@@ -12,6 +12,9 @@
 //!   optional parameters included (`Node.GetChild(int idx, bool
 //!   includeInternal = false)` is 2), and the wrappers pass C#'s defaults.
 //!
+//! These are the low-level layer: they take and return object addresses. To
+//! walk the scene tree or keep an object, start from [`objects`](crate::objects).
+//!
 //! # Usage
 //!
 //! ```no_run

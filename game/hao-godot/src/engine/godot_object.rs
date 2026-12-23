@@ -1,6 +1,8 @@
 //! `Godot.GodotObject` — ToString, class, instance ID, meta.
 
-use hao_runtime::{Result, Runtime};
+use hao_runtime::{
+    HandleCallArgument, HandleCallResult, HandleCallResultKind, ObjectHandle, Result, Runtime,
+};
 
 use super::GodotType;
 
@@ -36,6 +38,26 @@ pub fn get_instance_id(rt: &Runtime, instance: usize) -> Result<u64> {
 /// or inherits from it.
 pub fn is_class(rt: &Runtime, instance: usize, class_name: usize) -> Result<bool> {
     Ok(IS_CLASS.call2(rt, instance as u64, class_name as u64)? != 0)
+}
+
+/// As [`is_class`], with the object read out of its handle. The first call has
+/// to come from a thread outside managed code.
+pub(crate) fn handle_is_class(
+    rt: &Runtime,
+    object: &ObjectHandle,
+    class_name: &str,
+) -> Result<bool> {
+    let is_class = IS_CLASS.resolve(rt)?;
+    let class_name = rt.new_string_handle(class_name)?;
+    let arguments = [
+        HandleCallArgument::Handle(object),
+        HandleCallArgument::Handle(&class_name),
+    ];
+    // SAFETY: `bool GodotObject.IsClass(string)`, on a `Godot.GodotObject`.
+    let answer =
+        unsafe { rt.call_with_handles(is_class, &arguments, HandleCallResultKind::Integer) }?;
+    // A `bool` is the low byte; the rest of the register is anything.
+    Ok(matches!(answer, HandleCallResult::Integer(value) if value as u8 != 0))
 }
 
 /// Whether `object` still refers to a live engine object. Godot frees objects

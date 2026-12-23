@@ -31,11 +31,19 @@ extern "C" fn load() {
             let runtime = hao_godot::runtime().unwrap();
             if let Ok(frames) = hao_godot::engine::engine::get_process_frames(runtime) {
                 if frames % 600 == 0 {
-                    tracing::info!("{frames} frames");
+                    tracing::info!("{frames} frames, {:?}", scene_children());
                 }
             }
         });
     });
+}
+
+/// The names of the nodes right below the loaded scene's root.
+fn scene_children() -> hao_runtime::Result<Vec<String>> {
+    let Some(scene) = hao_godot::SceneTree::current()?.current_scene()? else {
+        return Ok(Vec::new());
+    };
+    scene.children()?.iter().map(|node| node.name()).collect()
 }
 ```
 
@@ -48,7 +56,9 @@ extern "C" fn load() {
   and `dispatch::queue` / `dispatch::call` carry a closure there from any other thread (a `call`
   made on the main thread runs inline, and none is left waiting by `lifecycle::shutdown`);
   `lifecycle::wait_for_first_frame` tells whether the frames arrive
-- `engine` wraps GodotSharp types; more methods are bound with `hao_runtime::bindings!`, or typed
+- `SceneTree` and `Node` hold game objects by GC handle: walk the tree, keep a node between frames,
+  and get an error, not a crash, from one Godot has freed
+- `engine` is the layer below, with a function per GodotSharp method on object addresses; more methods are bound with `hao_runtime::bindings!`, or typed
   bindings generated for the game's own assemblies with
   [`hao-runtime-macros`](../hao-runtime-macros)
 - CoreCLR's collector moves objects, so the wrappers copy strings and pixels out while the call
@@ -82,7 +92,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-godot/latest/hao_godot/):
 | | |
 | --- | --- |
 | [`engine`](https://docs.rs/hao-godot/latest/hao_godot/engine/index.html) | typed bindings to GodotSharp engine types |
-| [`scene`](https://docs.rs/hao-godot/latest/hao_godot/scene/index.html) | scene tree access |
+| [`objects`](https://docs.rs/hao-godot/latest/hao_godot/objects/index.html) | `SceneTree` and `Node`, types with methods |
 | [`lifecycle`](https://docs.rs/hao-godot/latest/hao_godot/lifecycle/index.html) | per-frame callbacks on Godot's main thread |
 | [`dispatch`](https://docs.rs/hao-godot/latest/hao_godot/dispatch/index.html) | run code on the main thread |
 | [`binding`](https://docs.rs/hao-godot/latest/hao_godot/binding/index.html) | bind any GodotSharp method by name |

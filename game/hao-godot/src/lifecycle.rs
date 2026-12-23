@@ -121,10 +121,12 @@ pub fn is_pump_active() -> bool {
 }
 
 /// Records that something calls [`tick`] every frame, so the dispatch queue
-/// accepts work.
+/// accepts work, and that dropped object handles can be left to it.
 fn mark_pump_active() {
     PUMP_ACTIVE.store(true, Ordering::SeqCst);
     main_thread_queue().mark_pump_installed();
+    // Handles of objects dropped on other threads are freed between frames.
+    hao_runtime::free_handles_on(main_thread_queue());
 }
 
 /// Whether the calling thread is Godot's main thread. Known once the pump

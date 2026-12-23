@@ -15,7 +15,10 @@
 //!   rewritten as GodotSharp loads, or hooked where it was loaded before.
 //! - **[`dispatch`]** — work handed to the main thread from other threads, run
 //!   each frame by the lifecycle pump.
-//! - **[`engine`]** — lazy-resolved bindings to `GodotSharp` engine types
+//! - **[`objects`]** — [`SceneTree`] and [`Node`], Rust
+//!   types with methods for the game's own objects, safe to keep between
+//!   frames.
+//! - **[`engine`]** — the low-level layer: lazy-resolved bindings to `GodotSharp` engine types
 //!   (`Engine`, `Time`, `OS`, `SceneTree`, `Node`, `Node2D`, `Node3D`,
 //!   `Control`, `CanvasItem`, `Camera2D`, `Camera3D`, `Viewport`, `Input`,
 //!   `GD`, `DisplayServer`, `Performance`, `ResourceLoader`, `Window`,
@@ -34,12 +37,16 @@
 //!     hao_godot::lifecycle::hook_frame_callback("libmymod.so");
 //!     hao_godot::on_clr_init(|host| {
 //!         let runtime = host.attach_detected().unwrap();
-//!         // For `hao_godot::runtime()`, which `scene` and queued closures use.
+//!         // For `hao_godot::runtime()`, which `objects` uses.
 //!         let _ = hao_godot::set_runtime(runtime.clone());
 //!         // Hooks the compiled method if GodotSharp was already loaded.
 //!         hao_godot::lifecycle::ensure_frame_pump(&runtime).unwrap();
 //!         hao_godot::on_process(|| {
 //!             // Every frame, on Godot's main thread.
+//!             let scene = hao_godot::SceneTree::current().and_then(|tree| tree.current_scene());
+//!             if let Ok(Some(scene)) = scene {
+//!                 let _ = scene.name();
+//!             }
 //!         });
 //!     });
 //! }
@@ -55,7 +62,7 @@ pub mod binding;
 pub mod dispatch;
 pub mod engine;
 pub mod lifecycle;
-pub mod scene;
+pub mod objects;
 
 #[cfg(feature = "reflect")]
 pub mod reflect;
@@ -64,6 +71,7 @@ pub use hao_runtime::attach::{on_clr_init, ClrHost};
 pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
 pub use hao_runtime::{math, runtime, set_runtime, Runtime};
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
+pub use objects::{Node, SceneTree};
 
 /// Allocates a console (on platforms that need one) and installs a `tracing`
 /// subscriber writing to stderr, so a mod's logs are visible. The level comes
