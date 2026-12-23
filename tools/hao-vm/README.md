@@ -1144,3 +1144,9 @@ To teach the interpreter a new BCL member, model it in the `intrinsics::default`
 its namespace, keyed on `hao`'s well-known method catalog (never a name string); a host can do
 the same from outside by implementing `Intrinsics` (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)).
+
+[`Value`]: https://docs.rs/hao-vm/latest/hao_vm/enum.Value.html
+[`eval`]: https://docs.rs/hao-vm/latest/hao_vm/fn.eval.html
+[`Run`]: https://docs.rs/hao-vm/latest/hao_vm/struct.Run.html
+[`Run::statics`]: https://docs.rs/hao-vm/latest/hao_vm/struct.Run.html#method.statics
+[`RunCache`]: https://docs.rs/hao-vm/latest/hao_vm/struct.RunCache.html
