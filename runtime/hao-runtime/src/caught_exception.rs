@@ -129,6 +129,11 @@
 //! }
 //! ```
 //!
+//! A hook made with a library that restores that state itself, and lets the
+//! hook choose the address it resumes at, has no register to put the handle
+//! in. It resumes at the address [`CaughtException::rethrow_on_resume`]
+//! gives, after [`Runtime::prepare_rethrow`] at install time (x86-64).
+//!
 //! # Limits
 //!
 //! - A call passes at most [`MAX_HANDLE_CALL_ARGUMENTS`] arguments
@@ -149,6 +154,9 @@
 //!   to have run before the detour does.
 //! - The caught object's stack trace grows by the frames it was thrown again
 //!   through, after a line that marks the end of the original's.
+
+#[cfg(target_arch = "x86_64")]
+mod rethrow_on_resume;
 
 use crate::handle_call::{
     check_argument_count, HandleCallArgument, HandleCallResult, HandleCallResultKind,

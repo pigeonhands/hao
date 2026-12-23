@@ -361,6 +361,25 @@ unsafe extern "C" fn on_hooked(value: i64, original: usize, verdict: *mut Verdic
             // The detour's own mark on the result.
             result: result as i64 + 1000,
         },
+        // Every other exception goes by way of the address that needs no
+        // argument.
+        Ok(HandleCallOutcome::Threw(caught)) if value % 2 == 0 => {
+            match caught.rethrow_on_resume() {
+                Ok(address) => Verdict {
+                    jump_to: address,
+                    argument: 0,
+                    result: 0,
+                },
+                Err(error) => {
+                    failures.push(format!("nowhere to resume: {error}"));
+                    Verdict {
+                        jump_to: 0,
+                        argument: 0,
+                        result: -4,
+                    }
+                }
+            }
+        }
         Ok(HandleCallOutcome::Threw(caught)) => match runtime.rethrow_entry() {
             Ok(entry) => Verdict {
                 jump_to: entry,
@@ -434,7 +453,7 @@ fn hook(runtime: &'static Runtime) -> hao_runtime::MethodHook {
             HandleCallResultKind::Integer,
         )
         .unwrap();
-    runtime.rethrow_entry().unwrap();
+    runtime.prepare_rethrow().unwrap();
     FOR_DETOUR
         .set(ForDetour {
             prepared,

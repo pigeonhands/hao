@@ -354,6 +354,25 @@ unsafe extern "C" fn on_called(value: i64, verdict: *mut Verdict) {
             argument: 0,
             result: result as i64 + 1000,
         },
+        // Every other exception goes by way of the address that needs no
+        // argument.
+        Ok(HandleCallOutcome::Threw(caught)) if value % 2 == 0 => {
+            match caught.rethrow_on_resume() {
+                Ok(address) => Verdict {
+                    jump_to: address,
+                    argument: 0,
+                    result: 0,
+                },
+                Err(error) => {
+                    failures.push(format!("nowhere to resume: {error}"));
+                    Verdict {
+                        jump_to: 0,
+                        argument: 0,
+                        result: -4,
+                    }
+                }
+            }
+        }
         Ok(HandleCallOutcome::Threw(caught)) => match runtime.rethrow_entry() {
             Ok(entry) => Verdict {
                 jump_to: entry,
@@ -436,6 +455,7 @@ fn native_code_rethrows_what_a_method_threw_into_its_managed_caller() {
     let call_through = entry(runtime, "CallThrough");
     let call_hooked = entry(runtime, "CallHooked");
     HOOKED.set(entry(runtime, "Hooked")).unwrap();
+    runtime.prepare_rethrow().unwrap();
     let native = called_from_managed_code as *const () as u64;
 
     // Entered by a managed call of its address.

@@ -129,6 +129,11 @@ impl ObjectHandle {
         raw
     }
 
+    /// The runtime the handle belongs to.
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     /// Whether the handle is for `null` rather than an object.
     pub fn is_null(&self) -> bool {
         self.raw == 0

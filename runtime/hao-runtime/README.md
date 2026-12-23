@@ -324,7 +324,23 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
-  The `caught_exception` module docs show the whole detour and what it has to keep to.
+  The `caught_exception` module docs show the whole detour and what it has to keep to. For a hook
+  whose library restores the entry state and jumps to an address the hook returns,
+  `CaughtException::rethrow_on_resume` gives that address (x86-64; `prepare_rethrow` at install
+  time makes sure it can):
+
+  ```rust
+  use hao_runtime::{CaughtException, Result, Runtime};
+
+  fn on_install(runtime: &Runtime) -> Result<()> {
+      runtime.prepare_rethrow()
+  }
+
+  /// Where the hook resumes so that the method's caller catches `caught`.
+  fn resume_at(caught: CaughtException) -> Result<usize> {
+      caught.rethrow_on_resume()
+  }
+  ```
 - `jit::resolve_jit_body` finds a method's compiled code behind the runtime's stubs, and stops
   there even when another component has patched a jump over the code's first bytes.
   `jit::is_jit_compiled_code` is the check it stops by:
@@ -522,7 +538,7 @@ operation.
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |
-| `rethrow_entry` | yes; `warm_try_call` compiles it for a raw detour | yes |
+| `rethrow_entry`, `prepare_rethrow`, `rethrow_on_resume` | yes; `warm_try_call` compiles it for a raw detour | yes |
 | `new_managed_string`, `new_string_handle`, `read_managed_string` | yes | yes |
 | `with_objects_held` | in a raw detour, until the next call into managed code; an error on any other thread | on any thread |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
