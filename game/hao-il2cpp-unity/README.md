@@ -21,6 +21,8 @@ common Unity functionality the same way for any Unity game:
   render thread after each camera renders — where to draw an overlay), and `on_quit` (before
   `Application.Quit`, to end what the mod has running)
 - `gl`: immediate-mode drawing (`GL.Begin`/`Vertex3`/`Color`/…) for use inside `on_render`
+- `Camera::world_to_overlay`: where on the overlay to draw something that is at a position in the
+  world
 - `input` (keys and mouse; `KeyCode::from_name` finds a key by its name), `screen` (size), `time`, `application`, and
   `log`/`log_warning`/`log_error` (`Debug.Log`, to the game's `Player.log`)
 

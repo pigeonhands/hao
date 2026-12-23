@@ -62,6 +62,7 @@ mod lookup_cache;
 pub mod mesh;
 mod objects;
 mod overlay;
+mod overlay_point;
 mod quit;
 #[cfg(feature = "reflect")]
 pub mod reflect;
