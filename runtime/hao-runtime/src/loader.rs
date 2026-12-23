@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 pub(crate) mod handle_call_helper;
 pub(crate) mod object_helpers;
 pub(crate) mod pin_helpers;
+pub(crate) mod rethrow_helper;
 
 const LOADER: &str = "Hao.Loader";
 
@@ -93,6 +94,11 @@ pub(crate) enum CallResult {
 /// exception's `HResult` after writing a CoTaskMem UTF-16 description of the
 /// exception (its type's full name, a newline, its message) to `*thrown`.
 /// `*thrown` is left alone when describing the exception itself throws.
+///
+/// With [`keeps_exception`](Self::keeps_exception) the helper takes one more
+/// parameter after `thrown`, `nint* exception`: where it is not null, the
+/// helper writes a new `GCHandle` to the caught exception there before
+/// describing it.
 pub(crate) struct InvokeHelper {
     pub(crate) name: String,
     /// The `calli` is an instance call: the first argument is `this`. This puts
@@ -105,6 +111,8 @@ pub(crate) struct InvokeHelper {
     /// `[UnmanagedCallersOnly]` prolog, for a thread already in cooperative
     /// mode, which calls its JIT entry directly.
     pub(crate) cooperative_twin: bool,
+    /// The helper has the trailing `nint* exception` parameter.
+    pub(crate) keeps_exception: bool,
 }
 
 impl InvokeHelper {
@@ -142,6 +150,9 @@ impl InvokeHelper {
             }
         }
         params.push(TypeSig::NATIVE_INT);
+        if self.keeps_exception {
+            params.push(TypeSig::NATIVE_INT);
+        }
         MethodSig::new_static(TypeSig::INT32, params)
     }
 
@@ -198,6 +209,7 @@ impl InvokeHelper {
         let result_arg = self.argument_parameters() + 1;
         let has_result = !matches!(self.result, CallResult::Nothing);
         let thrown_arg = result_arg + has_result as u16;
+        let exception_arg = thrown_arg + 1;
         let exception = &thrown.exception;
         Emitter::build(|e| {
             let code = e.declare_local(TypeSig::INT32);
@@ -272,6 +284,15 @@ impl InvokeHelper {
                     e.try_catch(
                         exception.clone(),
                         |e| {
+                            if self.keeps_exception {
+                                e.ldarg(exception_arg).if_then(|e| {
+                                    e.ldarg(exception_arg)
+                                        .ldloc(caught)
+                                        .call(thrown.handle_alloc.clone())
+                                        .call(thrown.handle_to_int_ptr.clone())
+                                        .op(OpCode::Stind_I);
+                                });
+                            }
                             e.ldarg(thrown_arg);
                             e.ldloc(caught)
                                 .callvirt(thrown.get_type.clone())
@@ -467,6 +488,7 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         argument_source: ArgumentSource::Parameters,
         result,
         cooperative_twin: false,
+        keeps_exception: false,
     };
     let with_twin = |name: &str, args, result| InvokeHelper {
         name: name.to_owned(),
@@ -475,6 +497,7 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         argument_source: ArgumentSource::Parameters,
         result,
         cooperative_twin: true,
+        keeps_exception: false,
     };
     let handle_then_integers = || {
         let mut args = integers();
@@ -632,6 +655,9 @@ pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: us
 ///   [`object_helpers`]).
 /// - `PinObject`, `PinDuring` — a pinning `GCHandle`, and a native callback
 ///   made while the object is held by a pinned local (see [`pin_helpers`]).
+/// - `void Rethrow(nint exception)` — frees a `GCHandle` to an exception and
+///   throws the exception again with the stack trace it has (see
+///   [`rethrow_helper`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -1043,6 +1069,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         );
         object_helpers::add_object_helpers(&mut module, &loader, &thrown)?;
         pin_helpers::add_pin_helpers(&mut module, &loader, &thrown)?;
+        rethrow_helper::add_rethrow_helper(&mut module, &loader, &thrown)?;
         add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;
         module.write()
     };

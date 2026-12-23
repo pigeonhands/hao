@@ -132,6 +132,15 @@ impl crate::backend::RuntimeBackend for Mono {
         self.in_managed_code(|| self.invoke(method, this, args))
     }
 
+    fn invoke_method_keeping_exception(
+        &self,
+        method: usize,
+        this: usize,
+        args: &[InvokeArg<'_>],
+    ) -> Result<std::result::Result<usize, crate::caught_exception::RawCaughtException>> {
+        self.invoke_keeping_exception(method, this, args)
+    }
+
     fn unbox(&self, boxed: usize) -> Result<usize> {
         self.in_managed_code(|| Mono::unbox(self, boxed))
     }
@@ -247,6 +256,29 @@ impl crate::backend::RuntimeBackend for Mono {
         result_kind: crate::handle_call::HandleCallResultKind,
     ) -> Result<crate::handle_call::RawHandleCallResult> {
         unsafe { Mono::call_with_handles(self, method_pointer, arguments, result_kind) }
+    }
+
+    unsafe fn call_with_handles_keeping_exception(
+        &self,
+        method_pointer: usize,
+        arguments: &[crate::handle_call::HandleCallArgument<'_>],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<crate::caught_exception::RawHandleCallOutcome> {
+        unsafe {
+            Mono::call_with_handles_keeping_exception(self, method_pointer, arguments, result_kind)
+        }
+    }
+
+    fn rethrow_entry(&self) -> Result<usize> {
+        Mono::rethrow_entry(self)
+    }
+
+    fn warm_handle_call(
+        &self,
+        argument_kinds: &[crate::handle_call::HandleCallArgumentKind],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<()> {
+        Mono::warm_handle_call(self, argument_kinds, result_kind)
     }
 
     unsafe fn read_object_field(&self, handle: isize, field_offset: usize) -> Result<isize> {

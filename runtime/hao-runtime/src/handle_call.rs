@@ -54,6 +54,8 @@
 //! [`Runtime::call_on_handle`]. Only handle and integer arguments can be
 //! passed, at most six of them; a `float` or `double` argument is
 //! [`Error::UnsupportedOnBackend`].
+//! [`Runtime::call_with_handles_keeping_exception`] has none of those limits
+//! on Mono: it goes through a generated helper there too.
 //!
 //! # How many arguments
 //!
@@ -178,6 +180,31 @@ pub(crate) enum RawHandleCallResult {
     Handle(isize),
 }
 
+impl RawHandleCallResult {
+    /// The result with its handle owned.
+    ///
+    /// # Safety
+    /// A handle in the result is a live handle of `runtime` that nothing
+    /// else frees.
+    #[cfg_attr(
+        not(any(feature = "coreclr", feature = "mono")),
+        allow(dead_code, reason = "only a backend makes a result to convert")
+    )]
+    pub(crate) unsafe fn into_result(self, runtime: &Runtime) -> HandleCallResult {
+        match self {
+            RawHandleCallResult::Nothing => HandleCallResult::Nothing,
+            RawHandleCallResult::Integer(value) => HandleCallResult::Integer(value),
+            RawHandleCallResult::Float32(value) => HandleCallResult::Float32(value),
+            RawHandleCallResult::Float64(value) => HandleCallResult::Float64(value),
+            RawHandleCallResult::String(text) => HandleCallResult::String(text),
+            RawHandleCallResult::Handle(raw) => {
+                // SAFETY: by this function's contract.
+                HandleCallResult::Handle(unsafe { ObjectHandle::from_raw(runtime, raw) })
+            }
+        }
+    }
+}
+
 /// [`Error::TooManyArguments`] for more arguments than `max`.
 pub(crate) fn check_argument_count(given: usize, max: usize) -> Result<()> {
     if given > max {
@@ -243,24 +270,20 @@ impl Runtime {
             self.0
                 .call_with_handles(method_pointer, arguments, result_kind)
         }?;
-        Ok(match result {
-            RawHandleCallResult::Nothing => HandleCallResult::Nothing,
-            RawHandleCallResult::Integer(value) => HandleCallResult::Integer(value),
-            RawHandleCallResult::Float32(value) => HandleCallResult::Float32(value),
-            RawHandleCallResult::Float64(value) => HandleCallResult::Float64(value),
-            RawHandleCallResult::String(text) => HandleCallResult::String(text),
-            // SAFETY: the backend made the handle for this call alone.
-            RawHandleCallResult::Handle(raw) => {
-                HandleCallResult::Handle(unsafe { ObjectHandle::from_raw(self, raw) })
-            }
-        })
+        // SAFETY: the backend made any handle in the result for this call.
+        Ok(unsafe { result.into_result(self) })
     }
 
     /// Prepares [`call_with_handles`](Self::call_with_handles) for calls with
     /// arguments of `argument_kinds`, in that order, and a `result_kind`
     /// result, so that a thread in cooperative mode can make them. Call it
-    /// off such a thread (at init, say). Idempotent, and a no-op on Mono,
-    /// where nothing is generated.
+    /// off such a thread (at init, say). Idempotent.
+    ///
+    /// It prepares
+    /// [`call_with_handles_keeping_exception`](Self::call_with_handles_keeping_exception)
+    /// for the same calls. On Mono only that one uses what is generated, and
+    /// any thread can generate it; preparing it spares the first call the
+    /// time.
     ///
     /// ```no_run
     /// use hao_runtime::{HandleCallArgumentKind, HandleCallResultKind, Result, Runtime};

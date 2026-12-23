@@ -28,7 +28,10 @@
 //! Both moves are no-ops in the state they lead to, and both put back the
 //! state they found, so they nest in any order.
 
-use std::ffi::c_void;
+use std::{
+    ffi::c_void,
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+};
 
 use native::Library;
 
@@ -158,5 +161,32 @@ impl Mono {
         };
         unsafe { callback(context, 0) };
         Ok(())
+    }
+
+    /// Locks `mutex`, waiting for it with the calling thread GC-safe: for a
+    /// lock whose holder may itself be waiting for a collection.
+    pub(super) fn lock_waiting_gc_safe<'a, T>(&self, mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+        /// The mutex to lock, and the guard once it is.
+        type Wait<'a, T> = (&'a Mutex<T>, Option<MutexGuard<'a, T>>);
+
+        unsafe extern "C" fn wait<T>(context: *mut c_void, _: usize) {
+            // SAFETY: the `Wait` below, which outlives the call and which
+            // nothing else uses during it.
+            let (mutex, guard) = unsafe { &mut *context.cast::<Wait<'_, T>>() };
+            *guard = Some(mutex.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+
+        match mutex.try_lock() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let mut waited: Wait<'a, T> = (mutex, None);
+        let context = (&raw mut waited).cast::<c_void>();
+        // SAFETY: `wait` takes exactly this context.
+        match unsafe { self.in_gc_safe_region(wait::<T>, context) } {
+            Ok(()) => waited.1.expect("the wait ended with the lock held"),
+            Err(_) => mutex.lock().unwrap_or_else(PoisonError::into_inner),
+        }
     }
 }

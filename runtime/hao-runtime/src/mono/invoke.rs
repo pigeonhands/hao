@@ -2,6 +2,7 @@
 //! `IEnumerable` with them.
 
 use super::{cstr, EnumMethods, Mono, Ptr};
+use crate::caught_exception::RawCaughtException;
 use crate::error::{cstring, Error, Result};
 use crate::invoke::{pack_args, InvokeArg};
 
@@ -30,6 +31,48 @@ impl Mono {
             return Err(self.thrown(exc));
         }
         Ok(result as usize)
+    }
+
+    /// As [`invoke`](Self::invoke), with a managed exception kept in a new
+    /// GC handle. The thread is GC-unsafe from the call until the handle
+    /// roots the exception, so the collector finds the exception's address
+    /// on this thread's stack in between.
+    pub(super) fn invoke_keeping_exception(
+        &self,
+        method: usize,
+        this: usize,
+        args: &[InvokeArg<'_>],
+    ) -> Result<std::result::Result<usize, RawCaughtException>> {
+        if method == 0 {
+            return Err(Error::Memory("invoke of a null method".into()));
+        }
+        let mut slots = Vec::new();
+        let mut argv = pack_args(args, &mut slots);
+        let argv_ptr = if argv.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            argv.as_mut_ptr()
+        };
+        self.in_managed_code(|| {
+            let mut thrown: Ptr = std::ptr::null_mut();
+            // SAFETY: the caller of `Runtime::invoke_method_keeping_exception`
+            // guarantees the method, the receiver and the arguments.
+            let result = unsafe {
+                (self.api.runtime_invoke)(method as Ptr, this as Ptr, argv_ptr, &mut thrown)
+            };
+            if thrown.is_null() {
+                return Ok(Ok(result as usize));
+            }
+            let exception = self.object_handle(thrown as u64);
+            let Error::Managed { type_name, message } = self.thrown(thrown) else {
+                unreachable!("a thrown exception is described as a managed error");
+            };
+            Ok(Err(RawCaughtException {
+                exception,
+                type_name,
+                message,
+            }))
+        })
     }
 
     /// A thrown exception as an [`Error::Managed`]: its class's full name and

@@ -52,8 +52,8 @@ pub(crate) fn assembly_name(
 /// ```csharp
 /// public static class Hao.HandleCall {
 ///     [UnmanagedCallersOnly]
-///     public static int Invoke(nint target, nint slots, R* result, nint thrown);
-///     public static int CoopInvoke(nint target, nint slots, R* result, nint thrown);
+///     public static int Invoke(nint target, nint slots, R* result, nint thrown, nint* exception);
+///     public static int CoopInvoke(nint target, nint slots, R* result, nint thrown, nint* exception);
 /// }
 /// ```
 ///
@@ -61,7 +61,9 @@ pub(crate) fn assembly_name(
 /// its target, `null` for 0), calls `target` with them inside `try`/`catch`,
 /// and writes the result to the 8 bytes at `result`: the integer, the float,
 /// a new `GCHandle` to the object, or a CoTaskMem UTF-16 copy of the string.
-/// A shape returning nothing has no `result` parameter.
+/// A shape returning nothing has no `result` parameter. A caught exception is
+/// described at `thrown` and, where `exception` is not null, kept in a new
+/// `GCHandle` written there.
 pub(crate) fn assembly(
     major: u16,
     argument_kinds: &[HandleCallArgumentKind],
@@ -98,6 +100,7 @@ pub(crate) fn assembly(
                 HandleCallResultKind::Handle => CallResult::Handle,
             },
             cooperative_twin: true,
+            keeps_exception: true,
         };
         let class = module.add_static_class("Hao", "HandleCall")?;
         class.add_method(

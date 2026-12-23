@@ -246,6 +246,37 @@ let runtime = Runtime::mono(&MonoOptions {
       runtime.load_assembly("MyLib.dll")
   }
   ```
+- `call_with_handles_keeping_exception` is `call_with_handles` for a caller that wants the
+  exception itself: what the method threw comes back as a `CaughtException`, a handle to the
+  thrown object with its type name and message. On CoreCLR and Mono it passes up to 16 handles,
+  integers, `float`s and `double`s in any order. A struct by value is not one of its arguments;
+  on Mono `invoke_method_keeping_exception` passes those. The handle can be thrown again: native
+  code patched over a method calls the original this way, and when that threw it jumps to
+  `rethrow_entry` with the handle, and the method's caller catches the original's exception,
+  with the stack trace it was thrown with.
+
+  ```rust
+  use hao_runtime::{
+      HandleCallArgument, HandleCallOutcome, HandleCallResultKind, Result, Runtime,
+  };
+
+  /// Calls the compiled `static void Save(long slot, double progress)` at `save`. The address to
+  /// jump to and its argument when it threw, with the state the caller entered with restored.
+  fn save_or_rethrow(runtime: &Runtime, save: usize, slot: u64) -> Result<Option<(usize, isize)>> {
+      let arguments = [HandleCallArgument::Integer(slot), HandleCallArgument::Float64(0.5)];
+      let outcome = unsafe {
+          runtime.call_with_handles_keeping_exception(save, &arguments, HandleCallResultKind::Nothing)
+      }?;
+      match outcome {
+          HandleCallOutcome::Returned(_) => Ok(None),
+          HandleCallOutcome::Threw(caught) => {
+              println!("{}: {}", caught.type_name, caught.message);
+              Ok(Some((runtime.rethrow_entry()?, caught.into_rethrow_argument())))
+          }
+      }
+  }
+  ```
+  The `caught_exception` module docs show the whole detour and what it has to keep to.
 - `jit::resolve_jit_body` finds a method's compiled code behind the runtime's stubs, and stops
   there even when another component has patched a jump over the code's first bytes.
   `jit::is_jit_compiled_code` is the check it stops by:
@@ -395,6 +426,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`binding`](https://docs.rs/hao-runtime/latest/hao_runtime/binding/index.html) | `Binding`: a method found by name once and called through typed `call*` methods; declared with [`bindings!`](https://docs.rs/hao-runtime/latest/hao_runtime/macro.bindings.html) |
 | [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted |
 | [`handle_call`](https://docs.rs/hao-runtime/latest/hao_runtime/handle_call/index.html) | `call_with_handles`: calls with handles, integers and floats in any argument order |
+| [`caught_exception`](https://docs.rs/hao-runtime/latest/hao_runtime/caught_exception/index.html) | calls that keep what the method threw as an object, and throwing it again from a detour |
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
 | [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
@@ -437,7 +469,9 @@ operation.
 | `ObjectHandle::enumerate_objects`, `is_same_object` | yes, inside managed code; an exception from the walk is an error | yes, on the attached thread |
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
-| `call_with_handles`, `warm_handle_call` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported; `warm_handle_call` does nothing |
+| `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
+| `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |
+| `rethrow_entry` | yes; `warm_try_call` compiles it for a raw detour | yes |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |
@@ -446,7 +480,7 @@ operation.
 | `gc_mode`, `warm_try_call`, `suppress_gc`, `resume_gc`, `dotnet_major` | yes | no (`dotnet_major` is `None`) |
 | `attach::on_clr_init`, `ClrHost` | x86-64 | no (`Runtime::mono_attach`) |
 | `profiler` | yes | no |
-| `method_handle`, `object_method`, `invoke_method`, `unbox`, `new_object` | no | yes |
+| `method_handle`, `object_method`, `invoke_method`, `invoke_method_keeping_exception`, `unbox`, `new_object` | no | yes |
 | `field_offset` | yes | yes |
 | `attach_thread` | not needed (does nothing) | yes |
 | `rewrite::patch_call` | yes | yes |

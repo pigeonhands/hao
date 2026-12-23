@@ -79,7 +79,7 @@ impl CoreClr {
     }
 
     /// JIT-compiles and caches the loader's `Coop*` helpers, `FreeHandle`,
-    /// `Identity`, the object helpers and the pinning helpers, so
+    /// `Identity`, `Rethrow`, the object helpers and the pinning helpers, so
     /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float),
     /// [`try_call_void_with_float`](Self::try_call_void_with_float), the
     /// handle and string calls, the operations on a handle's object and
@@ -106,7 +106,8 @@ impl CoreClr {
         self.free_handle_entry()?;
         self.identity_entry()?;
         self.object_helpers()?;
-        self.pin_helpers().map(drop)
+        self.pin_helpers()?;
+        self.rethrow_entry().map(drop)
     }
 
     /// The invoke helper for the calling thread's GC mode: the
@@ -346,13 +347,22 @@ pub(super) fn check_invoke(status: i32, thrown: Thrown) -> Result<()> {
     if status == 0 {
         return Ok(());
     }
+    let (type_name, message) = describe_thrown(status, thrown);
+    Err(Error::Managed { type_name, message })
+}
+
+/// The type name and message of the exception an `Invoke*` helper caught:
+/// read from the description at `thrown`, which is freed here, or made from
+/// the `HResult` in `status` when the helper could not describe it.
+pub(super) fn describe_thrown(status: i32, thrown: Thrown) -> (String, String) {
     if thrown.is_null() {
-        return Err(Error::Managed {
-            type_name: String::new(),
-            message: format!("HResult {:#010x}", status as u32),
-        });
+        return (String::new(), format!("HResult {:#010x}", status as u32));
     }
-    Err(Error::managed_from_description(&read_cotask_utf16(thrown)))
+    let description = read_cotask_utf16(thrown);
+    let (type_name, message) = description
+        .split_once('\n')
+        .unwrap_or((description.as_str(), ""));
+    (type_name.to_owned(), message.to_owned())
 }
 
 /// The six argument slots of the `Hao.Loader` invoke helpers: `args`, padded

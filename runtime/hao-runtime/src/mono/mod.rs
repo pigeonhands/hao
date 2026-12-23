@@ -1,6 +1,8 @@
 //! Hosting Mono through its embedding API.
 
 mod backend;
+mod catching_call;
+mod catching_helper;
 mod gc_region;
 mod handle_call;
 mod invoke;
@@ -114,6 +116,11 @@ pub(crate) struct Mono {
     gc_regions: Option<gc_region::GcRegionApi>,
     images: Mutex<HashMap<String, usize>>,
     enum_methods: OnceLock<EnumMethods>,
+    /// The helpers generated for calls that keep what the method throws,
+    /// one per shape of call.
+    catching_calls: catching_call::CatchingCallHelpers,
+    /// `Hao.Rethrower::Rethrow`, generated and compiled on first use.
+    rethrow: OnceLock<usize>,
 }
 
 // Mono is thread safe once threads are attached, which every call does.
@@ -319,6 +326,8 @@ impl Mono {
             domain,
             images: Mutex::new(HashMap::new()),
             enum_methods: OnceLock::new(),
+            catching_calls: Default::default(),
+            rethrow: OnceLock::new(),
         })
     }
 
@@ -360,6 +369,8 @@ impl Mono {
             domain,
             images: Mutex::new(HashMap::new()),
             enum_methods: OnceLock::new(),
+            catching_calls: Default::default(),
+            rethrow: OnceLock::new(),
         })
     }
 

@@ -15,6 +15,7 @@ mod method_cache;
 mod object_access;
 mod objects;
 mod pinning;
+mod rethrow;
 
 use std::{
     ffi::c_void,
@@ -199,6 +200,8 @@ pub(crate) struct CoreClr {
     object_helpers: OnceLock<object_access::ObjectHelperEntries>,
     // The loader's pinning helpers, JIT-compiled and cached on first use.
     pin_helpers: OnceLock<pinning::PinHelperEntries>,
+    // `Hao.Loader::Rethrow`, JIT-compiled and cached on first use.
+    rethrow: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once.
     methods: MethodCache,
@@ -232,6 +235,7 @@ impl CoreClr {
             identity: OnceLock::new(),
             object_helpers: OnceLock::new(),
             pin_helpers: OnceLock::new(),
+            rethrow: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -271,6 +275,7 @@ impl CoreClr {
             identity: OnceLock::new(),
             object_helpers: OnceLock::new(),
             pin_helpers: OnceLock::new(),
+            rethrow: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -695,6 +700,19 @@ impl crate::backend::RuntimeBackend for CoreClr {
         result_kind: crate::handle_call::HandleCallResultKind,
     ) -> Result<crate::handle_call::RawHandleCallResult> {
         CoreClr::call_with_handles(self, method_pointer, arguments, result_kind)
+    }
+
+    unsafe fn call_with_handles_keeping_exception(
+        &self,
+        method_pointer: usize,
+        arguments: &[crate::handle_call::HandleCallArgument<'_>],
+        result_kind: crate::handle_call::HandleCallResultKind,
+    ) -> Result<crate::caught_exception::RawHandleCallOutcome> {
+        CoreClr::call_with_handles_keeping_exception(self, method_pointer, arguments, result_kind)
+    }
+
+    fn rethrow_entry(&self) -> Result<usize> {
+        CoreClr::rethrow_entry(self)
     }
 
     fn warm_handle_call(

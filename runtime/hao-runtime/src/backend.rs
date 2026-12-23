@@ -6,6 +6,7 @@
 
 use std::{ffi::c_void, path::Path};
 
+use crate::caught_exception::{RawCaughtException, RawHandleCallOutcome};
 use crate::error::{Error, Result};
 use crate::handle_call::{
     HandleCallArgument, HandleCallArgumentKind, HandleCallResultKind, RawHandleCallResult,
@@ -137,6 +138,17 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("invoke_method"))
     }
 
+    /// As [`invoke_method`](Self::invoke_method), with what the method
+    /// throws kept in a new GC handle.
+    fn invoke_method_keeping_exception(
+        &self,
+        _method: usize,
+        _this: usize,
+        _args: &[InvokeArg<'_>],
+    ) -> Result<std::result::Result<usize, RawCaughtException>> {
+        Err(self.unsupported("invoke_method_keeping_exception"))
+    }
+
     /// The address of a boxed value's data.
     fn unbox(&self, _boxed: usize) -> Result<usize> {
         Err(self.unsupported("unbox"))
@@ -262,6 +274,26 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         _result_kind: HandleCallResultKind,
     ) -> Result<RawHandleCallResult> {
         Err(self.unsupported("call_with_handles"))
+    }
+
+    /// As [`call_with_handles`](Self::call_with_handles), catching a managed
+    /// exception and rooting it in a new GC handle.
+    ///
+    /// # Safety
+    /// As for [`call_with_handles`](Self::call_with_handles).
+    unsafe fn call_with_handles_keeping_exception(
+        &self,
+        _method_pointer: usize,
+        _arguments: &[HandleCallArgument<'_>],
+        _result_kind: HandleCallResultKind,
+    ) -> Result<RawHandleCallOutcome> {
+        Err(self.unsupported("call_with_handles_keeping_exception"))
+    }
+
+    /// The entry point of the managed method that frees a GC handle to an
+    /// exception and throws the exception again.
+    fn rethrow_entry(&self) -> Result<usize> {
+        Err(self.unsupported("rethrow_entry"))
     }
 
     /// Makes whatever a cooperative-mode thread needs ready for
