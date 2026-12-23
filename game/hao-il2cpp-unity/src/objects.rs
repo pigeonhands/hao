@@ -16,7 +16,7 @@ macro_rules! object_type {
         $(#[$doc])*
         #[repr(transparent)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub struct $name(pub Object);
+        pub struct $name(pub(crate) Object);
 
         unsafe impl Il2CppValue for $name {
             fn is_reference() -> bool {
@@ -35,6 +35,15 @@ macro_rules! object_type {
             pub const NAMESPACE: &'static str = $namespace;
             /// The class's name, without its namespace.
             pub const NAME: &'static str = $class;
+
+            /// `object` as the object of this class it is.
+            ///
+            /// # Safety
+            /// `object` must be null or an object of this class or one derived
+            /// from it: its methods are called without checking.
+            pub const unsafe fn from_object(object: Object) -> Self {
+                Self(object)
+            }
 
             /// The untyped managed object, for the [`runtime`](crate::runtime) API.
             pub fn object(&self) -> Object {
@@ -102,6 +111,17 @@ unity_class! {
 ///
 /// Every component wrapper in this crate implements it. A mod can wrap its
 /// own (or the game's) `MonoBehaviour` the same way by naming the class.
+///
+/// A wrapper is made by the queries that ask for it. Making one of an object
+/// got another way is unsafe, since nothing checks what the object is:
+///
+/// ```compile_fail,E0133
+/// use hao_il2cpp_unity::{Camera, runtime::Object};
+///
+/// fn as_camera(object: Object) -> Camera {
+///     Camera::from_object(object)
+/// }
+/// ```
 pub trait ComponentType: Il2CppValue {
     /// The assembly (`.dll` name without the extension) that defines the class.
     const ASSEMBLY: &'static str;
@@ -111,7 +131,11 @@ pub trait ComponentType: Il2CppValue {
     const NAME: &'static str;
 
     /// Wraps a managed object known to be of this class.
-    fn from_object(object: Object) -> Self;
+    ///
+    /// # Safety
+    /// `object` must be null or an object of this class or one derived from
+    /// it: its methods are called without checking.
+    unsafe fn from_object(object: Object) -> Self;
     /// The untyped managed object.
     fn object(&self) -> Object;
 
@@ -128,7 +152,8 @@ pub trait ComponentType: Il2CppValue {
     /// `GetComponent<U>()` on this component's game object, or `None` if absent.
     fn get_component<U: ComponentType>(&self) -> Result<Option<U>> {
         let found = component_get_component(Component(self.object()), component_type::<U>()?)?;
-        Ok((!found.is_null()).then(|| U::from_object(found.0)))
+        // SAFETY: `GetComponent` gives a component of the type it was asked for.
+        Ok((!found.is_null()).then(|| unsafe { U::from_object(found.0) }))
     }
 
     /// Whether the component is enabled. For `Behaviour`-derived components
@@ -174,7 +199,11 @@ fn component_type<T: ComponentType>() -> Result<SystemType> {
 fn read_object_array<T: ComponentType>(array: Object) -> Vec<T> {
     // SAFETY: the engine returned `array` as a `T[]`, an array of references.
     let elements = unsafe { hao_il2cpp_runtime::Array::<Object>::from_object(array) };
-    elements.to_vec().into_iter().map(T::from_object).collect()
+    let elements = elements.to_vec().into_iter();
+    // SAFETY: every element of a `T[]` is a `T` or null.
+    elements
+        .map(|element| unsafe { T::from_object(element) })
+        .collect()
 }
 
 /// Every active object of type `T` in the loaded scenes (`Object.FindObjectsOfType`).
@@ -200,7 +229,7 @@ macro_rules! component_type {
             const NAMESPACE: &'static str = $namespace;
             const NAME: &'static str = $class;
 
-            fn from_object(object: Object) -> Self {
+            unsafe fn from_object(object: Object) -> Self {
                 Self(object)
             }
 
@@ -493,13 +522,15 @@ impl GameObject {
         // SAFETY: `type_object` gives the class's `System.Type`.
         let component_type = unsafe { SystemType::from_object(class.type_object()) };
         let component = self.add_component_raw(component_type)?;
-        Ok(T::from_object(component.0))
+        // SAFETY: `AddComponent` gives a component of the type it was asked for.
+        Ok(unsafe { T::from_object(component.0) })
     }
 
     /// `GetComponent<T>()`, or `None` if the object has no such component.
     pub fn get_component<T: ComponentType>(&self) -> Result<Option<T>> {
         let found = self.get_component_raw(component_type::<T>()?)?;
-        Ok((!found.is_null()).then(|| T::from_object(found.0)))
+        // SAFETY: `GetComponent` gives a component of the type it was asked for.
+        Ok((!found.is_null()).then(|| unsafe { T::from_object(found.0) }))
     }
 
     /// The transform as a [`RectTransform`], which objects with UI components have.
