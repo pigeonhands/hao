@@ -24,6 +24,7 @@
 //! | [`Runtime::call_managed`] | a call of any of the shapes above and below, by the route its arguments, the thread and the runtime need ([`managed_method`]) |
 //! | [`Runtime::call_with_handles`], [`Runtime::warm_handle_call`] | a call with handles, integers, `float`s and `double`s in any argument order, returning nothing, an integer, a float, a copied string or a rooted object ([`handle_call`]) |
 //! | [`Runtime::call_with_handles_keeping_exception`], [`Runtime::invoke_method_keeping_exception`] | the same call (or a reflective one) with what the method threw kept as a rooted object ([`CaughtException`]), which [`Runtime::rethrow_entry`] or [`CaughtException::rethrow_on_resume`] throws again ([`caught_exception`]) |
+//! | [`OriginalCall`] | a hook's call of the method it is on, prepared when the hook is installed, with structs and any number of arguments where the runtime can ([`original_call`]) |
 //! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
 //! | [`ObjectHandle::read_object_field`], [`ObjectHandle::write_object_field`] | a reference field of a handle's object read into a new handle, or stored through the collector's write barrier ([`object_handle::contents`]) |
 //! | [`ObjectHandle::read_object_field_checked`], [`ObjectHandle::write_object_field_checked`] | the same at an offset that may be wrong: memory that can't be read is an error |
@@ -141,6 +142,7 @@ pub mod managed_method;
 pub mod math;
 pub mod memory;
 pub mod object_handle;
+pub mod original_call;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
 #[cfg(feature = "coreclr")]
@@ -179,6 +181,9 @@ pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 pub use object_handle::{
     free_handles_on, free_pending_handles, ObjectHandle, PinnedObjectHandle, SharedObjectHandle,
+};
+pub use original_call::{
+    HookedType, OriginalArgument, OriginalCall, OriginalOutcome, OriginalResult,
 };
 pub use shared_runtime::{runtime, set_runtime};
 

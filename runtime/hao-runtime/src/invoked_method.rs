@@ -1,7 +1,7 @@
 //! Calls of a Mono method through the runtime's own invoke, as the method's
 //! signature says each argument is passed.
 
-use std::hint::black_box;
+use std::{cell::Cell, hint::black_box};
 
 use crate::caught_exception::InvokeMethodOutcome;
 use crate::{
@@ -52,6 +52,8 @@ pub(crate) enum GivenArgument<'a> {
     Integer(u64),
     Float32(f32),
     Float64(f64),
+    /// A struct's bytes.
+    Struct(&'a [u8]),
 }
 
 impl<'a> From<HandleCallArgument<'a>> for GivenArgument<'a> {
@@ -66,7 +68,7 @@ impl<'a> From<HandleCallArgument<'a>> for GivenArgument<'a> {
 }
 
 /// What an invoke returned, read as the method's return type.
-pub(crate) enum ReturnedValue {
+pub(crate) enum ReturnedValue<'a> {
     Nothing,
     /// The address of an object, or 0. It is the object's while the thread
     /// stays in the runtime's hands.
@@ -75,14 +77,50 @@ pub(crate) enum ReturnedValue {
     Integer(u64),
     Float32(f32),
     Float64(f64),
+    /// A struct's bytes, in the box the runtime made of it.
+    Struct(&'a [u8]),
 }
 
 /// A value's bytes, kept until the call is over.
 #[derive(Clone, Copy)]
-enum Bytes {
+enum Bytes<'a> {
     /// No value: the argument is an address.
     None,
     Scalar([u8; 8], usize),
+    Struct(&'a [u8]),
+}
+
+thread_local! {
+    /// The [`CallOfOriginal`] whose hook this thread has yet to enter: 0 for
+    /// none.
+    static ENTERING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Names the hook whose hooked method an invoke calls, so that the hook can
+/// tell that entry from any other. Any value but 0 that is the hook's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallOfOriginal(pub(crate) usize);
+
+impl CallOfOriginal {
+    /// Whether this entry of the hook is the call an invoke is making of the
+    /// hooked method. Only the first entry after the invoke starts is: a
+    /// call the method makes of itself is a call like any other.
+    pub(crate) fn takes_entry(self) -> bool {
+        let is_entered = ENTERING.get() == self.0;
+        if is_entered {
+            ENTERING.set(0);
+        }
+        is_entered
+    }
+}
+
+/// Puts back what was being entered when an invoke ends, however it ends.
+struct RestoreEntering(usize);
+
+impl Drop for RestoreEntering {
+    fn drop(&mut self) {
+        ENTERING.set(self.0);
+    }
 }
 
 fn refused(why: String) -> Error {
@@ -114,6 +152,12 @@ impl InvokedMethod {
         usize::from(self.is_instance) + self.parameters.len()
     }
 
+    /// [`Error::TooManyArguments`] for a method that takes more than an
+    /// invoke passes here.
+    pub(crate) fn check_argument_count(&self) -> Result<()> {
+        crate::handle_call::check_argument_count(self.argument_count(), MAX_ARGUMENTS)
+    }
+
     /// Invokes the method with `arguments` and reads its result as
     /// `result_kind`.
     ///
@@ -130,7 +174,7 @@ impl InvokedMethod {
         let given: Vec<GivenArgument<'_>> = arguments.iter().copied().map(Into::into).collect();
         // SAFETY: the caller's contract.
         let outcome = unsafe {
-            self.invoke(runtime, &given, |returned| {
+            self.invoke(runtime, &given, None, |returned| {
                 self.result_as(runtime, returned, result_kind)
             })
         }?;
@@ -140,7 +184,7 @@ impl InvokedMethod {
     fn result_as(
         &self,
         runtime: &Runtime,
-        returned: ReturnedValue,
+        returned: ReturnedValue<'_>,
         result_kind: HandleCallResultKind,
     ) -> Result<HandleCallResult> {
         use HandleCallResultKind as Kind;
@@ -184,7 +228,8 @@ impl InvokedMethod {
                 | ReturnedValue::Object(_)
                 | ReturnedValue::Integer(_)
                 | ReturnedValue::Float32(_)
-                | ReturnedValue::Float64(_),
+                | ReturnedValue::Float64(_)
+                | ReturnedValue::Struct(_),
             ) => {
                 return Err(refused(format!(
                     "`{}` returns {:?}, not the {result_kind:?} the call asks for",
@@ -195,7 +240,8 @@ impl InvokedMethod {
     }
 
     /// Invokes the method with `arguments` and hands its result to
-    /// `read_result`, or returns what it threw.
+    /// `read_result`, or returns what it threw. `original_of` names the hook
+    /// that is on the method, when it is the hook that calls.
     ///
     /// The thread counts as running managed code from the reading of the
     /// objects' addresses to the end of `read_result`, and the addresses are
@@ -207,7 +253,8 @@ impl InvokedMethod {
         &self,
         runtime: &Runtime,
         arguments: &[GivenArgument<'_>],
-        read_result: impl FnOnce(ReturnedValue) -> Result<R>,
+        original_of: Option<CallOfOriginal>,
+        read_result: impl FnOnce(ReturnedValue<'_>) -> Result<R>,
     ) -> Result<std::result::Result<R, CaughtException>> {
         let taken = self.argument_count();
         if arguments.len() != taken {
@@ -217,12 +264,7 @@ impl InvokedMethod {
                 arguments.len()
             )));
         }
-        if taken > MAX_ARGUMENTS {
-            return Err(Error::TooManyArguments {
-                given: taken,
-                max: MAX_ARGUMENTS,
-            });
-        }
+        self.check_argument_count()?;
         let mut values = Vec::with_capacity(taken);
         for (index, given) in arguments.iter().enumerate() {
             let Some(ty) = self.argument_type(index) else {
@@ -244,7 +286,9 @@ impl InvokedMethod {
                 *address = match given {
                     GivenArgument::Object(handle) => handle.target_address()?,
                     GivenArgument::Integer(address) => *address as usize,
-                    GivenArgument::Float32(_) | GivenArgument::Float64(_) => 0,
+                    GivenArgument::Float32(_)
+                    | GivenArgument::Float64(_)
+                    | GivenArgument::Struct(_) => 0,
                 };
             }
             let first = usize::from(self.is_instance);
@@ -262,9 +306,12 @@ impl InvokedMethod {
                 .map(|(bytes, address)| match bytes {
                     Bytes::None => InvokeArg::Object(*address),
                     Bytes::Scalar(bytes, size) => InvokeArg::Value(&bytes[..*size]),
+                    Bytes::Struct(bytes) => InvokeArg::Value(bytes),
                 })
                 .collect();
             let outcome = {
+                let _restore =
+                    original_of.map(|CallOfOriginal(hook)| RestoreEntering(ENTERING.replace(hook)));
                 // SAFETY: the handle is the method's, whose signature says
                 // how each argument is passed; the objects are held in place
                 // by `addresses`, and the rest is the caller's contract.
@@ -290,7 +337,7 @@ impl InvokedMethod {
     /// # Safety
     /// `returned` is what an invoke of this method returned to this thread,
     /// which has been running managed code since.
-    unsafe fn read(&self, runtime: &Runtime, returned: usize) -> Result<ReturnedValue> {
+    unsafe fn read<'a>(&self, runtime: &Runtime, returned: usize) -> Result<ReturnedValue<'a>> {
         let ty = match self.returns {
             None => return Ok(ReturnedValue::Nothing),
             Some(PassedType::Object) => return Ok(ReturnedValue::Object(returned)),
@@ -303,8 +350,12 @@ impl InvokedMethod {
             PassedType::Integer { size, .. } => size,
             PassedType::Float32 => 4,
             PassedType::Float64 => 8,
-            PassedType::Struct { .. } => {
-                return Err(refused(format!("`{}` returns a struct", self.name)))
+            // SAFETY: the box holds the struct's `size` bytes, and stays
+            // where it is as an object this thread has the address of.
+            PassedType::Struct { size } => {
+                return Ok(ReturnedValue::Struct(unsafe {
+                    std::slice::from_raw_parts(data, size)
+                }))
             }
         };
         let mut bytes = [0u8; 8];
@@ -336,7 +387,7 @@ fn sign_extended(bits: u64, size: usize) -> u64 {
 
 /// `given` as the bytes of a value of type `ty`, or [`Bytes::None`] where
 /// the parameter takes an address; `None` when the one is not the other.
-fn bytes_of(ty: PassedType, given: GivenArgument<'_>) -> Option<Bytes> {
+fn bytes_of(ty: PassedType, given: GivenArgument<'_>) -> Option<Bytes<'_>> {
     let float32 = |value: f32| Bytes::Scalar((u64::from(value.to_bits())).to_le_bytes(), 4);
     let float64 = |value: f64| Bytes::Scalar(value.to_le_bytes(), 8);
     Some(match (ty, given) {
@@ -349,6 +400,14 @@ fn bytes_of(ty: PassedType, given: GivenArgument<'_>) -> Option<Bytes> {
         (PassedType::Float32, GivenArgument::Float64(value)) => float32(value as f32),
         (PassedType::Float64, GivenArgument::Float32(value)) => float64(value.into()),
         (PassedType::Float64, GivenArgument::Float64(value)) => float64(value),
+        (PassedType::Struct { size }, GivenArgument::Struct(bytes)) if bytes.len() == size => {
+            Bytes::Struct(bytes)
+        }
+        (PassedType::Struct { size }, GivenArgument::Integer(value))
+            if size <= size_of_val(&value) =>
+        {
+            Bytes::Scalar(value.to_le_bytes(), size)
+        }
         (
             PassedType::Object
             | PassedType::Address
@@ -359,18 +418,20 @@ fn bytes_of(ty: PassedType, given: GivenArgument<'_>) -> Option<Bytes> {
             GivenArgument::Object(_)
             | GivenArgument::Integer(_)
             | GivenArgument::Float32(_)
-            | GivenArgument::Float64(_),
+            | GivenArgument::Float64(_)
+            | GivenArgument::Struct(_),
         ) => return None,
     })
 }
 
 impl GivenArgument<'_> {
-    fn describe(&self) -> &'static str {
+    fn describe(&self) -> String {
         match self {
-            GivenArgument::Object(_) => "an object",
-            GivenArgument::Integer(_) => "an integer",
-            GivenArgument::Float32(_) => "a float",
-            GivenArgument::Float64(_) => "a double",
+            GivenArgument::Object(_) => "an object".to_owned(),
+            GivenArgument::Integer(_) => "an integer".to_owned(),
+            GivenArgument::Float32(_) => "a float".to_owned(),
+            GivenArgument::Float64(_) => "a double".to_owned(),
+            GivenArgument::Struct(bytes) => format!("a struct of {} bytes", bytes.len()),
         }
     }
 }
@@ -386,5 +447,22 @@ mod tests {
         assert_eq!(sign_extended(0xABCD_8000, 2) as i64, -32768);
         assert_eq!(sign_extended(0xFFFF_FFFE, 4) as i64, -2);
         assert_eq!(sign_extended(u64::MAX - 1, 8), u64::MAX - 1);
+    }
+
+    #[test]
+    fn only_the_first_entry_of_the_named_hook_is_the_original_being_called() {
+        let (hook, other) = (CallOfOriginal(1), CallOfOriginal(2));
+        assert!(!hook.takes_entry());
+        {
+            let _outer = RestoreEntering(ENTERING.replace(1));
+            assert!(!other.takes_entry());
+            {
+                let _inner = RestoreEntering(ENTERING.replace(2));
+                assert!(other.takes_entry());
+                assert!(!other.takes_entry(), "the method's call of itself");
+            }
+            assert!(hook.takes_entry(), "put back when the inner invoke ended");
+        }
+        assert!(!hook.takes_entry());
     }
 }

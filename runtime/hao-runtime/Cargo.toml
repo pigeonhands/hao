@@ -34,6 +34,9 @@ libc.workspace = true
 [dev-dependencies]
 hao = { path = "../../core/hao" }
 
+[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
+hooking.workspace = true
+
 [[example]]
 name = "mono"
 required-features = ["mono"]

@@ -384,6 +384,42 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
+- A hook made with a library of your own calls the hooked method through an `OriginalCall`. It is
+  prepared when the hook is installed, which is also when a method that can't be called from a hook
+  is refused, and it hands back what the method threw as a `CaughtException`:
+
+  ```rust
+  use hao_runtime::{
+      HookedType, ManagedMethodName, ObjectHandle, OriginalArgument, OriginalCall, OriginalOutcome,
+      Result, Runtime,
+  };
+  use native::{Type, Value};
+
+  /// Before `void Game.Player.Heal(int amount)` is hooked.
+  fn prepare(runtime: &Runtime) -> Result<OriginalCall> {
+      let heal = ManagedMethodName::new("Game", "Game.Player", "Heal");
+      let parameters = [HookedType::Object, HookedType::Value(Type::I32)];
+      OriginalCall::prepare(runtime, &parameters, &HookedType::Value(Type::Void), Some(&heal))
+  }
+
+  /// In the hook, whose way to the method's own code is `original`.
+  fn heal_twice_as_much(
+      heal: &OriginalCall,
+      original: usize,
+      player: &ObjectHandle,
+      amount: i32,
+  ) -> Result<OriginalOutcome> {
+      let arguments = [
+          OriginalArgument::Object(player),
+          OriginalArgument::Value(Value::I32(amount * 2)),
+      ];
+      // SAFETY: `original` runs `Heal`, which takes these.
+      unsafe { heal.call(original, &arguments) }
+  }
+  ```
+
+  On Mono the runtime's own invoke makes the calls no helper can (a struct by value, more than 16
+  arguments), and enters the hook again for them; `OriginalCall::let_through` tells that entry.
 - `memory` reads and writes fields by address, with an address that leads nowhere as an error.
   `read_at` and `write_at` take the type at compile time, `read_value_at` and `write_value_at` a
   [`native::Type`](https://docs.rs/native) and `Value` picked at run time:
@@ -591,6 +627,7 @@ operation.
 | `ObjectHandle::pin` | `GCHandleType.Pinned`: strings, arrays of primitives and other objects without references; `Error::NotPinnable` for the rest | any object (`mono_gchandle_new`, pinned) |
 | `ObjectHandle::with_pinned_address` | any object, held by a pinned local of a managed method while the closure runs | any object, under a pinning handle |
 | `call_managed` | yes, up to 16 arguments of any kind; from a raw detour, for a shape not warmed before, up to 6 integers and objects (and a last float for a `void` method) | yes, up to 16 arguments of any kind (64 for a method given by name); an exception is an error |
+| `OriginalCall` | up to 16 integers, floats and objects, and 16-byte structs of integers (`decimal`) | also any struct by value, returned or passed, and up to 64 arguments, for a method given by name |
 | `call_with_handles` | yes, up to 16 arguments of any kind; an exception is an error | handles and integers only, up to 6, by a direct call which does not catch an exception; a `float` or `double` argument is unsupported |
 | `call_with_handles_keeping_exception`, `warm_handle_call` | yes, up to 16 arguments of any kind; from a raw detour only for a shape warmed before | yes, up to 16 arguments of any kind |
 | `rethrow_entry`, `prepare_rethrow`, `rethrow_on_resume` | yes; `warm_try_call` compiles it for a raw detour | yes |
