@@ -58,6 +58,7 @@ fn exports_assembly() -> Vec<u8> {
 /// the loader finds a loaded library by a bare file name through it.
 fn attach_in(directory: &Path) {
     // Stand in for the game: both are loaded, one is started.
+    // SAFETY (each): loading Mono's library runs nothing of its own.
     let idle = unsafe { native::Library::open(directory.join(IDLE)) }.unwrap();
     let running = unsafe { native::Library::open(directory.join(RUNNING)) }.unwrap();
     // SAFETY: the signatures are those of Mono's embedding API.
