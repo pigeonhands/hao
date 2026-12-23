@@ -20,11 +20,33 @@
 //! to the method's current native code, and [`stub_target`] is one step of
 //! that.
 //!
+//! A stub is told from code by its first instructions, and code can start
+//! with a jump too: another component may have patched one over the first
+//! bytes of a method. [`is_jit_compiled_code`] asks the runtime's own record
+//! instead (the header the JIT leaves in front of a method's code), and
+//! [`resolve_jit_body`] stops at the first address it answers yes for:
+//!
+//! ```no_run
+//! use hao_runtime::{jit, Runtime};
+//! # fn f(runtime: &Runtime) -> Result<(), Box<dyn std::error::Error>> {
+//! let entry = runtime.method_pointer("Game", "Game.Player", "Heal")? as usize;
+//! // SAFETY: a method's entry point.
+//! let code = unsafe { jit::resolve_jit_body(entry) }?;
+//! if unsafe { jit::is_jit_compiled_code(code) } && unsafe { jit::stub_target(code) }.is_some() {
+//!     println!("{code:#x} is the method's code and starts with a jump: it is patched");
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! [`call_native`] and [`call_native_float`] are small trampolines that call a
 //! native function pointer with up to 6 integer arguments, used by script
 //! runtimes to invoke managed methods generically.
 
 use std::fmt;
+
+#[cfg(target_arch = "x86_64")]
+pub use crate::jit_code_header::is_jit_compiled_code;
 
 #[cfg(target_arch = "x86_64")]
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
@@ -209,7 +231,9 @@ unsafe fn call_counting_stub_target(addr: usize) -> Option<usize> {
 /// - a tiered-compilation call-counting stub, which loads and decrements a
 ///   counter and then jumps through a slot.
 ///
-/// One step of [`resolve_jit_body`]. A precode of a method that has not been
+/// One step of [`resolve_jit_body`], going by the instructions alone: for a
+/// method's code that starts with a jump this is where the jump goes, which
+/// [`is_jit_compiled_code`] tells from a stub. A precode of a method that has not been
 /// compiled yet sends the call to its own second half, which is not a stub
 /// in this sense: that is where following ends.
 ///
@@ -233,30 +257,40 @@ pub unsafe fn stub_target(addr: usize) -> Option<usize> {
 pub const MAX_STUBS_FOLLOWED: usize = 8;
 
 /// The current native code of the method whose entry point is `addr`:
-/// follows every stub ([`stub_target`]) from there until the code is not a
-/// stub. Use this to get real code to hook; use [`resolve_jit`] for the raw
+/// follows every stub ([`stub_target`]) from there until it is at compiled
+/// code ([`is_jit_compiled_code`]) or at something that is not a stub. Use
+/// this to get real code to hook; use [`resolve_jit`] for the raw
 /// one-level precode target.
 ///
 /// A method that has not been compiled yet resolves to the part of its
 /// precode that compiles it. [`JitError::TooManyStubs`] when
 /// [`MAX_STUBS_FOLLOWED`] stubs do not lead to anything else.
 ///
-/// A method whose whole compiled code is one jump (a tail call) reads as a
-/// stub and is followed too; nothing in the code tells the two apart.
+/// Compiled code that starts with a jump is not followed out of: neither a
+/// jump some other component patched over the method, nor a method that is
+/// one jump (a tail call). Precompiled (ReadyToRun) code has no JIT header to
+/// recognise it by, so there a jump is still taken for a stub.
 ///
 /// # Safety
 ///
 /// As for [`stub_target`], for `addr` and each stub it leads to.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn resolve_jit_body(addr: usize) -> Result<usize, JitError> {
+    // SAFETY: `stub_target`'s contract is this function's, for each address.
+    let next_of = |code: usize| unsafe {
+        if is_jit_compiled_code(code) {
+            return None;
+        }
+        stub_target(code)
+    };
     let mut code = addr;
     for _ in 0..MAX_STUBS_FOLLOWED {
-        match unsafe { stub_target(code) } {
+        match next_of(code) {
             Some(next) => code = next,
             None => return Ok(code),
         }
     }
-    match unsafe { stub_target(code) } {
+    match next_of(code) {
         Some(_) => Err(JitError::TooManyStubs {
             followed: MAX_STUBS_FOLLOWED,
             stopped_at: code,

@@ -124,6 +124,8 @@ pub mod handle_call;
 pub mod hook;
 pub mod invoke;
 pub mod jit;
+#[cfg(target_arch = "x86_64")]
+mod jit_code_header;
 mod managed_call;
 pub mod math;
 pub mod memory;

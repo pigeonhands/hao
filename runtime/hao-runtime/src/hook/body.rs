@@ -13,17 +13,15 @@
 //!   the code. Patching that thunk hooks nothing.
 //!
 //! So more than one place is looked at, and an address only counts as the
-//! method's code when the runtime says so: the JIT stores a pointer to a header
-//! in the word before a method's code, and the header names the method.
+//! method's code when the runtime says so: the JIT leaves a header in front of
+//! a method's code which names the method (see [`crate::jit_code_header`]).
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
 use super::describe::Handles;
 use crate::jit;
+use crate::jit_code_header::{is_jit_compiled_code_of, CODE_START_LEN as STUB_LEN};
 use crate::memory::{check_readable, read_at};
-
-/// Bytes a stub is decoded from.
-const STUB_LEN: usize = 32;
 
 /// The current code of the method `handles` names, whose prepared entry point
 /// is `entry`; `None` when it can't be found.
@@ -31,7 +29,7 @@ const STUB_LEN: usize = 32;
 /// # Safety
 /// `handles` must be a live method's, and `entry` that method's entry point.
 pub(super) unsafe fn find(entry: usize, handles: Handles) -> Option<usize> {
-    let is_code = |&address: &usize| unsafe { is_jitted_code_of(address, handles.method) };
+    let is_code = |&address: &usize| unsafe { is_jit_compiled_code_of(address, handles.method) };
     // Through every stub, and no further than the method's code: code that
     // is one jump (a tail call) reads as a stub too.
     let follow = |address: usize| {
@@ -66,23 +64,6 @@ pub(super) unsafe fn find(entry: usize, handles: Handles) -> Option<usize> {
         .or_else(|| {
             (target != entry && !unsafe { is_thunk(target) || is_stub(target) }).then_some(target)
         })
-}
-
-/// Whether `address` is the start of code the JIT produced for `method`.
-///
-/// # Safety
-/// `method` must be a method handle's value. `address` can be anything.
-pub(super) unsafe fn is_jitted_code_of(address: usize, method: usize) -> bool {
-    let Some(header_slot) = address.checked_sub(size_of::<usize>()) else {
-        return false;
-    };
-    let Ok(header) = (unsafe { read_at::<usize>(header_slot) }) else {
-        return false;
-    };
-    check_readable(address, STUB_LEN).is_ok()
-        && unsafe { words_at(header, 6) }
-            .into_iter()
-            .any(|word| word == method)
 }
 
 /// Up to `count` words at `address`, none when they aren't all readable.
@@ -152,18 +133,5 @@ mod tests {
         let mut code = [0x90u8; STUB_LEN];
         code[..5].copy_from_slice(&[0x55, 0x48, 0x89, 0xe5, 0xc3]);
         assert!(!unsafe { is_thunk(code.as_ptr() as usize) });
-    }
-
-    #[test]
-    fn jitted_code_is_recognised_by_its_header() {
-        let method = 0x1234_5678usize;
-        let header = [0usize, 0, 0, method, 0, 0];
-        let mut code = [0usize; 8];
-        code[0] = header.as_ptr() as usize;
-        let address = &code[1] as *const usize as usize;
-        assert!(unsafe { is_jitted_code_of(address, method) });
-        assert!(!unsafe { is_jitted_code_of(address, method + 8) });
-        assert!(!unsafe { is_jitted_code_of(0, method) });
-        assert!(!unsafe { is_jitted_code_of(0x10, method) });
     }
 }

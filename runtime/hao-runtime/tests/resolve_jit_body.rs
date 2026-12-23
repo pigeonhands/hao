@@ -2,7 +2,9 @@
 
 //! A method's code is found behind however many stubs the runtime has put in
 //! front of it: static and virtual methods are resolved, and hooked, in each
-//! state tiered compilation takes them through.
+//! state tiered compilation takes them through. Code another component has
+//! patched a jump over is still the method's code, and is where following
+//! stops.
 
 use std::{
     sync::atomic::{AtomicI32, Ordering},
@@ -32,6 +34,8 @@ const METHODS: usize = 150;
 ///     [NoInlining] public static int Step0(int x) => x / 7 * 7 + x % 7 + 1;   // long enough to patch
 ///     // ... to Step149
 ///     public static object NewShape() => new Shape();
+///     // What a patched `Step` jumps to.
+///     [NoInlining] public static int Elsewhere(int x) => x + 1000;
 /// }
 /// public class ManyMethods.Shape {
 ///     // The entry point handed out for a virtual method is a stub of its own.
@@ -97,6 +101,15 @@ fn assembly() -> Vec<u8> {
                 e.newobj(new_shape.clone()).ret();
             })),
     );
+    let mut elsewhere = Method::public_static(
+        "Elsewhere",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    )
+    .with_body(Emitter::build(|e| {
+        e.ldarg(0).ldc_i4(1000).op(OpCode::Add).ret();
+    }));
+    elsewhere.impl_flags |= MethodImplFlags::NoInlining;
+    work.add_method(elsewhere);
     module.write().unwrap()
 }
 
@@ -158,6 +171,10 @@ impl Subject<'_> {
             !starts_as_a_stub(code),
             "{name}, {when}: resolved to a stub at {code:#x}: {}",
             unsafe { jit::peek_bytes(code, 16) }
+        );
+        assert!(
+            unsafe { jit::is_jit_compiled_code(code) },
+            "{name}, {when}: {code:#x} is not taken for compiled code"
         );
     }
 
@@ -241,4 +258,140 @@ fn a_method_s_code_is_resolved_and_hooked_in_every_tiering_state() {
         }
     }
     assert_eq!(resolutions, 2 * METHODS * 2 * 5);
+}
+
+/// A jump written over the start of a method's code by something other than
+/// the crate, put back when dropped.
+struct ForeignPatch {
+    code: *mut u8,
+    original: Vec<u8>,
+}
+
+impl ForeignPatch {
+    /// # Safety
+    /// `code` is the start of at least `patch.len()` writable bytes of a
+    /// method's code, which no thread is running.
+    unsafe fn write(code: usize, patch: &[u8]) -> Self {
+        let code = code as *mut u8;
+        let original = unsafe { std::slice::from_raw_parts(code, patch.len()) }.to_vec();
+        unsafe { code.copy_from_nonoverlapping(patch.as_ptr(), patch.len()) };
+        Self { code, original }
+    }
+}
+
+impl Drop for ForeignPatch {
+    fn drop(&mut self) {
+        // SAFETY: as in `write`.
+        unsafe {
+            self.code
+                .copy_from_nonoverlapping(self.original.as_ptr(), self.original.len())
+        };
+    }
+}
+
+/// `jmp rel32` at `from` to `to`.
+fn relative_jump(from: usize, to: usize) -> Vec<u8> {
+    let distance = to as i64 - (from as i64 + 5);
+    let mut jump = vec![0xe9];
+    jump.extend_from_slice(&i32::try_from(distance).unwrap().to_le_bytes());
+    jump
+}
+
+/// `jmp qword ptr [rip+0]` and the address it reads.
+fn absolute_jump(to: usize) -> Vec<u8> {
+    let mut jump = vec![0xff, 0x25, 0, 0, 0, 0];
+    jump.extend_from_slice(&to.to_le_bytes());
+    jump
+}
+
+#[test]
+fn a_jump_patched_over_a_method_s_code_is_not_followed() {
+    const IN_CHILD: &str = "HAO_FOREIGN_PATCH_CHILD";
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    if std::env::var_os(IN_CHILD).is_none() {
+        // In a process of its own, whose runtime leaves its code writable.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_jump_patched_over_a_method_s_code_is_not_followed",
+                "--nocapture",
+            ])
+            .env(IN_CHILD, "1")
+            .env("DOTNET_EnableWriteXorExecute", "0")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed in its own process ({:?}):\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
+    let entry = |type_name: &str, method: &str| {
+        runtime.method_pointer(ASSEMBLY, type_name, method).unwrap() as usize
+    };
+    // SAFETY: each is a method's entry point.
+    let body = |entry: usize| unsafe { jit::resolve_jit_body(entry) }.unwrap();
+    let is_code = |address: usize| unsafe { jit::is_jit_compiled_code(address) };
+
+    let elsewhere = entry(WORK, "Elsewhere");
+    assert_eq!(unsafe { runtime.invoke(elsewhere, &[41]) }.unwrap(), 1041);
+    let elsewhere = body(elsewhere);
+    // SAFETY: `ManyMethods.Work::NewShape()`.
+    let shape = unsafe { runtime.call_returning_handle(entry(WORK, "NewShape"), &[]) }.unwrap();
+    let step = Subject {
+        runtime: &runtime,
+        type_name: WORK,
+        name: "Step0".into(),
+        entry: entry(WORK, "Step0"),
+        receiver: None,
+    };
+    let turn = Subject {
+        runtime: &runtime,
+        type_name: SHAPE,
+        name: "Turn0".into(),
+        entry: entry(SHAPE, "Turn0"),
+        receiver: Some(&shape),
+    };
+    for subject in [&step, &turn] {
+        assert_eq!(subject.call(41), 42);
+        let name = &subject.name;
+        let code = body(subject.entry);
+        assert!(is_code(code), "{name}");
+        assert!(!is_code(code + 1), "{name}: not the start");
+        assert!(!is_code(code + 16), "{name}: not the start");
+        assert!(!is_code(subject.entry), "{name}: a stub");
+
+        let native = match subject.receiver {
+            Some(_) => turn_detour as *const () as usize,
+            None => step_detour as *const () as usize,
+        };
+        assert!(!is_code(native), "{name}: native code");
+        // `Elsewhere` is near enough for the short form, and takes the
+        // argument a `Step` does.
+        for (form, patch) in [
+            ("relative", relative_jump(code, elsewhere)),
+            ("absolute", absolute_jump(native)),
+        ] {
+            // SAFETY: the code is writable in this process and only this
+            // thread calls the method.
+            let patched = unsafe { ForeignPatch::write(code, &patch) };
+            if subject.receiver.is_none() || form == "absolute" {
+                assert_eq!(subject.call(41), 1041, "{name}: the {form} patch works");
+            }
+            assert_eq!(body(subject.entry), code, "{name}, {form}: from the entry");
+            assert_eq!(body(code), code, "{name}, {form}: from the code");
+            assert!(is_code(code), "{name}, {form}");
+            drop(patched);
+            assert_eq!(subject.call(41), 42, "{name}: put back after {form}");
+            assert_eq!(body(subject.entry), code, "{name}, after {form}");
+        }
+    }
 }

@@ -246,6 +246,21 @@ let runtime = Runtime::mono(&MonoOptions {
       runtime.load_assembly("MyLib.dll")
   }
   ```
+- `jit::resolve_jit_body` finds a method's compiled code behind the runtime's stubs, and stops
+  there even when another component has patched a jump over the code's first bytes.
+  `jit::is_jit_compiled_code` is the check it stops by:
+
+  ```rust
+  use hao_runtime::{jit, Runtime};
+
+  fn is_patched(runtime: &Runtime) -> Result<bool, Box<dyn std::error::Error>> {
+      let heal = runtime.method_pointer("Game", "Game.Player", "Heal")? as usize;
+      unsafe {
+          let code = jit::resolve_jit_body(heal)?;
+          Ok(jit::is_jit_compiled_code(code) && jit::stub_target(code).is_some())
+      }
+  }
+  ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
   thread's GC mode (the `gc_mode` module). A Rust thread, a `hook_method` callback and a native
   function the runtime reaches through a P/Invoke (which is what a `rewrite::patch_call` import is)
@@ -387,7 +402,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
 | [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
 | [`rewrite`](https://docs.rs/hao-runtime/latest/hao_runtime/rewrite/index.html) | rewrite an assembly's IL with hao before the runtime JITs it |
-| [`jit`](https://docs.rs/hao-runtime/latest/hao_runtime/jit/index.html) | call JIT'd methods and resolve precode |
+| [`jit`](https://docs.rs/hao-runtime/latest/hao_runtime/jit/index.html) | call JIT'd methods, resolve precode and recognise compiled code |
 | [`bindings`](https://docs.rs/hao-runtime/latest/hao_runtime/bindings/index.html) | support for `bind!` from [`hao-runtime-macros`](../hao-runtime-macros) |
 | [`profiler`](https://docs.rs/hao-runtime/latest/hao_runtime/profiler/index.html) | a minimal CoreCLR profiler |
 | [`console`](https://docs.rs/hao-runtime/latest/hao_runtime/console/index.html) | a console for an injected mod's logs |
