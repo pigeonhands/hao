@@ -35,6 +35,10 @@ pub enum Error {
     /// `il2cpp_init` returned failure in [`Il2Cpp::init_standalone`](crate::Il2Cpp::init_standalone).
     #[error("il2cpp_init failed")]
     Init,
+    /// The game binary is loaded, but the game has yet to start the runtime
+    /// in it; from [`Il2Cpp::started`](crate::Il2Cpp::started).
+    #[error("the game has not started its Il2Cpp runtime yet")]
+    NotStarted,
     /// An assembly, class, method, field or object wasn't found, or couldn't be allocated.
     #[error("could not find {0}")]
     NotFound(String),

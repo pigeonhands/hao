@@ -192,6 +192,9 @@ is made with the `unsafe` `Object::from_ptr`.
   main thread.
 - A thread can stay attached until the game quits. The game's `il2cpp_shutdown`, which would wait
   for it for good, is hooked by the first `attach_thread` and left out while such a thread is there.
+- `Il2Cpp::started()` gives the runtime once the game has started it, and `Error::NotStarted` before,
+  for code that asks when it needs it instead of waiting with `on_init`;
+  `Il2Cpp::started_attached()` attaches the calling thread too.
 - `Il2Cpp::has_started()` tells whether `il2cpp_init` has returned, for code that polls. Attaching a
   thread before then aborts the game.
 - `on_init` also runs straight away if the mod is injected after the game's Il2Cpp runtime has
@@ -200,7 +203,9 @@ is made with the `unsafe` `Object::from_ptr`.
   tests work. Only code that doesn't call into Unity can run that way.
 
 The game binary is found at runtime, whatever it's called (`GameAssembly.so`, `GameAssembly.dll`):
-`find_game_assembly(dir)` in a game folder, `loaded_game_assembly()` in the running process.
+`find_game_assembly(dir)` in a game folder, `loaded_game_assembly()` in the running process, and
+`game_assembly_beside_executable()` before it is loaded, which tells an Il2Cpp game from any other
+program.
 
 Status: native Linux games with `LD_PRELOAD`. A Windows build of a game running under
 Proton is detected and reported as unsupported: its `GameAssembly.dll` is loaded by

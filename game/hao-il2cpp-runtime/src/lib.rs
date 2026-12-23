@@ -54,6 +54,7 @@ mod lookup_generation;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 mod shutdown;
+mod started;
 mod typed;
 
 use std::{
@@ -70,6 +71,7 @@ pub use array::Array;
 pub use error::{Error, Result};
 pub use loader::{init_thread, on_init};
 pub use lookup_generation::{invalidate_failed_lookups, lookup_generation};
+pub use started::game_assembly_beside_executable;
 pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,
     Signature, SystemType, TypeInfo, ValueCheck,
@@ -172,7 +174,7 @@ impl Il2Cpp {
     ///
     /// The binary is loaded before the game starts the runtime in it. Until
     /// [`has_started`](Il2Cpp::has_started), nothing else of the runtime may
-    /// be used, or wait for it with [`on_init`].
+    /// be used: [`Il2Cpp::started`] checks that, and [`on_init`] waits for it.
     pub fn loaded() -> Result<&'static Il2Cpp> {
         if let Some(il2cpp) = INSTANCE.get() {
             return Ok(il2cpp);
@@ -237,7 +239,7 @@ impl Il2Cpp {
 
     /// Whether the game has started the runtime (`il2cpp_init` has returned).
     /// Safe to ask at any time, from any thread; for code that polls instead
-    /// of waiting with [`on_init`].
+    /// of waiting with [`on_init`]. [`Il2Cpp::started`] is the whole check.
     ///
     /// ```no_run
     /// # fn main() -> hao_il2cpp_runtime::Result<()> {

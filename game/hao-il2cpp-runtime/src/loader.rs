@@ -14,7 +14,7 @@ use std::{
     ffi::{c_char, c_void},
     ptr::NonNull,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Mutex, OnceLock,
     },
     thread::ThreadId,
@@ -156,13 +156,56 @@ fn runtime_started(il2cpp: &Il2Cpp) -> bool {
     !unsafe { (il2cpp.api().il2cpp_get_corlib)() }.is_null()
 }
 
+/// Whether `il2cpp_init` is known to have returned.
+fn init_has_returned() -> bool {
+    INITIALIZED.load(Ordering::SeqCst) || INIT_THREAD.get().is_some()
+}
+
 /// Whether the runtime can be used: `il2cpp_init` has returned. While this
 /// crate watches `il2cpp_init` only its return counts, since the core library
 /// is set part-way through. Unwatched, the core library is all there is to go
 /// by.
 pub(crate) fn has_started(il2cpp: &Il2Cpp) -> bool {
-    let init_returned = INITIALIZED.load(Ordering::SeqCst) || INIT_THREAD.get().is_some();
-    init_returned || (!INIT_HOOKED.load(Ordering::SeqCst) && runtime_started(il2cpp))
+    init_has_returned() || (!INIT_HOOKED.load(Ordering::SeqCst) && runtime_started(il2cpp))
+}
+
+/// [`has_started`], where `watched` is what [`watch_for_the_start`] said.
+/// With no watch in place yet the core library doesn't count: the game may
+/// be inside `il2cpp_init`.
+pub(crate) fn has_started_for_sure(il2cpp: &Il2Cpp, watched: bool) -> bool {
+    init_has_returned() || (watched && has_started(il2cpp))
+}
+
+/// [`WATCH`] before the first call of [`watch_for_the_start`].
+const NOT_WATCHED: u8 = 0;
+/// [`WATCH`] while that call is at work.
+const WATCH_BEGINS: u8 = 1;
+/// [`WATCH`] from then on.
+const WATCHED: u8 = 2;
+static WATCH: AtomicU8 = AtomicU8::new(NOT_WATCHED);
+
+/// Has the start of the runtime watched for, on the first call. Gives
+/// whether that is done, which it is not for a call made while the first is
+/// at work: from another thread, or from an [`on_init`] callback the first
+/// one runs. Neither can wait for it, as a callback would wait for itself.
+pub(crate) fn watch_for_the_start() -> bool {
+    match WATCH.compare_exchange(
+        NOT_WATCHED,
+        WATCH_BEGINS,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    ) {
+        Ok(_) => {
+            if !init_has_returned() {
+                if let Err(e) = install() {
+                    tracing::error!("could not watch for the game binary: {}", e);
+                }
+            }
+            WATCH.store(WATCHED, Ordering::SeqCst);
+            true
+        }
+        Err(state) => state == WATCHED,
+    }
 }
 
 fn install() -> Result<()> {
@@ -456,7 +499,13 @@ mod tests {
             let il2cpp = with_corlib(corlib);
             assert_eq!(runtime_started(&il2cpp), started);
             assert_eq!(il2cpp.has_started(), started);
+            assert_eq!(has_started_for_sure(&il2cpp, true), started);
+            // The game may be inside `il2cpp_init`.
+            assert!(!has_started_for_sure(&il2cpp, false));
         }
+        INITIALIZED.store(true, Ordering::SeqCst);
+        assert!(has_started_for_sure(&with_corlib(a_corlib), false));
+        INITIALIZED.store(false, Ordering::SeqCst);
     }
 
     #[test]
