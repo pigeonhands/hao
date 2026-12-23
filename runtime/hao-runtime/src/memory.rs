@@ -14,7 +14,12 @@
 //! offset, so the address-taking functions are `unsafe`. [`Field<T>`] is the typed handle: made `unsafe`ly from an object and
 //! an offset, it then offers guarded [`get`](Field::get)/[`set`](Field::set)
 //! (where a stale pointer stays recoverable) and unguarded
-//! [`read`](Field::read)/[`write`](Field::write).
+//! [`read`](Field::read)/[`write`](Field::write). A type only known at run time
+//! is read and written with [`read_value_at`] and [`write_value_at`].
+
+mod values;
+
+pub use values::{read_value_at, write_value_at};
 
 use std::marker::PhantomData;
 use std::mem::size_of;

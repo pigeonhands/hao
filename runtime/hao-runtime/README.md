@@ -356,6 +356,20 @@ let runtime = Runtime::mono(&MonoOptions {
       }
   }
   ```
+- `memory` reads and writes fields by address, with an address that leads nowhere as an error.
+  `read_at` and `write_at` take the type at compile time, `read_value_at` and `write_value_at` a
+  [`native::Type`](https://docs.rs/native) and `Value` picked at run time:
+
+  ```rust
+  use hao_runtime::{memory, ObjectHandle, Result};
+  use native::{Type, Value};
+
+  /// The field of type `ty` at `offset` in `object`.
+  fn field(object: &ObjectHandle, offset: usize, ty: &Type) -> Result<Value> {
+      // SAFETY: the object stays at `address` for the read; the field is of type `ty`.
+      object.with_pinned_address(|address| unsafe { memory::read_value_at(ty, address + offset) })?
+  }
+  ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
   thread's GC mode (the `gc_mode` module). A Rust thread, a `hook_method` callback and a native
   function the runtime reaches through a P/Invoke (which is what a `rewrite::patch_call` import is)
