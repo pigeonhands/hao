@@ -22,6 +22,11 @@ pub enum Error {
     /// A hook's or call's Rust types don't match the method's real signature.
     #[error("signature mismatch, {0}")]
     Signature(String),
+    /// A managed type has no C layout this crate can work out: a
+    /// `TypedReference`, value types nested too deep, or a class asked for
+    /// a value's layout that is not a value type. Holds the type's name.
+    #[error("no native layout for {0}")]
+    NoNativeLayout(String),
     /// `il2cpp_init` returned failure in [`Il2Cpp::init_standalone`](crate::Il2Cpp::init_standalone).
     #[error("il2cpp_init failed")]
     Init,

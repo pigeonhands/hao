@@ -44,6 +44,14 @@ parameter, a `ParamSlot` saying which register or stack slot the calling convent
 game's code (System V or Windows x64) puts it in, value types placed by the layout of their
 fields.
 
+The same description is there to use directly: `Method::native_signature` is the C signature of
+a method's compiled code (`this` first for an instance method, each parameter as the C type it
+is passed as, the trailing `MethodInfo*`, and the return type) as a `native::Signature`, from
+which `native::abi::CallPlan` with `native_abi_flavor()` places every argument and says whether
+the result comes back through a hidden pointer. `Class::value_layout` gives a value type's size,
+alignment and each instance field's offset, size and C type, and `Il2Cpp::native_type` the C
+type of any `Il2CppType*`. These are x86-64 only, like `hook_generic`.
+
 A method's signature is also available in parts, not only as the string: `Method::name`,
 `is_instance`, `return_type_name`, and `parameters` (each a `Parameter` with its `name` and
 `type_name`, or `parameter_type_name(i)` / `parameter_name(i)`). `signature` is built from these.

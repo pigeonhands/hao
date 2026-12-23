@@ -10,7 +10,7 @@ use crate::{Il2Cpp, Ptr};
 const MAX_NESTING: u32 = 16;
 
 /// An object's header, which the field offsets of a value type count from.
-const OBJECT_HEADER_SIZE: usize = 2 * std::mem::size_of::<usize>();
+pub(super) const OBJECT_HEADER_SIZE: usize = 2 * std::mem::size_of::<usize>();
 
 /// `FIELD_ATTRIBUTE_STATIC` in a field's flags.
 const FIELD_STATIC: i32 = 0x0010;

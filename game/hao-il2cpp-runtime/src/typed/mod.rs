@@ -7,6 +7,8 @@ mod hook;
 mod method;
 #[cfg(target_arch = "x86_64")]
 mod native_layout;
+#[cfg(target_arch = "x86_64")]
+mod native_signature;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests;
 mod values;
@@ -18,5 +20,7 @@ pub use generic::{GenericHookMeta, GenericParam, ParamSlot};
 pub(crate) use hook::code_address;
 use hook::{hook_state, install_with_state};
 pub use hook::{HookCallback, MethodArgs, Original, Signature, ValueCheck};
+#[cfg(target_arch = "x86_64")]
+pub use native_signature::{native_abi_flavor, ValueField, ValueLayout};
 pub use values::{Il2CppString, Il2CppValue, Object, Parameter, SystemType, TypeInfo};
 pub use void_block::VoidBlockHook;
