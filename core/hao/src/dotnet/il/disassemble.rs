@@ -32,8 +32,8 @@
 use std::fmt::{self, Write};
 
 use super::{
-    instruction_offsets, writer::fixed_body, ExceptionHandler, HandlerKind, Instruction, Label,
-    MemberToken, MethodBody, Operand,
+    ExceptionHandler, HandlerKind, Instruction, InstructionFormat, Label, MemberToken, MethodBody,
+    Operand,
 };
 use crate::dotnet::{
     entries::{MemberRefParent, MethodDefOrRef, TypeDefOrRef},
@@ -43,7 +43,8 @@ use crate::dotnet::{
 /// The instruction as ILAsm would write it: the mnemonic, then the operand.
 /// A branch target is an instruction index, written `@index`, since a lone
 /// instruction has no byte offsets; [`MethodBody::disassemble`] writes
-/// `IL_xxxx` labels instead.
+/// `IL_xxxx` labels instead, and [`MethodBody::format_instruction`] writes
+/// either for one instruction of a body.
 ///
 /// ```
 /// use hao::dotnet::il::{Instruction, Label, OpCode};
@@ -72,6 +73,11 @@ impl MethodBody {
     /// `ldloc.s` of local 300) appears in its long form, and the offsets are
     /// the written ones. A label that names no instruction is written
     /// `IL_????`.
+    ///
+    /// Each instruction line is `label: instruction`, with the label and the
+    /// instruction as [`instruction_formatter`](Self::instruction_formatter)
+    /// gives them in the default [`InstructionFormat`]; use that to lay a
+    /// listing out differently.
     ///
     /// ```
     /// use hao::dotnet::{
@@ -113,19 +119,8 @@ impl MethodBody {
     }
 
     fn write_disassembly(&self, out: &mut String) -> fmt::Result {
-        // An out-of-range label makes the written form unavailable; the code
-        // is then listed as it stands.
-        let (instructions, offsets) = match fixed_body(self) {
-            Ok(fixed) => fixed,
-            Err(_) => (
-                std::borrow::Cow::Borrowed(self.instructions.as_slice()),
-                instruction_offsets(&self.instructions),
-            ),
-        };
-        let label = |label: Label| match offsets.get(label.0) {
-            Some(offset) => format!("IL_{offset:04x}"),
-            None => "IL_????".to_owned(),
-        };
+        let formatter = self.instruction_formatter(&InstructionFormat::default());
+        let label = |label: Label| formatter.label(label);
 
         writeln!(out, ".maxstack {}", self.max_stack)?;
         if !self.locals.is_empty() {
@@ -141,10 +136,9 @@ impl MethodBody {
             }
             writeln!(out, ")")?;
         }
-        for (index, instruction) in instructions.iter().enumerate() {
-            write!(out, "{}: ", label(Label(index)))?;
-            write_instruction(out, instruction, &label)?;
-            writeln!(out)?;
+        for index in 0..formatter.instruction_count() {
+            let instruction = formatter.instruction(index).unwrap_or_default();
+            writeln!(out, "{}: {instruction}", label(Label(index)))?;
         }
         for handler in &self.exception_handlers {
             write_handler(out, handler, &label)?;
@@ -180,29 +174,45 @@ fn write_handler(
     )
 }
 
-fn write_instruction(
+/// Writes the instruction's mnemonic, then its operand if it has one, with
+/// each branch target written as `label` gives it.
+pub(super) fn write_instruction(
     out: &mut impl Write,
     instruction: &Instruction,
     label: &dyn Fn(Label) -> String,
 ) -> fmt::Result {
     out.write_str(instruction.opcode.name())?;
-    match &instruction.operand {
+    if instruction.operand != Operand::None {
+        out.write_char(' ')?;
+        write_operand(out, &instruction.operand, label)?;
+    }
+    Ok(())
+}
+
+/// Writes an operand as it follows the mnemonic (nothing for no operand),
+/// with each branch target written as `label` gives it.
+pub(super) fn write_operand(
+    out: &mut impl Write,
+    operand: &Operand,
+    label: &dyn Fn(Label) -> String,
+) -> fmt::Result {
+    match operand {
         Operand::None => Ok(()),
-        Operand::Int32(value) => write!(out, " {value}"),
-        Operand::Int64(value) => write!(out, " {value}"),
-        Operand::Float32(value) => write!(out, " {value:?}"),
-        Operand::Float64(value) => write!(out, " {value:?}"),
-        Operand::Target(target) => write!(out, " {}", label(*target)),
+        Operand::Int32(value) => write!(out, "{value}"),
+        Operand::Int64(value) => write!(out, "{value}"),
+        Operand::Float32(value) => write!(out, "{value:?}"),
+        Operand::Float64(value) => write!(out, "{value:?}"),
+        Operand::Target(target) => out.write_str(&label(*target)),
         Operand::Switch(targets) => {
             let targets: Vec<String> = targets.iter().map(|target| label(*target)).collect();
-            write!(out, " ({})", targets.join(", "))
+            write!(out, "({})", targets.join(", "))
         }
-        Operand::Local(index) => write!(out, " V_{index}"),
-        Operand::Arg(index) => write!(out, " A_{index}"),
-        Operand::Token(token) => write!(out, " {}", token_text(token)),
-        Operand::String(value) => write!(out, " \"{}\"", value.escape_debug()),
-        Operand::RawString(units) => write!(out, " \"{}\"", escape_utf16(units)),
-        Operand::Sig(signature) => write!(out, " {}", method_sig_text(signature, "")),
+        Operand::Local(index) => write!(out, "V_{index}"),
+        Operand::Arg(index) => write!(out, "A_{index}"),
+        Operand::Token(token) => out.write_str(&token_text(token)),
+        Operand::String(value) => write!(out, "\"{}\"", value.escape_debug()),
+        Operand::RawString(units) => write!(out, "\"{}\"", escape_utf16(units)),
+        Operand::Sig(signature) => out.write_str(&method_sig_text(signature, "")),
     }
 }
 

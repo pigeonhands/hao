@@ -184,7 +184,10 @@ edited graph and `into_body` flattens without cloning the instructions. See
 [`examples/rewrite_control_flow.rs`](examples/rewrite_control_flow.rs).
 
 `MethodBody::disassemble` renders a body as ILAsm-style text with offsets, locals and exception
-regions, and an `Instruction` displays as one line of it. `MethodBody::il_offsets` gives the
+regions, and an `Instruction` displays as one line of it. `MethodBody::format_instruction` and
+`format_operand` give one instruction (or just its operand) of a body as that text, with branch
+targets written as `IL_xxxx` offsets or `@index` (`InstructionFormat`), and
+`instruction_formatter` does so for a whole body in one pass. `MethodBody::il_offsets` gives the
 byte offset each instruction is written at and `written_il_offsets` adds the size of the written
 code (the offset of a label at the end of the body), `OpCode::from_name` looks an opcode up by its
 mnemonic (`"ldarg.0"`), and `MethodBody::calls_with_arguments` recovers the constant arguments

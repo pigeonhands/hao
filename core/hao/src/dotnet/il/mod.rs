@@ -40,6 +40,7 @@ pub mod debug;
 mod disassemble;
 mod emit;
 mod emitter;
+mod format;
 mod instruction;
 mod macros;
 pub mod managed_body;
@@ -70,6 +71,7 @@ pub use debug::{
 pub(crate) use disassemble::escape_utf16;
 pub use emit::{EmitCall, EmitType};
 pub use emitter::{EmitLabel, Emitter};
+pub use format::{BranchTargetStyle, InstructionFormat, InstructionFormatter};
 pub use instruction::{instruction_offsets, Instruction, Label, Operand};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use member_token::MemberToken;
