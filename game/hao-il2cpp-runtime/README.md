@@ -137,7 +137,8 @@ is made with the `unsafe` `Object::from_ptr`.
 - `Class::fields` and `Class::field` give each field with its `name`, `type_name`, `offset` and
   `is_static`; `Field::read`/`write` read and write it on an object (`Class::field_offset` with
   `read_field`/`write_field` do the same by offset), and `Field::read_static`/`write_static` on
-  the class for a static field.
+  the class for a static field. `Field::write_object` is the one to store an object with: it tells
+  a collector that works while the game runs, and does static fields as the runtime wants them.
 - `Class::parent` and `Class::is_subclass_of` walk the class hierarchy, and
   `Il2Cpp::class_from_type` gives the class of a field's or parameter's type.
 - `Array<T>` reads a managed `T[]`: `len`, `get`, `to_vec`.

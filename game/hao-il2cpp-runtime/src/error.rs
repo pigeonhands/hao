@@ -22,6 +22,11 @@ pub enum Error {
     /// A hook's or call's Rust types don't match the method's real signature.
     #[error("signature mismatch, {0}")]
     Signature(String),
+    /// A value isn't of the type of the field it is written to, or the field
+    /// can't be used that way: an instance field without an object, or a
+    /// constant written to.
+    #[error("wrong value, {0}")]
+    Value(String),
     /// A managed type has no C layout this crate can work out: a
     /// `TypedReference`, value types nested too deep, or a class asked for
     /// a value's layout that is not a value type. Holds the type's name.

@@ -48,6 +48,7 @@
 mod api;
 mod array;
 mod error;
+mod field_object;
 mod loader;
 mod lookup_generation;
 #[cfg(feature = "reflect")]
@@ -706,7 +707,7 @@ impl Field {
 
     /// Writes this field's value on `object`, or on the class for a static
     /// field, as [`Field::write_static`] does. Only for fields that don't
-    /// hold references.
+    /// hold references: [`Field::write_object`] stores an object.
     ///
     /// # Safety
     /// As for [`Field::read`].
@@ -731,10 +732,14 @@ impl Field {
         }
     }
 
-    /// Writes this static field's value.
+    /// Writes this static field's value. Only for a field whose value is
+    /// stored in it, such as a number or a struct. The runtime takes an
+    /// object or a pointer itself, not the address of one as this passes:
+    /// [`Field::write_object`] stores an object.
     ///
     /// # Safety
-    /// As for [`Field::read_static`].
+    /// As for [`Field::read_static`], and the field must not be of a
+    /// reference or pointer type.
     pub unsafe fn write_static<T: Copy>(&self, value: T) {
         let mut value = value;
         unsafe {
@@ -917,7 +922,8 @@ pub unsafe fn read_field<T: Copy>(object: Object, offset: usize) -> T {
     unsafe { std::ptr::read_unaligned((object.0 as *const u8).add(offset) as *const T) }
 }
 
-/// Writes a managed object's field at `offset`. Only for fields that don't hold references.
+/// Writes a managed object's field at `offset`. Only for fields that don't
+/// hold references: [`Field::write_object`] stores an object.
 ///
 /// # Safety
 /// `object` must be a live object with a field of type `T` at `offset`.

@@ -144,6 +144,21 @@ pub(crate) fn class_of(
     this_type
 }
 
+/// A field on its own, `offset` bytes into an object.
+pub(crate) fn fake_field(
+    name: &CStr,
+    offset: usize,
+    is_static: bool,
+    field_type: *const FakeType,
+) -> *const FakeField {
+    leak(FakeField {
+        name: name.to_owned(),
+        offset,
+        is_static,
+        field_type,
+    })
+}
+
 pub(crate) fn enum_of(name: &str, underlying: i32) -> *const FakeType {
     let base = primitive(underlying);
     let size = unsafe { native_type_of(base) }.unwrap().size();

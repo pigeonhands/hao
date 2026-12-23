@@ -4,11 +4,12 @@ use super::{
     code_address, element, install_with_state, HookCallback, Il2CppValue, MethodArgs, Parameter,
     TypeInfo, ValueCheck,
 };
-use crate::{Error, Method, Ptr, Result};
+use crate::{Error, Il2Cpp, Method, Ptr, Result};
 
-impl Method {
-    pub(super) fn type_info(&self, ty: Ptr) -> TypeInfo {
-        let api = &self.il2cpp.api;
+impl Il2Cpp {
+    /// What the type `ty` (an `Il2CppType*`) is.
+    pub(crate) fn type_info(&self, ty: Ptr) -> TypeInfo {
+        let api = &self.api;
         unsafe {
             let mut element = (api.il2cpp_type_get_type)(ty);
             let byref = (api.il2cpp_type_is_byref)(ty);
@@ -41,6 +42,12 @@ impl Method {
                 name,
             }
         }
+    }
+}
+
+impl Method {
+    pub(super) fn type_info(&self, ty: Ptr) -> TypeInfo {
+        self.il2cpp.type_info(ty)
     }
 
     fn type_name(&self, ty: Ptr) -> String {

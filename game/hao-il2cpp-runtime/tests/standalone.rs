@@ -100,9 +100,25 @@ fn hooks_il2cpp_code() {
     let through_read: Il2CppString = unsafe { empty.read(Object::NULL) };
     assert_eq!(through_read, empty_string);
 
+    // An object is stored in a static field, and in a field of an object.
+    let other = il2cpp.string("other").unwrap();
+    unsafe { empty.write_object(None, other.0) }.unwrap();
+    let stored: Il2CppString = unsafe { empty.read_static() };
+    unsafe { empty.write_object(None, empty_string.0) }.unwrap();
+    assert_eq!(stored, other);
+    let exception = il2cpp.class("mscorlib", "System", "Exception").unwrap();
+    let message = exception.field("_message").unwrap();
+    let thrown = exception.new_object();
+    unsafe { message.write_object(Some(thrown), other.0) }.unwrap();
+    let stored: Il2CppString = unsafe { message.read(thrown) };
+    assert_eq!(stored.to_rust().as_deref(), Some("other"));
+    assert!(matches!(
+        unsafe { message.write_object(None, other.0) },
+        Err(Error::Value(_))
+    ));
+
     // The class hierarchy, and a type's class.
     let object_class = il2cpp.class("mscorlib", "System", "Object").unwrap();
-    let exception = il2cpp.class("mscorlib", "System", "Exception").unwrap();
     let format_exception = il2cpp
         .class("mscorlib", "System", "FormatException")
         .unwrap();
