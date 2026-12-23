@@ -12,6 +12,17 @@ use crate::{
     error::{HaoError, Result},
 };
 
+/// How many bytes of field initializers a module may have for each byte of its
+/// file. Initializers are normally distinct parts of the file, so they total
+/// less than it; the rest is room for fields that share data and for the
+/// zero-filled end of a section, which the file doesn't store. Without a limit
+/// a few rows could claim a section's whole virtual size each.
+const MAX_INITIALIZER_BYTES_PER_FILE_BYTE: usize = 4;
+
+/// How many bytes of field initializers any module may have, however small its
+/// file: a large zero-filled field takes no room in one.
+const ALWAYS_ALLOWED_INITIALIZER_BYTES: usize = 16 << 20;
+
 impl Loader<'_> {
     pub(super) fn link(&mut self) -> Result<()> {
         self.link_nested_classes()?;
@@ -269,9 +280,15 @@ impl Loader<'_> {
         Ok(())
     }
 
-    /// FieldRVA: static field initializers read from the image.
+    /// FieldRVA: static field initializers read from the image. Together they
+    /// may take at most [`MAX_INITIALIZER_BYTES_PER_FILE_BYTE`] times the
+    /// file's size, or [`ALWAYS_ALLOWED_INITIALIZER_BYTES`] if that is more.
     fn link_field_rvas(&mut self) -> Result<()> {
         let l = self.locations;
+        let file_size = self.md.pe_image.pe.file_bytes().len();
+        let mut remaining_bytes = file_size
+            .saturating_mul(MAX_INITIALIZER_BYTES_PER_FILE_BYTE)
+            .max(ALWAYS_ALLOWED_INITIALIZER_BYTES);
         let mut field_rvas = self.rows::<FieldRVATableRow>(l.field_rva)?;
         field_rvas.sort_by_key(|r| r.rva);
         for (i, row) in field_rvas.iter().enumerate() {
@@ -294,6 +311,14 @@ impl Loader<'_> {
                 // open the module.
                 None => continue,
             };
+            if size > remaining_bytes {
+                if self.options.strict_field_rva {
+                    return Err(HaoError::BadImageFormat(
+                        "field initializers claim far more data than the file holds",
+                    ));
+                }
+                continue;
+            }
             // `read_virtual_slice` (not `create_reader`) so a FieldRVA pointing
             // into a section's zero-filled virtual tail — the virtual-segment
             // trick — reads back as zeroes instead of failing.
@@ -303,6 +328,7 @@ impl Loader<'_> {
                 // An RVA outside the image: leave the initializer unset too.
                 Err(_) => continue,
             };
+            remaining_bytes -= size;
             field.get_mut().initial_value = Some(data);
         }
         Ok(())

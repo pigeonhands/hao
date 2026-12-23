@@ -31,7 +31,8 @@ pub const DEFAULT_MAX_TABLE_ROWS: u32 = 0x0100_0000;
 pub struct ModuleLoadOptions {
     /// Fail to load when a field initializer can't be read instead of
     /// skipping it: its size can't be determined (an external value type in
-    /// the last `FieldRVA` entry), or its RVA lies outside the image.
+    /// the last `FieldRVA` entry), its RVA lies outside the image, or it would
+    /// bring the module's initializers to more than 16 MiB and four times the file's size.
     ///
     /// Default `false`: such an initializer is skipped (its `initial_value`
     /// stays `None`) so the module still opens. Set `true` to fail instead.

@@ -4,9 +4,9 @@
 //! `WriterHook` that corrupts the tables after the module is laid out.
 
 use hao::dotnet::{
-    signature::StandAloneSig, CodedToken, HasCustomAttributeToken, ManifestResourceFlags,
-    MetadataEdit, MetadataTable, NestedClassTableRow, ResolutionScopeToken, TypeDefTableOffset,
-    WriterHook, WriterOptions,
+    entries::ClassLayout, signature::StandAloneSig, CodedToken, HasCustomAttributeToken,
+    ManifestResourceFlags, MetadataEdit, MetadataTable, NestedClassTableRow, ResolutionScopeToken,
+    TypeDefTableOffset, WriterHook, WriterOptions,
 };
 use hao::prelude::{well_known::SystemType, *};
 
@@ -325,6 +325,115 @@ fn an_unreadable_field_rva_is_skipped_unless_strict() {
 
     let strict = ModuleLoadOptions::default().with_strict_field_rva(true);
     assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
+}
+
+/// A module whose `NS.Holder` has `field_count` static fields of a value type
+/// `type_size` bytes long, each initialized with `initializer`.
+fn module_with_initializers(field_count: usize, type_size: u32, initializer: &[u8]) -> Module {
+    let mut module = Module::new("Initializers", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let value_type = module.corlib_type(SystemType::ValueType).unwrap();
+    let mut data_type = TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::ExplicitLayout | TypeAttributes::Sealed,
+        "NS",
+        "Data",
+        Some(value_type),
+    );
+    data_type.class_layout = Some(ClassLayout {
+        packing_size: 1,
+        class_size: type_size,
+    });
+    let data_type = module.add_type(data_type);
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NS",
+        "Holder",
+        Some(object),
+    ));
+    for index in 0..field_count {
+        let mut field = Field::new(
+            FieldFlags::Assembly | FieldFlags::Static | FieldFlags::HasFieldRVA,
+            format!("data{index}"),
+            FieldSig {
+                ty: TypeSig::value_type(TypeDefOrRef::TypeDef(data_type.clone())),
+            },
+        );
+        field.initial_value = Some(initializer.to_vec());
+        holder.add_field(field);
+    }
+    module
+}
+
+/// The sizes of the initializers `NS.Holder`'s fields loaded with.
+fn loaded_initializer_sizes(module: &Module) -> Vec<Option<usize>> {
+    let holder = module.find_type(("NS", "Holder")).unwrap();
+    let holder = holder.get();
+    holder
+        .fields
+        .iter()
+        .map(|field| field.get().initial_value.as_ref().map(Vec::len))
+        .collect()
+}
+
+/// A module with one initializer of `claimed_size` bytes, of which the file has
+/// the first four and its section's zero-filled end the rest.
+fn module_claiming(claimed_size: u32) -> Vec<u8> {
+    let module = module_with_initializers(1, claimed_size, &[1, 2, 3, 4]);
+    let mut bytes = module.write().unwrap();
+    // The section claims the memory too; only the file doesn't have it.
+    let header = bytes
+        .windows(8)
+        .position(|name| name == b".text\0\0\0")
+        .unwrap();
+    bytes[header + 8..header + 12].copy_from_slice(&(2 * claimed_size).to_le_bytes());
+    bytes
+}
+
+#[test]
+fn an_initializer_far_larger_than_the_file_is_skipped_unless_strict() {
+    let bytes = module_claiming(64 << 20);
+    let loaded = Module::from_bytes(&bytes).unwrap();
+    assert_eq!(loaded_initializer_sizes(&loaded), [None]);
+    let strict = ModuleLoadOptions::default().with_strict_field_rva(true);
+    assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
+}
+
+#[test]
+fn a_large_zero_filled_initializer_of_a_small_file_is_read() {
+    const SIZE: u32 = 8 << 20;
+    let loaded = Module::from_bytes(&module_claiming(SIZE)).unwrap();
+    assert_eq!(loaded_initializer_sizes(&loaded), [Some(SIZE as usize)]);
+}
+
+#[test]
+fn initializers_sharing_one_address_are_bounded_by_the_file() {
+    const DATA: [u8; 0x4000] = [0xAB; 0x4000];
+    let share_first_address = |md: &mut MetadataEdit| {
+        let first = md.field_rva_rows_mut()[0].rva;
+        for row in md.field_rva_rows_mut() {
+            row.rva = first;
+        }
+        Ok(())
+    };
+
+    // Two fields over the same data are fine.
+    let module = module_with_initializers(2, DATA.len() as u32, &DATA);
+    let loaded = Module::from_bytes(&write_with(&module, share_first_address)).unwrap();
+    assert_eq!(loaded_initializer_sizes(&loaded), [Some(DATA.len()); 2]);
+
+    // Thousands of rows don't multiply the file's bytes without end.
+    let module = module_with_initializers(1, DATA.len() as u32, &DATA);
+    let holder = module.find_type(("NS", "Holder")).unwrap();
+    let field = holder.get().fields[0].get().clone();
+    for index in 0..2000 {
+        let mut copy = Field::new(field.flags, format!("copy{index}"), field.signature.clone());
+        copy.initial_value = Some(vec![0; 4]);
+        holder.add_field(copy);
+    }
+    let bytes = write_with(&module, share_first_address);
+    let loaded = Module::from_bytes(&bytes).unwrap();
+    let total: usize = loaded_initializer_sizes(&loaded).iter().flatten().sum();
+    assert!(total <= 16 << 20, "{total} of {}", bytes.len());
 }
 
 #[test]
