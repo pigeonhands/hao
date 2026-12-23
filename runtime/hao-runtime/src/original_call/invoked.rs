@@ -65,9 +65,25 @@ impl InvokedOriginal {
                 method.returns
             )));
         }
+        // The method is hooked, so it has code: this only looks it up.
+        let code = match name.param_count.map(i32::try_from) {
+            None => {
+                runtime.method_pointer_from_loaded(&name.assembly, &name.type_name, &name.method)
+            }
+            Some(Ok(count)) => runtime.find_method_from_loaded(
+                &name.assembly,
+                &name.type_name,
+                &name.method,
+                count,
+            ),
+            Some(Err(error)) => Err(Error::Other(error.to_string())),
+        }? as usize;
         Ok(Self {
             method,
-            hook: CallOfOriginal(HOOKS.fetch_add(1, Ordering::Relaxed)),
+            hook: CallOfOriginal {
+                hook: HOOKS.fetch_add(1, Ordering::Relaxed),
+                code,
+            },
         })
     }
 

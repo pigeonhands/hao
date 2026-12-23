@@ -197,6 +197,8 @@ struct Hooked {
     hook: SavedRegisterHook<'static>,
     failures: Arc<Mutex<Vec<String>>>,
     entries: Arc<AtomicI32>,
+    /// The entries that were not a call of an original on its way.
+    calls: Arc<AtomicI32>,
 }
 
 impl Drop for Hooked {
@@ -259,14 +261,18 @@ fn hook(
     let failures = Arc::new(Mutex::new(Vec::new()));
     let entries = Arc::new(AtomicI32::new(0));
     let (in_hook, entered) = (failures.clone(), entries.clone());
+    let calls = Arc::new(AtomicI32::new(0));
+    let calls_seen = calls.clone();
+    let hooked = code(runtime, shape.name);
     let dispatch = move |dispatch: Dispatch| {
         // SAFETY: managed code jumped to the hook with no transition.
         let _mode = (runtime.backend() == hao_runtime::Backend::CoreClr)
             .then(|| unsafe { CooperativeScope::enter() });
         entered.fetch_add(1, Ordering::SeqCst);
-        if original.let_through() {
+        if original.let_through() || OriginalCall::is_on_its_way_to(hooked) {
             return DispatchResult::Passthrough;
         }
+        calls_seen.fetch_add(1, Ordering::SeqCst);
         let arguments = read_arguments(runtime, shape, &dispatch);
         let arguments: Vec<OriginalArgument<'_>> = arguments
             .iter()
@@ -288,7 +294,7 @@ fn hook(
             DispatchResult::OverrideInt(-7i64 as u64)
         })
     };
-    let target = NonNull::new(code(runtime, shape.name) as *mut _).unwrap();
+    let target = NonNull::new(hooked as *mut _).unwrap();
     // SAFETY: the start of the method's compiled code.
     let mut hook = unsafe { HookBuilder::at(target).detour_save_registers_fn(dispatch) }.unwrap();
     // SAFETY: no other thread runs the method.
@@ -297,6 +303,7 @@ fn hook(
         hook,
         failures,
         entries,
+        calls,
     }
 }
 
@@ -455,6 +462,32 @@ fn check_nested(runtime: &'static Runtime) {
     unsafe { hook.remove_hook() }.unwrap();
 }
 
+/// Two hooks on one method, each of which calls its original: one call of the
+/// method is one call for each hook, and runs the method once.
+fn check_stacked(runtime: &'static Runtime, shape: &'static Shape) {
+    assert_eq!(call_shape(runtime, shape), shape.sum(), "{}", shape.name);
+    let hook = || {
+        let original = prepare(runtime, shape, true).unwrap();
+        hook(runtime, shape, original, Behaviour::Unchanged)
+    };
+    let beneath = hook();
+    let above = hook();
+    for round in 1..=5 {
+        for (throws, expected) in [(false, (shape.sum(), 1, false)), (true, (-1.0, 1, true))] {
+            assert_eq!(outcome(runtime, shape, throws), expected, "{}", shape.name);
+        }
+        for hooked in [&beneath, &above] {
+            let failures = hooked.failures.lock().unwrap();
+            assert!(failures.is_empty(), "{}: {failures:?}", shape.name);
+            assert_eq!(hooked.calls.load(Ordering::SeqCst), 2 * round);
+        }
+    }
+    // Its bytes are the ones at the method, so it comes off first.
+    drop(above);
+    assert_eq!(outcome(runtime, shape, false), (shape.sum(), 1, false));
+    assert_eq!(beneath.calls.load(Ordering::SeqCst), 11);
+}
+
 /// A call whose arguments are not what the hook was prepared for is refused,
 /// and nothing runs.
 fn check_wrong_arguments(runtime: &Runtime) {
@@ -528,6 +561,7 @@ mod coreclr {
         check(runtime, Shape::named("Short"), Behaviour::Handles);
         check(runtime, Shape::named("Short"), Behaviour::CallsTwice);
         check_nested(runtime);
+        check_stacked(runtime, Shape::named("Short"));
     }
 
     /// A hook installed from inside another prepares its call there, for a
@@ -617,6 +651,9 @@ mod mono {
             check(runtime, Shape::named(name), Behaviour::CallsTwice);
         }
         check_nested(runtime);
+        for name in ["Short", "Seventeen", "Position"] {
+            check_stacked(runtime, Shape::named(name));
+        }
     }
 
     /// Without its name, a method the call helper can't call is refused.

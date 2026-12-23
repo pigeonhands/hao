@@ -30,6 +30,11 @@
 //! thing a hook does is therefore to ask [`OriginalCall::let_through`], and
 //! to go straight on to the original code when it says so.
 //!
+//! The hook may not be the only one on the method. One made over it is
+//! entered first, for a call it has seen already, so every hook on a method
+//! asks [`OriginalCall::is_on_its_way_to`] as well, whether or not it calls
+//! an original itself. One made before it is entered after, as in any call.
+//!
 //! ```no_run
 //! use std::sync::OnceLock;
 //!
@@ -230,6 +235,39 @@ impl OriginalCall {
             Route::Helper(_) => false,
             #[cfg(feature = "mono")]
             Route::Invoke(invoked) => invoked.let_through(),
+        }
+    }
+
+    /// Whether an [`OriginalCall`] of this thread is calling the method whose
+    /// code starts at `code`, and has yet to reach the hook that made it.
+    ///
+    /// For a hook made over that one on the same method, which the call
+    /// comes through on the way: it has run for this call of the method, so
+    /// it goes straight on to the code beneath it. Ask at each entry, after
+    /// [`let_through`](Self::let_through) for a hook that has an
+    /// `OriginalCall` of its own. Always `false` on CoreCLR.
+    ///
+    /// ```
+    /// use hao_runtime::OriginalCall;
+    ///
+    /// /// Whether the hook at `hooked` leaves this entry alone.
+    /// /// `own` is for a hook that calls its original.
+    /// fn passes(hooked: usize, own: Option<&OriginalCall>) -> bool {
+    ///     own.is_some_and(OriginalCall::let_through) || OriginalCall::is_on_its_way_to(hooked)
+    /// }
+    ///
+    /// // No original is being called.
+    /// assert!(!passes(0x1000, None));
+    /// ```
+    pub fn is_on_its_way_to(code: usize) -> bool {
+        #[cfg(feature = "mono")]
+        {
+            crate::invoked_method::CallOfOriginal::is_entering(code)
+        }
+        #[cfg(not(feature = "mono"))]
+        {
+            let _ = code;
+            false
         }
     }
 

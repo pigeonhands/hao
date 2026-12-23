@@ -91,31 +91,41 @@ enum Bytes<'a> {
 }
 
 thread_local! {
-    /// The [`CallOfOriginal`] whose hook this thread has yet to enter: 0 for
-    /// none.
-    static ENTERING: Cell<usize> = const { Cell::new(0) };
+    /// The call whose hook this thread has yet to enter.
+    static ENTERING: Cell<Option<CallOfOriginal>> = const { Cell::new(None) };
 }
 
 /// Names the hook whose hooked method an invoke calls, so that the hook can
-/// tell that entry from any other. Any value but 0 that is the hook's own.
+/// tell that entry from any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CallOfOriginal(pub(crate) usize);
+pub(crate) struct CallOfOriginal {
+    /// Any value that no other hook has.
+    pub(crate) hook: usize,
+    /// Where the hooked method's code starts.
+    pub(crate) code: usize,
+}
 
 impl CallOfOriginal {
     /// Whether this entry of the hook is the call an invoke is making of the
     /// hooked method. Only the first entry after the invoke starts is: a
     /// call the method makes of itself is a call like any other.
     pub(crate) fn takes_entry(self) -> bool {
-        let is_entered = ENTERING.get() == self.0;
+        let is_entered = ENTERING.get() == Some(self);
         if is_entered {
-            ENTERING.set(0);
+            ENTERING.set(None);
         }
         is_entered
+    }
+
+    /// Whether an invoke of this thread is calling the method whose code
+    /// starts at `code`, and has not reached the hook that made it.
+    pub(crate) fn is_entering(code: usize) -> bool {
+        ENTERING.get().is_some_and(|entering| entering.code == code)
     }
 }
 
 /// Puts back what was being entered when an invoke ends, however it ends.
-struct RestoreEntering(usize);
+struct RestoreEntering(Option<CallOfOriginal>);
 
 impl Drop for RestoreEntering {
     fn drop(&mut self) {
@@ -311,7 +321,7 @@ impl InvokedMethod {
                 .collect();
             let outcome = {
                 let _restore =
-                    original_of.map(|CallOfOriginal(hook)| RestoreEntering(ENTERING.replace(hook)));
+                    original_of.map(|call| RestoreEntering(ENTERING.replace(Some(call))));
                 // SAFETY: the handle is the method's, whose signature says
                 // how each argument is passed; the objects are held in place
                 // by `addresses`, and the rest is the caller's contract.
@@ -451,17 +461,22 @@ mod tests {
 
     #[test]
     fn only_the_first_entry_of_the_named_hook_is_the_original_being_called() {
-        let (hook, other) = (CallOfOriginal(1), CallOfOriginal(2));
+        let call = |hook, code| CallOfOriginal { hook, code };
+        let (hook, other) = (call(1, 0x100), call(2, 0x200));
         assert!(!hook.takes_entry());
         {
-            let _outer = RestoreEntering(ENTERING.replace(1));
+            let _outer = RestoreEntering(ENTERING.replace(Some(hook)));
             assert!(!other.takes_entry());
+            // A hook made over `hook` on its method, however often asked.
+            assert!(CallOfOriginal::is_entering(0x100));
+            assert!(!CallOfOriginal::is_entering(0x200));
             {
-                let _inner = RestoreEntering(ENTERING.replace(2));
+                let _inner = RestoreEntering(ENTERING.replace(Some(other)));
                 assert!(other.takes_entry());
                 assert!(!other.takes_entry(), "the method's call of itself");
             }
             assert!(hook.takes_entry(), "put back when the inner invoke ended");
+            assert!(!CallOfOriginal::is_entering(0x100));
         }
         assert!(!hook.takes_entry());
     }
