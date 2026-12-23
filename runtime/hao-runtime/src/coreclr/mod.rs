@@ -5,6 +5,7 @@
 //! no `.runtimeconfig.json` is needed.
 
 mod fields;
+mod gc_safe_region;
 mod handle_call;
 mod host;
 mod invoke;
@@ -752,6 +753,14 @@ impl crate::backend::RuntimeBackend for CoreClr {
         context: *mut c_void,
     ) -> Result<()> {
         unsafe { CoreClr::with_pinned_object(self, handle, callback, context) }
+    }
+
+    unsafe fn in_gc_safe_region(
+        &self,
+        callback: unsafe extern "C" fn(*mut c_void, usize),
+        context: *mut c_void,
+    ) -> Result<()> {
+        unsafe { CoreClr::in_gc_safe_region(self, callback, context) }
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {

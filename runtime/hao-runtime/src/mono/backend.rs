@@ -20,6 +20,18 @@ impl crate::backend::RuntimeBackend for Mono {
         Mono::attach_thread(self)
     }
 
+    fn in_managed_code(&self, managed_work: &mut dyn FnMut()) {
+        Mono::in_managed_code(self, managed_work)
+    }
+
+    unsafe fn in_gc_safe_region(
+        &self,
+        callback: unsafe extern "C" fn(*mut c_void, usize),
+        context: *mut c_void,
+    ) -> Result<()> {
+        unsafe { Mono::in_gc_safe_region(self, callback, context) }
+    }
+
     fn load_assembly(&self, path: &Path) -> Result<()> {
         Mono::load_assembly(self, path)
     }
@@ -123,7 +135,7 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     fn enumerate(&self, object: usize) -> Result<Vec<usize>> {
-        Mono::enumerate(self, object)
+        self.in_managed_code(|| Mono::enumerate(self, object))
     }
 
     fn type_names(&self, assembly: &str) -> Result<Vec<String>> {
@@ -150,17 +162,22 @@ impl crate::backend::RuntimeBackend for Mono {
         Ok(string as usize)
     }
 
-    // The collector scans an attached thread's stack and registers
-    // conservatively, so the address a direct call returns keeps its object
-    // alive and in place until it is stored in a handle or copied.
+    // Each direct call is one stretch of managed code (`gc_region`): the
+    // thread is GC-unsafe from the reading of a handle's object, through the
+    // call, to the storing of the result in a handle or its copying. In
+    // that state the collector scans the thread's stack and registers
+    // conservatively, so an address held there keeps its object alive and
+    // in place.
 
     unsafe fn call_returning_handle(
         &self,
         method_pointer: usize,
         arguments: &[u64],
     ) -> Result<isize> {
-        let object = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
-        Ok(self.object_handle(object))
+        self.in_managed_code(|| {
+            let object = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
+            Ok(self.object_handle(object))
+        })
     }
 
     unsafe fn call_returning_string(
@@ -168,8 +185,10 @@ impl crate::backend::RuntimeBackend for Mono {
         method_pointer: usize,
         arguments: &[u64],
     ) -> Result<Option<String>> {
-        let string = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
-        unsafe { copy_string(string) }
+        self.in_managed_code(|| {
+            let string = unsafe { crate::jit::call_native(method_pointer, arguments) }?;
+            unsafe { copy_string(string) }
+        })
     }
 
     unsafe fn call_on_handle(
@@ -178,8 +197,10 @@ impl crate::backend::RuntimeBackend for Mono {
         receiver: isize,
         arguments: &[u64],
     ) -> Result<u64> {
-        let slots = self.handle_target_then_arguments(receiver, arguments)?;
-        Ok(unsafe { crate::jit::call_native(method_pointer, &slots) }?)
+        self.in_managed_code(|| {
+            let slots = self.handle_target_then_arguments(receiver, arguments)?;
+            Ok(unsafe { crate::jit::call_native(method_pointer, &slots) }?)
+        })
     }
 
     unsafe fn call_on_handle_returning_handle(
@@ -188,9 +209,11 @@ impl crate::backend::RuntimeBackend for Mono {
         receiver: isize,
         arguments: &[u64],
     ) -> Result<isize> {
-        let slots = self.handle_target_then_arguments(receiver, arguments)?;
-        let object = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
-        Ok(self.object_handle(object))
+        self.in_managed_code(|| {
+            let slots = self.handle_target_then_arguments(receiver, arguments)?;
+            let object = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
+            Ok(self.object_handle(object))
+        })
     }
 
     unsafe fn call_on_handle_returning_string(
@@ -199,9 +222,11 @@ impl crate::backend::RuntimeBackend for Mono {
         receiver: isize,
         arguments: &[u64],
     ) -> Result<Option<String>> {
-        let slots = self.handle_target_then_arguments(receiver, arguments)?;
-        let string = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
-        unsafe { copy_string(string) }
+        self.in_managed_code(|| {
+            let slots = self.handle_target_then_arguments(receiver, arguments)?;
+            let string = unsafe { crate::jit::call_native(method_pointer, &slots) }?;
+            unsafe { copy_string(string) }
+        })
     }
 
     unsafe fn call_with_handles(
@@ -214,7 +239,7 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     unsafe fn read_object_field(&self, handle: isize, field_offset: usize) -> Result<isize> {
-        unsafe { Mono::read_object_field(self, handle, field_offset) }
+        self.in_managed_code(|| unsafe { Mono::read_object_field(self, handle, field_offset) })
     }
 
     unsafe fn write_object_field(
@@ -223,19 +248,21 @@ impl crate::backend::RuntimeBackend for Mono {
         field_offset: usize,
         value: isize,
     ) -> Result<()> {
-        unsafe { Mono::write_object_field(self, handle, field_offset, value) }
+        self.in_managed_code(|| unsafe {
+            Mono::write_object_field(self, handle, field_offset, value)
+        })
     }
 
     fn enumerate_object_handles(&self, handle: isize, limit: usize) -> Result<Vec<isize>> {
-        Mono::enumerate_object_handles(self, handle, limit)
+        self.in_managed_code(|| Mono::enumerate_object_handles(self, handle, limit))
     }
 
     fn is_same_object(&self, first: isize, second: isize) -> Result<bool> {
-        Mono::is_same_object(self, first, second)
+        self.in_managed_code(|| Mono::is_same_object(self, first, second))
     }
 
     fn pin_object(&self, handle: isize) -> Result<(isize, usize)> {
-        Mono::pin_object(self, handle)
+        self.in_managed_code(|| Mono::pin_object(self, handle))
     }
 
     fn free_object_handle(&self, handle: isize) -> Result<()> {
@@ -254,11 +281,13 @@ impl crate::backend::RuntimeBackend for Mono {
     }
 
     fn clone_object_handle(&self, handle: isize) -> Result<isize> {
-        self.attach_thread();
-        // The target's address stays on this attached thread's stack, which
-        // the collector scans, until the new handle roots it.
-        let object = unsafe { (self.api.gchandle_get_target)(handle as u32) };
-        Ok(self.object_handle(object as u64))
+        // The target's address stays on this thread's stack, which the
+        // collector scans while the thread is GC-unsafe, until the new
+        // handle roots it.
+        self.in_managed_code(|| {
+            let object = unsafe { (self.api.gchandle_get_target)(handle as u32) };
+            Ok(self.object_handle(object as u64))
+        })
     }
 }
 

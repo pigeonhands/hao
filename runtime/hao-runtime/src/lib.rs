@@ -65,6 +65,12 @@
 //! mode and calls go through helpers that switch modes; a raw detour on
 //! compiled managed code is in cooperative mode and has to say so.
 //!
+//! On both, a host thread at rest does not hold up a collection, and native
+//! code that managed code entered without a transition does: it wraps what
+//! it waits on in [`Runtime::in_gc_safe_region`]. [`gc_safe_region`]
+//! describes the thread states the two runtimes share and how each call
+//! here keeps to them.
+//!
 //! # Inside a game
 //!
 //! A mod loaded into a game attaches to the runtime that is already there:
@@ -107,10 +113,12 @@ pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
 mod declare_bindings;
+mod direct_call;
 pub mod dispatch;
 mod error;
 mod float_argument_call;
 pub mod gc_mode;
+pub mod gc_safe_region;
 pub mod handle_call;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
@@ -516,7 +524,9 @@ impl Runtime {
     /// `[UnmanagedCallersOnly]` helper that makes the GC transition (attaching
     /// an unknown thread) and reports a managed exception as
     /// [`Error::Managed`]; a thread marked as inside managed code (see
-    /// [`gc_mode`]) calls the pointer directly. Mono always calls directly.
+    /// [`gc_mode`]) calls the pointer directly. Mono always calls directly,
+    /// with the thread counted as running managed code for the call (see
+    /// [`gc_safe_region`]).
     ///
     /// # Safety
     /// `ptr` must be a native-callable managed method taking `args.len()`
@@ -567,9 +577,9 @@ impl Runtime {
     /// [`hook_method`](Self::hook_method) callback isn't; use a [`Binding`] or
     /// [`invoke`](Self::invoke) there.
     pub unsafe fn call<Args: CallArgs, R: ClrAbi>(&self, method: usize, args: Args) -> Result<R> {
-        // A no-op on CoreCLR; registers the thread with the GC on Mono.
-        self.attach_thread();
-        Ok(unsafe { args.call::<R>(method) })
+        // As it is on CoreCLR; on Mono the thread is attached and counted as
+        // running managed code for the call.
+        Ok(self.in_managed_code(|| unsafe { args.call::<R>(method) }))
     }
 
     /// Allocates a managed `System.String` holding `value` and returns its

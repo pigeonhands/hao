@@ -39,7 +39,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke(ptr, args);
         }
-        Ok(unsafe { crate::jit::call_native(ptr, args) }?)
+        Ok(self.in_managed_code(|| unsafe { crate::jit::call_native(ptr, args) })?)
     }
 
     /// As [`call_integers`](Self::call_integers), for a `double` return.
@@ -48,7 +48,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_float(ptr, args);
         }
-        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+        Ok(self.in_managed_code(|| unsafe { crate::jit::call_native_float(ptr, args) })?)
     }
 
     /// Calls `ptr` with up to six integer/pointer arguments, reporting a
@@ -74,7 +74,7 @@ impl Runtime {
         if let Some(clr) = self.coreclr_backend() {
             return clr.try_call(ptr, args);
         }
-        Ok(unsafe { crate::jit::call_native(ptr, args) }?)
+        Ok(self.in_managed_code(|| unsafe { crate::jit::call_native(ptr, args) })?)
     }
 
     /// As [`try_call_integers`](Self::try_call_integers), for a `double` return.
@@ -87,7 +87,7 @@ impl Runtime {
         if let Some(clr) = self.coreclr_backend() {
             return clr.try_call_float(ptr, args);
         }
-        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+        Ok(self.in_managed_code(|| unsafe { crate::jit::call_native_float(ptr, args) })?)
     }
 
     /// Prepares [`try_call_integers`](Self::try_call_integers),
@@ -112,7 +112,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_f32(ptr, &[instance]);
         }
-        Ok(unsafe { get_f32(ptr, instance) })
+        Ok(self.in_managed_code(|| unsafe { get_f32(ptr, instance) }))
     }
 
     /// As [`call_integers`](Self::call_integers), for a 4×`float` struct
@@ -122,7 +122,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_f32x4(ptr, args);
         }
-        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
+        Ok(self.in_managed_code(|| unsafe { crate::jit::call_native_f32x4(ptr, args) })?)
     }
 
     /// Calls the parameterless instance method `ptr` on `instance`, returning
@@ -132,7 +132,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_vector2(ptr, instance);
         }
-        Ok(unsafe { get_vector2(ptr, instance) })
+        Ok(self.in_managed_code(|| unsafe { get_vector2(ptr, instance) }))
     }
 
     /// Calls the parameterless instance method `ptr` on `instance`, returning
@@ -142,7 +142,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_vector3(ptr, instance);
         }
-        Ok(unsafe { get_vector3(ptr, instance) })
+        Ok(self.in_managed_code(|| unsafe { get_vector3(ptr, instance) }))
     }
 
     /// Calls the instance method `ptr` on `instance` with one `float`.
@@ -151,7 +151,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_with_f32(ptr, instance, value);
         }
-        unsafe { with_f32(ptr, instance, value) };
+        self.in_managed_code(|| unsafe { with_f32(ptr, instance, value) });
         Ok(())
     }
 
@@ -161,7 +161,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_with_f64(ptr, instance, value);
         }
-        unsafe { with_f64(ptr, instance, value) };
+        self.in_managed_code(|| unsafe { with_f64(ptr, instance, value) });
         Ok(())
     }
 
@@ -176,7 +176,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_with_vector2(ptr, instance, value);
         }
-        unsafe { with_vector2(ptr, instance, value) };
+        self.in_managed_code(|| unsafe { with_vector2(ptr, instance, value) });
         Ok(())
     }
 
@@ -191,7 +191,7 @@ impl Runtime {
         if let Some(clr) = self.invoke_route() {
             return clr.invoke_with_vector3(ptr, instance, value);
         }
-        unsafe { with_vector3(ptr, instance, value) };
+        self.in_managed_code(|| unsafe { with_vector3(ptr, instance, value) });
         Ok(())
     }
 }

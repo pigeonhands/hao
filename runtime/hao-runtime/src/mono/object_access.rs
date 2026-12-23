@@ -1,10 +1,12 @@
 //! What a handle's object holds: a reference field read and written, two
 //! handles compared and an enumerable's elements rooted.
 //!
-//! Every object address here stays in a local of the attached calling thread
-//! from the moment it is read out of its handle (or returned by the runtime)
-//! until it is used or rooted. The collector scans that stack conservatively
-//! and neither moves nor frees what it finds there.
+//! Each of these runs as managed code does (see `gc_region`), with the
+//! calling thread GC-unsafe. Every object address stays in a local of that
+//! thread from the moment it is read out of its handle (or returned by the
+//! runtime) until it is used or rooted, and the collector scans the stack of
+//! a GC-unsafe thread conservatively: it neither moves nor frees what it
+//! finds there.
 
 use super::{Mono, Ptr};
 use crate::error::{cstring, Result};

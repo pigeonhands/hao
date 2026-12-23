@@ -1,6 +1,7 @@
 //! Hosting Mono through its embedding API.
 
 mod backend;
+mod gc_region;
 mod handle_call;
 mod invoke;
 mod lookup;
@@ -109,6 +110,8 @@ pub(crate) struct Mono {
     /// library has the hook that counts them.
     assemblies_loaded: Option<&'static AtomicU64>,
     domain: Ptr,
+    /// The thread-state transitions, when this Mono has them.
+    gc_regions: Option<gc_region::GcRegionApi>,
     images: Mutex<HashMap<String, usize>>,
     enum_methods: OnceLock<EnumMethods>,
 }
@@ -300,6 +303,7 @@ impl Mono {
         unsafe { attach_to_domain(&api, domain) };
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
+            gc_regions: gc_region::GcRegionApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -340,6 +344,7 @@ impl Mono {
 
         Ok(Self {
             assemblies_loaded: count_assembly_loads(&library),
+            gc_regions: gc_region::GcRegionApi::resolve(&library),
             _library: library,
             api: Box::new(api),
             domain,

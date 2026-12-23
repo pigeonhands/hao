@@ -265,6 +265,22 @@ let runtime = Runtime::mono(&MonoOptions {
   ```
   Code inside a `CooperativeScope` that calls back out to something that expects the usual mode
   wraps that part in `gc_mode::PreemptiveScope`.
+- A host thread at rest does not hold up a collection, on either runtime, and a call into managed
+  code counts as managed code for its length (on Mono each call route makes that switch itself,
+  since a method's code pointer makes none). The one place a host has to speak up is native code
+  that managed code entered without a transition (a raw detour, an internal call): before it
+  waits on a lock, a channel or another thread, it wraps the wait in `in_gc_safe_region`, or a
+  collection started meanwhile waits for it for good. Anywhere else the call just runs the
+  closure. The `gc_safe_region` module docs describe the model.
+
+  ```rust
+  use std::sync::mpsc::Receiver;
+  use hao_runtime::{Result, Runtime};
+
+  fn next_job(runtime: &Runtime, jobs: &Receiver<u32>) -> Result<Option<u32>> {
+      runtime.in_gc_safe_region(|| jobs.recv().ok())
+  }
+  ```
 - `bindings!` declares `Binding` statics by registry type instead of by strings, and
   `set_runtime` / `runtime()` keep the one runtime those bindings call into:
 
@@ -367,6 +383,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
 | [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
+| [`gc_safe_region`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_safe_region/index.html) | the thread states of both runtimes, and `in_gc_safe_region` for waits in native code that managed code entered |
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
 | [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
 | [`rewrite`](https://docs.rs/hao-runtime/latest/hao_runtime/rewrite/index.html) | rewrite an assembly's IL with hao before the runtime JITs it |
@@ -410,6 +427,7 @@ operation.
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |
 | `hook_method`, `hook_method_raw` | x86-64 | no |
+| `in_gc_safe_region` | a thread marked cooperative leaves managed code through a managed helper (needs `warm_try_call`); any other just runs the closure | a GC-unsafe thread enters a GC-safe region (`mono_threads_enter_gc_safe_region`); any other just runs the closure |
 | `gc_mode`, `warm_try_call`, `suppress_gc`, `resume_gc`, `dotnet_major` | yes | no (`dotnet_major` is `None`) |
 | `attach::on_clr_init`, `ClrHost` | x86-64 | no (`Runtime::mono_attach`) |
 | `profiler` | yes | no |

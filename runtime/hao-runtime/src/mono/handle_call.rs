@@ -12,10 +12,11 @@ const MAX_ARGUMENTS: usize = 6;
 
 impl Mono {
     /// Calls `method_pointer` with `arguments`, each handle replaced by its
-    /// object, and reads the result as `result_kind`. The objects' addresses
-    /// stay on this attached thread's stack until the call, where the
-    /// collector scans them conservatively and neither moves nor frees what
-    /// they name. An exception the method throws is not caught.
+    /// object, and reads the result as `result_kind`, all as one stretch of
+    /// managed code (see `gc_region`): the objects' addresses stay on this
+    /// thread's stack until the call, where the collector scans them
+    /// conservatively and neither moves nor frees what they name. An
+    /// exception the method throws is not caught.
     ///
     /// # Safety
     /// `method_pointer` is a compiled method taking those arguments and
@@ -39,7 +40,22 @@ impl Mono {
             return Err(self.unsupported("call_with_handles with a floating-point argument"));
         }
         check_argument_count(arguments.len(), MAX_ARGUMENTS)?;
-        self.attach_thread();
+        self.in_managed_code(|| unsafe {
+            self.call_with_handles_in_managed_code(method_pointer, arguments, result_kind)
+        })
+    }
+
+    /// [`call_with_handles`](Self::call_with_handles), on a thread that is
+    /// GC-unsafe, for arguments it has checked.
+    ///
+    /// # Safety
+    /// As for [`call_with_handles`](Self::call_with_handles).
+    unsafe fn call_with_handles_in_managed_code(
+        &self,
+        method_pointer: usize,
+        arguments: &[HandleCallArgument<'_>],
+        result_kind: HandleCallResultKind,
+    ) -> Result<RawHandleCallResult> {
         let mut slots = [0u64; MAX_ARGUMENTS];
         for (slot, argument) in slots.iter_mut().zip(arguments) {
             *slot = match *argument {

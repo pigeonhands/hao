@@ -28,6 +28,26 @@ pub(crate) trait RuntimeBackend: Send + Sync {
     /// Lets the calling thread run managed code.
     fn attach_thread(&self) {}
 
+    /// Runs `managed_work`, a call of a method through its code pointer,
+    /// with the calling thread in the state the runtime expects of a thread
+    /// running managed code. Here: as it is.
+    fn in_managed_code(&self, managed_work: &mut dyn FnMut()) {
+        managed_work()
+    }
+
+    /// Calls `callback(context, 0)` with the calling thread in a GC-safe
+    /// region: one the collector does not wait for.
+    ///
+    /// # Safety
+    /// `callback` is sound to call with `context`.
+    unsafe fn in_gc_safe_region(
+        &self,
+        _callback: unsafe extern "C" fn(*mut c_void, usize),
+        _context: *mut c_void,
+    ) -> Result<()> {
+        Err(self.unsupported("in_gc_safe_region"))
+    }
+
     fn load_assembly(&self, path: &Path) -> Result<()>;
 
     /// `name` is the assembly's name.

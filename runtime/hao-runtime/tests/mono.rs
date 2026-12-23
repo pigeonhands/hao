@@ -3,10 +3,10 @@
 use hao::{
     dotnet::{
         entries::{
-            well_known::{ExceptionMethod, GcMethod, SystemType},
+            well_known::{ArrayListMethod, ExceptionMethod, GcMethod, SystemType},
             Field, Method, TypeDef,
         },
-        il::{Instruction, MethodBody, OpCode, Operand},
+        il::{Emitter, Instruction, MethodBody, OpCode, Operand},
         md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes},
         module::{ModuleKind, TargetRuntime},
         signature::{FieldSig, MethodSig, TypeSig},
@@ -17,7 +17,10 @@ use hao_runtime::{MonoOptions, Runtime};
 use std::{
     cell::RefCell,
     ffi::c_void,
-    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        RwLock, RwLockReadGuard, RwLockWriteGuard,
+    },
 };
 
 fn exports_assembly(name: &str) -> Vec<u8> {
@@ -240,10 +243,12 @@ fn exports_assembly(name: &str) -> Vec<u8> {
 }
 
 /// Held shared by every test while it runs, and alone by a test that forces
-/// a collection. Mono's collector waits for each attached thread to reach a
-/// safe point, which a thread blocked outside the runtime (a test joining
-/// the threads it started, say) does not do: a collection forced meanwhile
-/// would wait for a test that is itself waiting to get into the runtime.
+/// a collection. A collection forced while another thread is inside
+/// `mono_thread_attach` can leave the two waiting inside Mono for good: seen
+/// about once in forty runs of this file without the lock, with Mono's
+/// hybrid and cooperative thread suspension and not with its preemptive one.
+/// A thread blocked outside the runtime is not the cause. It is GC-safe, and
+/// a collection does not wait for it.
 static COLLECTIONS: RwLock<()> = RwLock::new(());
 
 /// A test's hold on [`COLLECTIONS`].
@@ -767,25 +772,7 @@ fn the_thread_that_started_mono_attaches_under_contention() {
     const IN_CHILD: &str = "HAO_MONO_ATTACH_CHILD";
     const TEST: &str = "the_thread_that_started_mono_attaches_under_contention";
     if std::env::var_os(IN_CHILD).is_none() {
-        for round in 0..40 {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture"])
-                .env(IN_CHILD, "1")
-                // A crash is reported through the exit status alone.
-                .env("MONO_CRASH_NOFILE", "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "round {round} failed ({:?}):\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-                    .lines()
-                    .take(4)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
-        }
+        run_in_child_processes(TEST, IN_CHILD, 40);
         return;
     }
     let Some(runtime) = mono() else { return };
@@ -812,4 +799,374 @@ fn the_thread_that_started_mono_attaches_under_contention() {
     for thread in busy {
         thread.join().unwrap();
     }
+}
+
+/// How many `Native.Lazy{n}` classes [`first_use_assembly`] declares.
+const LAZY_CLASSES: usize = 12;
+
+/// An assembly of classes that each run a static constructor the first time
+/// one of their methods is called:
+///
+/// ```csharp
+/// public static class Native.Lazy0 {          // ... to Lazy11
+///     static int number; static double fraction; static string text; static object thing;
+///     static Lazy0() { number = 7; fraction = 3.5; text = "lazy"; thing = new object(); }
+///     public static int Number() => number;
+///     public static double Fraction() => fraction;
+///     public static string Text() => text;
+///     public static object Thing() => thing;
+///     public static int NumberOf(object o) => number;
+///     public static string TextOf(object o) => text;
+///     public static object ThingOf(object o) => thing;
+///     public static void Take(float f) { number = (int)f; }
+///     public static void TakeDouble(double d) { number = (int)d; }
+/// }
+/// public static class Native.Lists {
+///     public static int AddToNewList() => new ArrayList().Add(null);
+/// }
+/// ```
+fn first_use_assembly(name: &str) -> Vec<u8> {
+    let mut module = Module::new(name, ModuleKind::Dll, TargetRuntime::NetFramework);
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let object_constructor = module
+        .import_corlib_method(
+            SystemType::Object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let static_class = TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed;
+    for index in 0..LAZY_CLASSES {
+        let lazy = module.add_type(TypeDef::new(
+            static_class,
+            "Native",
+            format!("Lazy{index}"),
+            Some(object.clone()),
+        ));
+        let field = |name: &str, ty: TypeSig| {
+            lazy.add_field(Field::new(
+                FieldFlags::Private | FieldFlags::Static,
+                name,
+                FieldSig { ty },
+            ))
+        };
+        let number = field("number", TypeSig::INT32);
+        let fraction = field("fraction", TypeSig::FLOAT64);
+        let text = field("text", TypeSig::STRING);
+        let thing = field("thing", TypeSig::OBJECT);
+        lazy.add_method(Method::new_cctor().with_body(Emitter::build(|e| {
+            e.ldc_i4(7).stsfld(number.clone());
+            e.ldc_r8(3.5).stsfld(fraction.clone());
+            e.ldstr("lazy").stsfld(text.clone());
+            e.newobj(object_constructor.clone()).stsfld(thing.clone());
+            e.ret();
+        })));
+        let getter =
+            |name: &str, parameters: Vec<TypeSig>, of: &hao::dotnet::entries::Entry<Field>| {
+                let returned = of.get().signature.ty.clone();
+                lazy.add_method(
+                    Method::public_static(name, MethodSig::new_static(returned, parameters))
+                        .with_body(Emitter::build(|e| {
+                            e.ldsfld(of.clone()).ret();
+                        })),
+                );
+            };
+        getter("Number", vec![], &number);
+        getter("Fraction", vec![], &fraction);
+        getter("Text", vec![], &text);
+        getter("Thing", vec![], &thing);
+        getter("NumberOf", vec![TypeSig::OBJECT], &number);
+        getter("TextOf", vec![TypeSig::OBJECT], &text);
+        getter("ThingOf", vec![TypeSig::OBJECT], &thing);
+        for (name, parameter) in [("Take", TypeSig::FLOAT32), ("TakeDouble", TypeSig::FLOAT64)] {
+            lazy.add_method(
+                Method::public_static(name, MethodSig::new_static(TypeSig::VOID, vec![parameter]))
+                    .with_body(Emitter::build(|e| {
+                        e.ldarg(0).op(OpCode::Conv_I4).stsfld(number.clone()).ret();
+                    })),
+            );
+        }
+    }
+    let lists = module.add_type(TypeDef::new(static_class, "Native", "Lists", Some(object)));
+    let new_list = module
+        .import_well_known_method(ArrayListMethod::New)
+        .unwrap();
+    let add = module
+        .import_well_known_method(ArrayListMethod::Add)
+        .unwrap();
+    lists.add_method(
+        Method::public_static(
+            "AddToNewList",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.newobj(new_list).ldnull().callvirt(add).ret();
+        })),
+    );
+    module.write().unwrap()
+}
+
+/// Runs the test `test` again in a process of its own, `rounds` times, with
+/// `variable` set so that it takes its in-child branch. A crash of the
+/// runtime ends only that process, and one that is still running after a
+/// minute is killed; both are reported here with the start of what the
+/// process printed.
+fn run_in_child_processes(test: &str, variable: &str, rounds: usize) {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    for round in 0..rounds {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(variable, "1")
+            // A crash is reported through the exit status alone.
+            .env("MONO_CRASH_NOFILE", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Read as it comes, so a long crash report does not fill the pipe.
+        let mut stderr = child.stderr.take().unwrap();
+        let printed = std::thread::spawn(move || {
+            let mut printed = Vec::new();
+            let _ = stderr.read_to_end(&mut printed);
+            String::from_utf8_lossy(&printed).into_owned()
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if Instant::now() >= deadline => {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let printed = printed.join().unwrap();
+        let start = printed.lines().take(6).collect::<Vec<_>>().join("\n");
+        match status {
+            Some(status) => assert!(
+                status.success(),
+                "round {round} failed ({status:?}):\n{start}"
+            ),
+            None => panic!("round {round} was still running after a minute:\n{start}"),
+        }
+    }
+}
+
+/// A method called by its code pointer runs as managed code does: the first
+/// call of each class's method runs the class's static constructor, which
+/// takes Mono's type initialisation lock. Every direct route is used on a
+/// class no call has touched, on the thread that started Mono and on a
+/// thread attached later.
+#[test]
+fn a_direct_call_may_be_the_first_use_of_its_class() {
+    use hao_runtime::{HandleCallArgument, HandleCallResult, HandleCallResultKind};
+
+    const IN_CHILD: &str = "HAO_MONO_FIRST_USE_CHILD";
+    const TEST: &str = "a_direct_call_may_be_the_first_use_of_its_class";
+    if std::env::var_os(IN_CHILD).is_none() {
+        run_in_child_processes(TEST, IN_CHILD, 3);
+        return;
+    }
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoFirstUse", &first_use_assembly("MonoFirstUse"))
+        .unwrap();
+
+    /// Calls a method of each of six classes, `first_class` on, each by a
+    /// different route.
+    fn first_uses(runtime: &Runtime, first_class: usize) {
+        let entry = |class: usize, method: &str| {
+            let type_name = format!("Native.Lazy{}", first_class + class);
+            runtime
+                .method_pointer("MonoFirstUse", &type_name, method)
+                .unwrap() as usize
+        };
+        // SAFETY: each pointer is called with its method's arguments.
+        unsafe {
+            assert_eq!(runtime.invoke(entry(0, "Number"), &[]).unwrap(), 7);
+            assert_eq!(
+                runtime.try_call_f64(entry(1, "Fraction"), &[]).unwrap(),
+                3.5
+            );
+            let text = runtime.call_returning_string(entry(2, "Text"), &[]);
+            assert_eq!(text.unwrap().as_deref(), Some("lazy"));
+            let thing = runtime
+                .call_returning_handle(entry(3, "Thing"), &[])
+                .unwrap();
+            assert!(!thing.is_null());
+            let number = runtime.call_with_handles(
+                entry(4, "NumberOf"),
+                &[HandleCallArgument::Handle(&thing)],
+                HandleCallResultKind::Integer,
+            );
+            assert!(matches!(number, Ok(HandleCallResult::Integer(7))));
+            runtime
+                .try_call_void_f32(entry(5, "Take"), &[], 9.0)
+                .unwrap();
+            // The class is initialised now; its other routes run as well.
+            assert_eq!(
+                runtime.try_call_integers(entry(5, "Number"), &[]).unwrap(),
+                9
+            );
+            runtime
+                .try_call_void_f64(entry(5, "TakeDouble"), &[], 11.0)
+                .unwrap();
+            let number: i32 = runtime.call(entry(5, "Number"), ()).unwrap();
+            assert_eq!(number, 11);
+            let number = runtime.call_on_handle(entry(4, "NumberOf"), &thing, &[]);
+            assert_eq!(number.unwrap(), 7);
+            let text = runtime.call_on_handle_returning_string(entry(3, "TextOf"), &thing, &[]);
+            assert_eq!(text.unwrap().as_deref(), Some("lazy"));
+            let same = runtime
+                .call_on_handle_returning_handle(entry(3, "ThingOf"), &thing, &[])
+                .unwrap();
+            assert!(thing.is_same_object(&same).unwrap());
+        }
+    }
+
+    // The reported case: a first `new ArrayList()` behind a code pointer.
+    let add_to_new_list = runtime
+        .method_pointer("MonoFirstUse", "Native.Lists", "AddToNewList")
+        .unwrap() as usize;
+    assert_eq!(unsafe { runtime.invoke(add_to_new_list, &[]) }.unwrap(), 0);
+
+    first_uses(&runtime, 0);
+    let attached_later = runtime.clone();
+    std::thread::spawn(move || first_uses(&attached_later, 6))
+        .join()
+        .unwrap();
+}
+
+/// ```csharp
+/// public static unsafe class Native.Calls {
+///     // A call with the managed calling convention: no transition.
+///     public static void Into(nint function, nint context) => ((delegate*<nint, void>)function)(context);
+///     public static void Collect() => GC.Collect();
+/// }
+/// ```
+fn calls_assembly(name: &str) -> Vec<u8> {
+    let mut module = Module::new(name, ModuleKind::Dll, TargetRuntime::NetFramework);
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let collect = module.import_well_known_method(GcMethod::Collect).unwrap();
+    let calls = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "Native",
+        "Calls",
+        Some(object),
+    ));
+    calls.add_method(
+        Method::public_static(
+            "Into",
+            MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::NATIVE_INT, TypeSig::NATIVE_INT],
+            ),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(1).ldarg(0);
+            e.calli(MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::NATIVE_INT],
+            ));
+            e.ret();
+        })),
+    );
+    calls.add_method(
+        Method::public_static("Collect", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.call(collect).ret();
+            }),
+        ),
+    );
+    module.write().unwrap()
+}
+
+/// What [`wait_for_a_collection`] is given.
+struct CollectionWait {
+    runtime: Runtime,
+    collect: usize,
+    collected: AtomicBool,
+}
+
+/// Called by managed code with no transition, so the thread is GC-unsafe
+/// here, as it is in a hook's detour: starts a collection on another thread
+/// and waits for it. The collection waits for this thread, unless the wait
+/// is in a GC-safe region.
+extern "C" fn wait_for_a_collection(context: usize) {
+    // SAFETY: the `CollectionWait` the test passed, alive until this returns.
+    let wait = unsafe { &*(context as *const CollectionWait) };
+    let (runtime, collect) = (wait.runtime.clone(), wait.collect);
+    let collector = std::thread::spawn(move || {
+        // SAFETY: `Native.Calls::Collect()`.
+        unsafe { runtime.invoke(collect, &[]) }.map(drop)
+    });
+    let joined = wait.runtime.in_gc_safe_region(|| collector.join());
+    joined.unwrap().unwrap().unwrap();
+    // The region is left: the thread runs managed code again, and waits in
+    // one more region inside the first's place.
+    let nested = wait
+        .runtime
+        .in_gc_safe_region(|| wait.runtime.in_gc_safe_region(|| 5).unwrap());
+    assert_eq!(nested.unwrap(), 5);
+    wait.collected.store(true, Ordering::SeqCst);
+}
+
+/// Native code that managed code called without a transition waits for a
+/// thread that collects. Outside a GC-safe region the two wait for each
+/// other for good, so the test runs in a process that is given a minute.
+#[test]
+fn a_wait_in_a_gc_safe_region_does_not_hold_up_a_collection() {
+    const IN_CHILD: &str = "HAO_MONO_GC_SAFE_REGION_CHILD";
+    const TEST: &str = "a_wait_in_a_gc_safe_region_does_not_hold_up_a_collection";
+    if std::env::var_os(IN_CHILD).is_none() {
+        run_in_child_processes(TEST, IN_CHILD, 3);
+        return;
+    }
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoCalls", &calls_assembly("MonoCalls"))
+        .unwrap();
+    let entry = |method: &str| {
+        runtime
+            .method_pointer("MonoCalls", "Native.Calls", method)
+            .unwrap() as usize
+    };
+
+    // A host thread at rest is GC-safe already: the closure just runs, and
+    // a collection on another thread does not wait for this one.
+    let collect = entry("Collect");
+    let other = runtime.clone();
+    let collector = std::thread::spawn(move || unsafe { other.invoke(collect, &[]) }.map(drop));
+    collector.join().unwrap().unwrap();
+    assert_eq!(runtime.in_gc_safe_region(|| 3).unwrap(), 3);
+
+    let wait = CollectionWait {
+        runtime: runtime.clone(),
+        collect,
+        collected: AtomicBool::new(false),
+    };
+    let arguments = [
+        wait_for_a_collection as *const () as u64,
+        &wait as *const CollectionWait as u64,
+    ];
+    // SAFETY: `Native.Calls::Into(nint, nint)`, with a function taking the
+    // second argument.
+    unsafe { runtime.invoke(entry("Into"), &arguments) }.unwrap();
+    assert!(wait.collected.load(Ordering::SeqCst));
+
+    // A panic in the closure comes out of `in_gc_safe_region`.
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.in_gc_safe_region(|| panic!("dropped it"))
+    }));
+    assert_eq!(
+        panicked.unwrap_err().downcast_ref::<&str>(),
+        Some(&"dropped it")
+    );
 }

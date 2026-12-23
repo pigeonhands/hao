@@ -42,7 +42,7 @@ impl Runtime {
             return clr.try_call_void_with_float(ptr, integer_args, value);
         }
         // SAFETY: the caller guarantees `ptr` has this signature.
-        unsafe { call_directly(ptr, integer_args, value) }
+        self.in_managed_code(|| unsafe { call_directly(ptr, integer_args, value) })
     }
 
     /// As [`try_call_void_f32`](Self::try_call_void_f32), for a trailing
@@ -62,7 +62,7 @@ impl Runtime {
             return clr.try_call_void_with_float(ptr, integer_args, value);
         }
         // SAFETY: the caller guarantees `ptr` has this signature.
-        unsafe { call_directly(ptr, integer_args, value) }
+        self.in_managed_code(|| unsafe { call_directly(ptr, integer_args, value) })
     }
 }
 
