@@ -7,7 +7,7 @@ Attach to a Godot (or any CoreCLR / .NET) game from a native mod and call into i
 A mod is a `cdylib` loaded before the game starts its runtime (on Linux with `LD_PRELOAD`). Unlike
 Mono, CoreCLR has no "attach to the running runtime" API, so hao captures the host as the game
 creates it — hooking the loader to see `libcoreclr` arrive, then `coreclr_initialize` to read its
-handle. `on_clr_init` hands you that [`ClrHost`], and `host.attach_detected()` builds a
+handle. `on_clr_init` hands you that [`ClrHost`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/struct.ClrHost.html), and `host.attach_detected()` builds a
 [`hao_runtime::Runtime`](https://docs.rs/hao-runtime) bound to the game's CLR, whichever .NET
 version that is.
 
@@ -58,10 +58,29 @@ fn scene_children() -> hao_runtime::Result<Vec<String>> {
   `lifecycle::wait_for_first_frame` tells whether the frames arrive
 - `SceneTree` and `Node` hold game objects by GC handle: walk the tree, keep a node between frames,
   and get an error, not a crash, from one Godot has freed
-- `Texture2D::read_rgba` gives a texture's pixels, atlas regions included
-- `engine` is the layer below, with a function per GodotSharp method on object addresses; more methods are bound with `hao_runtime::bindings!`, or typed
-  bindings generated for the game's own assemblies with
-  [`hao-runtime-macros`](../hao-runtime-macros)
+- `Texture2D::read_rgba` gives a texture's pixels, atlas regions included:
+
+  ```rust
+  use hao_godot::{Texture2D, TextureRgba};
+  use hao_runtime::{ObjectHandle, SharedObjectHandle};
+
+  /// The size of `icon` and the red, green, blue and alpha of its top left pixel.
+  ///
+  /// # Safety
+  /// `icon` holds a `Godot.Texture2D`.
+  unsafe fn top_left(icon: ObjectHandle) -> hao_runtime::Result<(u32, u32, [u8; 4])> {
+      // SAFETY: the caller's promise.
+      let icon = unsafe { Texture2D::from_handle(SharedObjectHandle::from(icon)) };
+      let TextureRgba { width, height, pixels } = icon.read_rgba()?;
+      Ok((width, height, [pixels[0], pixels[1], pixels[2], pixels[3]]))
+  }
+  ```
+- `dispatch::main_thread_queue` gives the queue itself; its `on_stall` reports a queue that no
+  frame empties
+- `engine` is the layer below, with a function per GodotSharp method on object addresses; more methods
+  are bound with `hao_runtime::bindings!`, or with typed bindings generated for the game's own
+  assemblies by
+  [`hao-runtime-macros`](../../runtime/hao-runtime-macros)
 - CoreCLR's collector moves objects, so the wrappers copy strings and pixels out while the call
   that produced them is still on the stack; an object kept between frames goes in a
   `hao_runtime::ObjectHandle`
@@ -98,11 +117,12 @@ The API docs are on [docs.rs](https://docs.rs/hao-godot/latest/hao_godot/):
 | [`dispatch`](https://docs.rs/hao-godot/latest/hao_godot/dispatch/index.html) | run code on the main thread |
 | [`binding`](https://docs.rs/hao-godot/latest/hao_godot/binding/index.html) | bind any GodotSharp method by name |
 
-The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+The `reflect` feature adds facet reflection roots, as in [hao](../../core/hao#reflection).
 
 ## Logging
 
 Logs go through [`tracing`](https://crates.io/crates/tracing). `init_logging` installs a subscriber
 writing to stderr (and allocates a console where one is needed); set the level with `RUST_LOG`,
-e.g. `RUST_LOG=hao_godot=debug,hao_runtime=debug`. `init_logging` comes with the `logging` feature, on by
-default; a mod with its own subscriber can turn default features off to drop `tracing-subscriber`.
+e.g. `RUST_LOG=hao_godot=debug,hao_runtime=debug`. `init_logging` comes with the `logging` feature,
+on by default; a mod with its own subscriber can turn default features off to drop
+`tracing-subscriber`.

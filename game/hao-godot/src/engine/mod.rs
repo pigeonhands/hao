@@ -96,7 +96,7 @@
 //!     let get_root = scene_tree::GET_ROOT.resolve(rt)?;
 //!     let get_name = node::GET_NAME.resolve(rt)?;
 //!     let to_string = string_name::TO_STRING.resolve(rt)?;
-//!     // SAFETY: `Window SceneTree.get_Root()`, `StringName Node.get_Name()` and
+//!     // SAFETY: `Window SceneTree.GetRoot()`, `StringName Node.GetName()` and
 //!     // `string StringName.ToString()`, each on the object before it.
 //!     unsafe {
 //!         let root = rt.call_on_handle_returning_handle(get_root, tree, &[])?;
@@ -130,7 +130,10 @@
 //! | [`input`] | `Godot.Input` | Actions, keys, mouse, mouse mode |
 //! | [`resource_loader`] | `Godot.ResourceLoader` | Load/exists |
 //! | [`texture2d`] | `Godot.Texture2D` | GetImage, dimensions |
+//! | [`atlas_texture`] | `Godot.AtlasTexture` | Atlas and region |
 //! | [`image`] | `Godot.Image` | Decompress, convert, get data, extract RGBA, prepare texture reads |
+//! | [`rendering_server`] | `Godot.RenderingServer` | Read a texture back from the GPU |
+//! | [`string_name`] | `Godot.StringName` | Its text |
 //! | [`timer`] | `Godot.Timer` | Start/stop, wait time, one-shot |
 //! | [`animation_player`] | `Godot.AnimationPlayer` | Play/stop, speed scale |
 

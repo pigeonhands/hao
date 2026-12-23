@@ -18,11 +18,8 @@
 //! - **[`objects`]** — [`SceneTree`], [`Node`] and [`Texture2D`], Rust
 //!   types with methods for the game's own objects, safe to keep between
 //!   frames.
-//! - **[`engine`]** — the low-level layer: lazy-resolved bindings to `GodotSharp` engine types
-//!   (`Engine`, `Time`, `OS`, `SceneTree`, `Node`, `Node2D`, `Node3D`,
-//!   `Control`, `CanvasItem`, `Camera2D`, `Camera3D`, `Viewport`, `Input`,
-//!   `GD`, `DisplayServer`, `Performance`, `ResourceLoader`, `Window`,
-//!   `Timer`, `AnimationPlayer`, `GodotObject`).
+//! - **[`engine`]** — the low-level layer: lazy-resolved bindings to
+//!   `GodotSharp` engine types (one module each, listed there).
 //!
 //! # Quick start
 //!
