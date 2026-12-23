@@ -209,6 +209,11 @@ pub(crate) fn watch_for_the_start() -> bool {
 }
 
 fn install() -> Result<()> {
+    // Its return is watched for already. The runtime may be part-way through
+    // the start, where its core library is there but it can't be used.
+    if INIT_HOOKED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     // The binary may already be loaded, and may already be initialised.
     if let Some(path) = loaded_game_assembly() {
         crate::check_format(&path)?;
