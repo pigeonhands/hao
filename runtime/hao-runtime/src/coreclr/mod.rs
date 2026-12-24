@@ -10,6 +10,7 @@ mod handle_call;
 mod host;
 mod invoke;
 mod invoke_float_argument;
+pub(crate) mod loader;
 mod lookup;
 mod method_cache;
 mod object_access;
@@ -311,7 +312,7 @@ impl CoreClr {
         if let Some(loader) = self.loader.get() {
             return Ok(loader);
         }
-        self.load_assembly_bytes(&crate::loader::loader_assembly(self.major)?)?;
+        self.load_assembly_bytes(&loader::loader_assembly(self.major)?)?;
         let load_from = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "LoadFrom")?;
         let get_method = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetMethod")?;
         let get_method_from_loaded =

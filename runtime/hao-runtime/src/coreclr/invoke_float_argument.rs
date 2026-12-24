@@ -10,8 +10,10 @@
 use std::sync::OnceLock;
 
 use super::{invoke::check_invoke, CoreClr, Thrown, LOADER_ASSEMBLY};
+use crate::coreclr::loader::{
+    float_argument_helper_name, FloatArgument, MAX_INTEGERS_BEFORE_FLOAT,
+};
 use crate::error::{Error, Result};
-use crate::loader::{float_argument_helper_name, FloatArgument, MAX_INTEGERS_BEFORE_FLOAT};
 
 /// One entry per integer count, from none to the most a helper passes.
 const INTEGER_COUNTS: usize = MAX_INTEGERS_BEFORE_FLOAT + 1;

@@ -1,9 +1,9 @@
 //! The entry point that throws a kept exception again (see
-//! [`crate::loader::rethrow_helper`]).
+//! [`crate::coreclr::loader::rethrow_helper`]).
 
 use super::{CoreClr, LOADER_ASSEMBLY};
+use crate::coreclr::loader::rethrow_helper::RETHROW;
 use crate::error::{Error, Result};
-use crate::loader::rethrow_helper::RETHROW;
 
 impl CoreClr {
     /// `Hao.Loader::Rethrow`'s entry point, compiled on first use. A thread

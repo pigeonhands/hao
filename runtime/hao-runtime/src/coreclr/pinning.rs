@@ -1,11 +1,11 @@
 //! Holding a handle's object in place, through the loader's pinning helpers
-//! (see [`crate::loader::pin_helpers`]).
+//! (see [`crate::coreclr::loader::pin_helpers`]).
 
 use std::ffi::c_void;
 
 use super::{CoreClr, LOADER_ASSEMBLY};
+use crate::coreclr::loader::pin_helpers::{PIN_DURING, PIN_OBJECT};
 use crate::error::{Error, Result};
-use crate::loader::pin_helpers::{PIN_DURING, PIN_OBJECT};
 
 /// The JIT entry points of the loader's pinning helpers.
 pub(super) struct PinHelperEntries {

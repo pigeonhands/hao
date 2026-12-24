@@ -128,54 +128,61 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
-#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
-pub mod attach;
-pub mod binding;
-pub mod bindings;
-pub mod console;
-#[cfg(feature = "coreclr")]
-mod coreclr;
-mod declare_bindings;
-pub mod dispatch;
-mod error;
-#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
-pub mod hook;
-pub mod math;
-// Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
-// feature always enables `hao`, so this is where it belongs.
 mod calls;
 mod compiled_code;
-mod gc;
 #[cfg(feature = "coreclr")]
-mod loader;
+mod coreclr;
+mod error;
+mod gc;
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+pub mod hook;
+mod in_game;
+pub mod math;
+mod method_bindings;
 #[cfg(feature = "mono")]
 mod mono;
 mod objects;
-#[cfg(feature = "coreclr")]
-pub mod profiler;
 #[cfg(feature = "reflect")]
 pub mod reflect;
-#[cfg(feature = "hao")]
-pub mod rewrite;
 mod runtime;
 
-pub use binding::{Binding, FromReturnRegister};
-pub use bindings::{BoundAssembly, Object};
-#[doc(no_inline)]
-pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
+// The folders above only group files: their modules are the crate's own.
 #[cfg(feature = "mono")]
 pub(crate) use calls::invoked_method;
 pub use calls::{call, caught_exception, handle_call, invoke, managed_method, original_call};
-#[doc(no_inline)]
-pub use caught_exception::{CaughtException, HandleCallOutcome};
 pub use compiled_code::jit;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use compiled_code::jit_code_header;
 #[cfg(any(feature = "coreclr", feature = "mono"))]
 pub use compiled_code::native_signature;
+pub use gc::{gc_mode, gc_safe_region};
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+pub use in_game::attach;
+#[cfg(feature = "coreclr")]
+pub use in_game::profiler;
+#[cfg(feature = "hao")]
+pub use in_game::rewrite;
+pub use in_game::{console, dispatch};
+pub use method_bindings::{binding, bindings};
+pub use objects::{memory, object_handle};
+#[cfg(any(feature = "coreclr", feature = "mono", test))]
+pub(crate) use runtime::backend;
+#[cfg(any(feature = "coreclr", feature = "mono"))]
+pub(crate) use runtime::type_names;
+
+#[doc(no_inline)]
+pub use binding::{Binding, FromReturnRegister};
+#[doc(no_inline)]
+pub use bindings::{BoundAssembly, Object};
+#[doc(no_inline)]
+pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
+#[doc(no_inline)]
+pub use caught_exception::{CaughtException, HandleCallOutcome};
+#[cfg(feature = "coreclr")]
+pub use coreclr::{find_dotnet_root, CoreClrOptions};
+#[doc(no_inline)]
 pub use dispatch::{DispatchError, MainThreadQueue, Stall};
 pub use error::{Error, Result};
-pub use gc::{gc_mode, gc_safe_region};
 #[doc(no_inline)]
 pub use handle_call::{
     HandleCallArgument, HandleCallArgumentKind, HandleCallResult, HandleCallResultKind,
@@ -190,25 +197,17 @@ pub use managed_method::{CallTarget, ManagedMethodName};
 pub use math::{Vector2, Vector2I, Vector3};
 #[doc(no_inline)]
 pub use memory::Field;
+#[cfg(feature = "mono")]
+pub use mono::MonoOptions;
 #[doc(no_inline)]
 pub use object_handle::{
     free_handles_on, free_pending_handles, ObjectHandle, PinnedObjectHandle, SharedObjectHandle,
 };
-pub use objects::{memory, object_handle};
 #[doc(no_inline)]
 pub use original_call::{
     HookedType, OriginalArgument, OriginalCall, OriginalOutcome, OriginalResult,
 };
-#[cfg(any(feature = "coreclr", feature = "mono", test))]
-pub(crate) use runtime::backend;
-#[cfg(any(feature = "coreclr", feature = "mono"))]
-pub(crate) use runtime::type_names;
 pub use runtime::{runtime, set_runtime, Backend, Runtime};
-
-#[cfg(feature = "coreclr")]
-pub use coreclr::{find_dotnet_root, CoreClrOptions};
-#[cfg(feature = "mono")]
-pub use mono::MonoOptions;
 
 /// The README, so its examples are compiled as doctests.
 #[cfg(doctest)]

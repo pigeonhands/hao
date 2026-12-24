@@ -1,5 +1,5 @@
 //! Calls with handles in any argument position, through a helper generated
-//! for each shape of call (see [`crate::loader::handle_call_helper`]).
+//! for each shape of call (see [`crate::coreclr::loader::handle_call_helper`]).
 
 use std::{
     collections::HashMap,
@@ -11,13 +11,13 @@ use super::{
     read_cotask_utf16, CoreClr, Thrown,
 };
 use crate::caught_exception::{RawCaughtException, RawHandleCallOutcome};
+use crate::coreclr::loader::handle_call_helper::{
+    assembly, assembly_name, COOPERATIVE_HELPER, HELPER_TYPE, PREEMPTIVE_HELPER,
+};
 use crate::error::{Error, Result};
 use crate::handle_call::{
     HandleCallArgument, HandleCallArgumentKind, HandleCallResultKind, RawHandleCallResult,
     MAX_HANDLE_CALL_ARGUMENTS,
-};
-use crate::loader::handle_call_helper::{
-    assembly, assembly_name, COOPERATIVE_HELPER, HELPER_TYPE, PREEMPTIVE_HELPER,
 };
 
 /// A helper for a shape that returns something: `target`, the argument

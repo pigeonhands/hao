@@ -1,14 +1,14 @@
 //! What a handle's object holds, through the loader's object helpers (see
-//! [`crate::loader::object_helpers`]): a reference field read and written,
+//! [`crate::coreclr::loader::object_helpers`]): a reference field read and written,
 //! two handles compared and an enumerable's elements rooted.
 
 use std::ffi::c_void;
 
 use super::{free_cotask, CoreClr, LOADER_ASSEMBLY};
-use crate::error::{Error, Result};
-use crate::loader::object_helpers::{
+use crate::coreclr::loader::object_helpers::{
     ENUMERATE_HANDLES, READ_OBJECT_FIELD, SAME_OBJECT, WRITE_OBJECT_FIELD,
 };
+use crate::error::{Error, Result};
 
 /// The JIT entry points of the loader's object helpers.
 pub(super) struct ObjectHelperEntries {

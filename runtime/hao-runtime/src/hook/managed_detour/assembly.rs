@@ -50,8 +50,8 @@ use hao::prelude::*;
 
 use super::passed::{HookedSignature, Passed};
 use super::struct_copy::TypeCopies;
+use crate::coreclr::loader::HelperImports;
 use crate::error::{Error, Result};
-use crate::loader::HelperImports;
 
 pub(super) const CLASS: &str = "Hao.HookDetour";
 pub(super) const DETOUR: &str = "Detour";
