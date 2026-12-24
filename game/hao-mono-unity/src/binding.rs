@@ -28,7 +28,7 @@
 //!     /// # Safety
 //!     /// `transform` is the address of a live `UnityEngine.Transform`.
 //!     pub unsafe fn get_position(rt: &Runtime, transform: usize) -> Result<Vector3> {
-//!         TRANSFORM_GET_POSITION.call_vector3(rt, transform as u64)
+//!         TRANSFORM_GET_POSITION.call_f32x3(rt, transform as u64).map(Vector3::from)
 //!     }
 //! }
 //! ```

@@ -22,12 +22,14 @@ crate::binding::binding_class! {
 
 /// Position relative to the parent.
 pub fn get_position(rt: &Runtime, instance: usize) -> Result<Vector3> {
-    GET_POSITION.call_vector3(rt, instance as u64)
+    GET_POSITION
+        .call_f32x3(rt, instance as u64)
+        .map(Vector3::from)
 }
 
 /// Set the position relative to the parent.
 pub fn set_position(rt: &Runtime, instance: usize, pos: Vector3) -> Result<()> {
-    SET_POSITION.call_with_vector3(rt, instance as u64, pos)
+    SET_POSITION.call_with_f32x3(rt, instance as u64, pos.into())
 }
 
 /// Whether the node is set visible (its own flag, ignoring parents).

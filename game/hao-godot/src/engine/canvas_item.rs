@@ -49,10 +49,14 @@ pub fn is_visible_in_tree(rt: &Runtime, instance: usize) -> Result<bool> {
 
 /// The mouse position in this item's **world** (global canvas) coordinates.
 pub fn get_global_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_GLOBAL_MOUSE_POSITION.call_vector2(rt, instance as u64)
+    GET_GLOBAL_MOUSE_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// The mouse position in this item's **local** coordinates.
 pub fn get_local_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_LOCAL_MOUSE_POSITION.call_vector2(rt, instance as u64)
+    GET_LOCAL_MOUSE_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }

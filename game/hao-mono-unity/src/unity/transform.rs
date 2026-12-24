@@ -36,22 +36,26 @@ impl Transform {
 
     /// The object's world-space position.
     pub fn position(&self, rt: &Runtime) -> Result<Vector3> {
-        GET_POSITION.call_vector3(rt, self.0 as u64)
+        GET_POSITION
+            .call_f32x3(rt, self.0 as u64)
+            .map(Vector3::from)
     }
 
     /// Set the object's world-space position.
     pub fn set_position(&self, rt: &Runtime, position: Vector3) -> Result<()> {
-        SET_POSITION.call_with_vector3(rt, self.0 as u64, position)
+        SET_POSITION.call_with_f32x3(rt, self.0 as u64, position.into())
     }
 
     /// The object's scale relative to its parent.
     pub fn local_scale(&self, rt: &Runtime) -> Result<Vector3> {
-        GET_LOCAL_SCALE.call_vector3(rt, self.0 as u64)
+        GET_LOCAL_SCALE
+            .call_f32x3(rt, self.0 as u64)
+            .map(Vector3::from)
     }
 
     /// Set the object's scale relative to its parent.
     pub fn set_local_scale(&self, rt: &Runtime, scale: Vector3) -> Result<()> {
-        SET_LOCAL_SCALE.call_with_vector3(rt, self.0 as u64, scale)
+        SET_LOCAL_SCALE.call_with_f32x3(rt, self.0 as u64, scale.into())
     }
 
     /// The parent transform, or a null [`Transform`] (address 0) at the root.

@@ -29,20 +29,22 @@ pub fn is_current(rt: &Runtime, instance: usize) -> Result<bool> {
 
 /// Zoom factor per axis; larger values zoom in.
 pub fn get_zoom(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_ZOOM.call_vector2(rt, instance as u64)
+    GET_ZOOM.call_f32x2(rt, instance as u64).map(Vector2::from)
 }
 
 /// Set the zoom factor per axis.
 pub fn set_zoom(rt: &Runtime, instance: usize, zoom: Vector2) -> Result<()> {
-    SET_ZOOM.call_with_vector2(rt, instance as u64, zoom)
+    SET_ZOOM.call_with_f32x2(rt, instance as u64, zoom.into())
 }
 
 /// Camera offset from its position.
 pub fn get_offset(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_OFFSET.call_vector2(rt, instance as u64)
+    GET_OFFSET
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// Set the camera offset from its position.
 pub fn set_offset(rt: &Runtime, instance: usize, offset: Vector2) -> Result<()> {
-    SET_OFFSET.call_with_vector2(rt, instance as u64, offset)
+    SET_OFFSET.call_with_f32x2(rt, instance as u64, offset.into())
 }

@@ -28,9 +28,9 @@
 //!   a typed scalar (`i64`, `bool`, a raw pointer, …); [`call_ptr`](Binding::call_ptr)
 //!   is the pointer-returning special case.
 //! - [`call_f32`](Binding::call_f32), [`call_f64`](Binding::call_f64),
-//!   [`call_vector2`](Binding::call_vector2),
-//!   [`call_vector3`](Binding::call_vector3) and the `call_with_*` calls
-//!   handle `float`, `double`, `Vector2` and `Vector3`, which travel in
+//!   [`call_f32x2`](Binding::call_f32x2),
+//!   [`call_f32x3`](Binding::call_f32x3) and the `call_with_*` calls
+//!   handle `float`, `double` and structs of two or three `float`s, which travel in
 //!   vector registers. Using an integer call for these reads or passes the
 //!   wrong register.
 //!
@@ -73,7 +73,6 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use crate::math::{Vector2, Vector3};
 use crate::{Error, InvokeArg, MethodHandle, Result, Runtime};
 
 /// One managed method, found by type, name and parameter count the first time
@@ -364,7 +363,7 @@ impl Binding {
         rt.call_returning_f32x4(self.entry(rt)?, args)
     }
 
-    // --- float / double / Vector2 / Vector3 calls -------------------------
+    // --- float / double / small float struct calls --------------------------
     //
     // `call1` and friends pass every argument in an integer register and read
     // the result from `rax`, which is only right for integers, bools, enums and
@@ -385,15 +384,15 @@ impl Binding {
     }
 
     /// Call an instance method that takes no parameters and returns a
-    /// `Vector2`, such as `Node2D.get_Position`.
-    pub fn call_vector2(&self, rt: &Runtime, instance: u64) -> Result<Vector2> {
-        rt.call_returning_vector2(self.entry(rt)?, instance)
+    /// struct of two `float`s, such as `Node2D.get_Position`.
+    pub fn call_f32x2(&self, rt: &Runtime, instance: u64) -> Result<[f32; 2]> {
+        rt.call_returning_f32x2(self.entry(rt)?, instance)
     }
 
     /// Call an instance method that takes no parameters and returns a
-    /// `Vector3`, such as `Node3D.get_Position` or `Transform.get_position`.
-    pub fn call_vector3(&self, rt: &Runtime, instance: u64) -> Result<Vector3> {
-        rt.call_returning_vector3(self.entry(rt)?, instance)
+    /// struct of three `float`s, such as `Node3D.get_Position` or `Transform.get_position`.
+    pub fn call_f32x3(&self, rt: &Runtime, instance: u64) -> Result<[f32; 3]> {
+        rt.call_returning_f32x3(self.entry(rt)?, instance)
     }
 
     /// Call an instance method that takes one `float` (`f32`) and returns
@@ -408,16 +407,16 @@ impl Binding {
         rt.call_with_f64(self.entry(rt)?, instance, value)
     }
 
-    /// Call an instance method that takes one `Vector2` and returns nothing,
+    /// Call an instance method that takes one struct of two `float`s and returns nothing,
     /// such as `Node2D.set_Position`.
-    pub fn call_with_vector2(&self, rt: &Runtime, instance: u64, value: Vector2) -> Result<()> {
-        rt.call_with_vector2(self.entry(rt)?, instance, value)
+    pub fn call_with_f32x2(&self, rt: &Runtime, instance: u64, value: [f32; 2]) -> Result<()> {
+        rt.call_with_f32x2(self.entry(rt)?, instance, value)
     }
 
-    /// Call an instance method that takes one `Vector3` and returns nothing,
+    /// Call an instance method that takes one struct of three `float`s and returns nothing,
     /// such as `Node3D.set_Position` or `Transform.set_position`.
-    pub fn call_with_vector3(&self, rt: &Runtime, instance: u64, value: Vector3) -> Result<()> {
-        rt.call_with_vector3(self.entry(rt)?, instance, value)
+    pub fn call_with_f32x3(&self, rt: &Runtime, instance: u64, value: [f32; 3]) -> Result<()> {
+        rt.call_with_f32x3(self.entry(rt)?, instance, value)
     }
 }
 

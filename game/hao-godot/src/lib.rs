@@ -59,6 +59,7 @@ pub mod binding;
 pub mod dispatch;
 pub mod engine;
 pub mod lifecycle;
+pub mod math;
 pub mod objects;
 
 #[cfg(feature = "reflect")]
@@ -66,9 +67,9 @@ pub mod reflect;
 
 pub use engine::image::TextureRgba;
 pub use hao_runtime::attach::{on_clr_init, ClrHost};
-pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
-pub use hao_runtime::{math, runtime, set_runtime, Runtime};
+pub use hao_runtime::{runtime, set_runtime, Runtime};
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
+pub use math::{Vector2, Vector2I, Vector3};
 pub use objects::{Node, SceneTree, Texture2D};
 
 /// Allocates a console (on platforms that need one) and installs a `tracing`

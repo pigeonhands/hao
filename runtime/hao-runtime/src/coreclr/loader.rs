@@ -464,8 +464,8 @@ fn add_assembly_load_watch(
 }
 
 /// `public struct Hao.<name> { public float F0, F1, …; }`: a value type with
-/// `count` float fields, laid out (and so passed) like `Vector2`/`Vector3`/a
-/// 4×f32 struct.
+/// `count` float fields, laid out (and so passed) like any managed
+/// struct of that many `float`s.
 fn float_struct(module: &mut Module, name: &str, count: usize) -> hao::error::Result<TypeDefOrRef> {
     let value_type = module.corlib_type(SystemType::ValueType)?;
     let ty = module.add_type(TypeDef::new(

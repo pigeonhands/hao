@@ -41,11 +41,12 @@
 
 pub mod binding;
 pub mod field;
+pub mod math;
 pub mod unity;
 
 pub use field::FieldOf;
-pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
 pub use hao_runtime::{runtime, set_runtime, Runtime};
+pub use math::{Vector2, Vector3};
 pub use unity::UnityType;
 
 /// The README, so its examples are compiled as doctests.

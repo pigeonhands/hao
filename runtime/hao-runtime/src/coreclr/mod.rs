@@ -39,7 +39,6 @@ pub(crate) use invoke::describe_thrown;
 use method_cache::MethodCache;
 
 use crate::error::{Error, Result};
-use crate::math::{Vector2, Vector3};
 
 /// A `char_t`, the character type the hosting APIs take. Wide on Windows.
 #[cfg(windows)]
@@ -158,12 +157,12 @@ struct Loader {
     invoke_on_handle_returning_string: InvokeIntegers<usize>,
     invoke_f32: InvokeIntegers<f32>,
     invoke_f32x4: InvokeIntegers<[f32; 4]>,
-    invoke_f32x2: InvokeOnThis<Vector2>,
-    invoke_f32x3: InvokeOnThis<Vector3>,
+    invoke_f32x2: InvokeOnThis<[f32; 2]>,
+    invoke_f32x3: InvokeOnThis<[f32; 3]>,
     invoke_with_f32: InvokeWith<f32>,
     invoke_with_f64: InvokeWith<f64>,
-    invoke_with_f32x2: InvokeWith<*const Vector2>,
-    invoke_with_f32x3: InvokeWith<*const Vector3>,
+    invoke_with_f32x2: InvokeWith<*const [f32; 2]>,
+    invoke_with_f32x3: InvokeWith<*const [f32; 3]>,
     get_type_names: GetTypeNames,
     get_method_names: GetMethodNames,
     suppress_gc: SuppressGC,

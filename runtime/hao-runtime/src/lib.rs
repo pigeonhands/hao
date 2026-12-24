@@ -113,7 +113,7 @@
 //! [`set_runtime`] keeps the attached runtime for the rest of the mod,
 //! [`hook`] and [`rewrite`] change what the game's methods do, [`memory`] reads
 //! object fields by address, and [`dispatch`] carries work to the engine's main
-//! thread. `dispatch`, `memory` and [`math`] need no backend feature.
+//! thread. `dispatch` and `memory` need no backend feature.
 //!
 //! ```no_run
 //! // In the mod's entry point, which runs before the game starts .NET.
@@ -137,7 +137,6 @@ mod gc;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 mod in_game;
-pub mod math;
 mod method_bindings;
 #[cfg(feature = "mono")]
 mod mono;
@@ -194,7 +193,6 @@ pub use hook::{HookCallback, KeptCode, MethodHook, Original};
 pub use invoke::{InvokeArg, MethodHandle};
 #[doc(no_inline)]
 pub use managed_method::{CallTarget, ManagedMethodName};
-pub use math::{Vector2, Vector2I, Vector3};
 #[doc(no_inline)]
 pub use memory::Field;
 #[cfg(feature = "mono")]

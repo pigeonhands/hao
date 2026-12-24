@@ -668,7 +668,6 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | [`caught_exception`](https://docs.rs/hao-runtime/latest/hao_runtime/caught_exception/index.html) | calls that keep what the method threw as an object, and throwing it again from a detour |
 | [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
 | [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
-| [`math`](https://docs.rs/hao-runtime/latest/hao_runtime/math/index.html) | `Vector2`, `Vector2I` and `Vector3` |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
 | [`gc_safe_region`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_safe_region/index.html) | the thread states of both runtimes, and `in_gc_safe_region` for waits in native code that managed code entered |
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
@@ -686,7 +685,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | `hao` | (with `coreclr`) | `Runtime::load_module` for modules built or edited with hao |
 | `reflect` | | facet reflection roots, as in [hao](../../core/hao#reflection) |
 
-With no backend feature the crate still builds: `dispatch`, `memory`, `math` and the error types
+With no backend feature the crate still builds: `dispatch`, `memory` and the error types
 are there, and a `Runtime` can't be made.
 
 ## Backend support

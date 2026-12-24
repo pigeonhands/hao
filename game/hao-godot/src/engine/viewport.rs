@@ -19,7 +19,9 @@ crate::binding::binding_class! {
 
 /// The mouse position in this viewport's (window) coordinates.
 pub fn get_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_MOUSE_POSITION.call_vector2(rt, instance as u64)
+    GET_MOUSE_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// The viewport's active `Camera2D`, or null.

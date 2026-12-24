@@ -22,12 +22,14 @@ crate::binding::binding_class! {
 
 /// Position relative to the parent.
 pub fn get_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_POSITION.call_vector2(rt, instance as u64)
+    GET_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// Set the position relative to the parent.
 pub fn set_position(rt: &Runtime, instance: usize, pos: Vector2) -> Result<()> {
-    SET_POSITION.call_with_vector2(rt, instance as u64, pos)
+    SET_POSITION.call_with_f32x2(rt, instance as u64, pos.into())
 }
 
 /// Rotation relative to the parent, in radians.
@@ -42,10 +44,12 @@ pub fn set_rotation(rt: &Runtime, instance: usize, radians: f32) -> Result<()> {
 
 /// Position in the canvas.
 pub fn get_global_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_GLOBAL_POSITION.call_vector2(rt, instance as u64)
+    GET_GLOBAL_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// Set the position in the canvas.
 pub fn set_global_position(rt: &Runtime, instance: usize, pos: Vector2) -> Result<()> {
-    SET_GLOBAL_POSITION.call_with_vector2(rt, instance as u64, pos)
+    SET_GLOBAL_POSITION.call_with_f32x2(rt, instance as u64, pos.into())
 }

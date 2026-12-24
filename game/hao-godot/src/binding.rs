@@ -53,11 +53,11 @@
 //!     }
 //!
 //!     pub fn get_position(rt: &Runtime, node: usize) -> Result<Vector2> {
-//!         GET_POSITION.call_vector2(rt, node as u64)
+//!         GET_POSITION.call_f32x2(rt, node as u64).map(Vector2::from)
 //!     }
 //!
 //!     pub fn set_position(rt: &Runtime, node: usize, pos: Vector2) -> Result<()> {
-//!         SET_POSITION.call_with_vector2(rt, node as u64, pos)
+//!         SET_POSITION.call_with_f32x2(rt, node as u64, pos.into())
 //!     }
 //!
 //!     pub fn get_health(rt: &Runtime, instance: usize) -> Result<f32> {

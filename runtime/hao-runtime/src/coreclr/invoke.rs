@@ -4,7 +4,6 @@ use super::{
     read_cotask_utf16, CooperativeHelpers, CoreClr, InvokeIntegers, Loader, Thrown, LOADER_ASSEMBLY,
 };
 use crate::error::{Error, Result};
-use crate::math::{Vector2, Vector3};
 
 impl CoreClr {
     /// Calls the managed method at `ptr` with up to six integer arguments
@@ -270,10 +269,10 @@ impl CoreClr {
     }
 
     /// Calls the parameterless instance method at `ptr` on `this`, returning a
-    /// `Vector2`.
-    pub fn invoke_vector2(&self, ptr: usize, this: u64) -> Result<Vector2> {
+    /// struct of two `float`s.
+    pub fn invoke_f32x2(&self, ptr: usize, this: u64) -> Result<[f32; 2]> {
         let helper = self.loader()?.invoke_f32x2;
-        let mut result = Vector2::default();
+        let mut result = [0.0; 2];
         let mut thrown = std::ptr::null_mut();
         check_invoke(
             unsafe { helper(ptr, this, &mut result, &mut thrown) },
@@ -283,10 +282,10 @@ impl CoreClr {
     }
 
     /// Calls the parameterless instance method at `ptr` on `this`, returning a
-    /// `Vector3`.
-    pub fn invoke_vector3(&self, ptr: usize, this: u64) -> Result<Vector3> {
+    /// struct of three `float`s.
+    pub fn invoke_f32x3(&self, ptr: usize, this: u64) -> Result<[f32; 3]> {
         let helper = self.loader()?.invoke_f32x3;
-        let mut result = Vector3::default();
+        let mut result = [0.0; 3];
         let mut thrown = std::ptr::null_mut();
         check_invoke(
             unsafe { helper(ptr, this, &mut result, &mut thrown) },
@@ -309,15 +308,15 @@ impl CoreClr {
         check_invoke(unsafe { helper(ptr, this, value, &mut thrown) }, thrown)
     }
 
-    /// Calls the instance method at `ptr` on `this` with one `Vector2`.
-    pub fn invoke_with_vector2(&self, ptr: usize, this: u64, value: Vector2) -> Result<()> {
+    /// Calls the instance method at `ptr` on `this` with one struct of two `float`s.
+    pub fn invoke_with_f32x2(&self, ptr: usize, this: u64, value: [f32; 2]) -> Result<()> {
         let helper = self.loader()?.invoke_with_f32x2;
         let mut thrown = std::ptr::null_mut();
         check_invoke(unsafe { helper(ptr, this, &value, &mut thrown) }, thrown)
     }
 
-    /// Calls the instance method at `ptr` on `this` with one `Vector3`.
-    pub fn invoke_with_vector3(&self, ptr: usize, this: u64, value: Vector3) -> Result<()> {
+    /// Calls the instance method at `ptr` on `this` with one struct of three `float`s.
+    pub fn invoke_with_f32x3(&self, ptr: usize, this: u64, value: [f32; 3]) -> Result<()> {
         let helper = self.loader()?.invoke_with_f32x3;
         let mut thrown = std::ptr::null_mut();
         check_invoke(unsafe { helper(ptr, this, &value, &mut thrown) }, thrown)

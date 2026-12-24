@@ -11,6 +11,7 @@ readme = "README.md"
 keywords = ["godot", "dotnet", "coreclr", "modding", "hooking"]
 
 [dependencies]
+facet = { workspace = true, optional = true }
 hao = { version = "0.0.25", path = "../../core/hao" }
 hao-macros = { version = "0.0.3", path = "../../core/hao-macros" }
 hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime" }
@@ -52,7 +53,7 @@ required-features = ["logging"]
 default = ["logging"]
 # `init_logging`, which installs a `tracing` subscriber.
 logging = ["dep:tracing-subscriber"]
-reflect = ["hao-runtime/reflect"]
+reflect = ["dep:facet", "hao-runtime/reflect"]
 
 [package.metadata.docs.rs]
 all-features = true

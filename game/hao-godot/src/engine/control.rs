@@ -1,7 +1,9 @@
 //! `Godot.Control` — UI position (local and global), size, visibility, focus,
 //! and tooltip text.
 
-use hao_runtime::{math::Vector2, Result, Runtime};
+use hao_runtime::{Result, Runtime};
+
+use crate::math::Vector2;
 
 use super::GodotType;
 
@@ -26,12 +28,14 @@ crate::binding::binding_class! {
 /// The control's top-left in the viewport's coordinate space (pixels,
 /// top-left origin) — where the overlay should place something tracking it.
 pub fn get_global_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_GLOBAL_POSITION.call_vector2(rt, instance as u64)
+    GET_GLOBAL_POSITION
+        .call_f32x2(rt, instance as u64)
+        .map(Vector2::from)
 }
 
 /// The control's size (width, height), in pixels before any scale.
 pub fn get_size(rt: &Runtime, instance: usize) -> Result<Vector2> {
-    GET_SIZE.call_vector2(rt, instance as u64)
+    GET_SIZE.call_f32x2(rt, instance as u64).map(Vector2::from)
 }
 
 /// The control's tooltip text — the game's own label for the control —

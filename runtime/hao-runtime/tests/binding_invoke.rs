@@ -17,7 +17,7 @@ use hao::{
     },
     Module,
 };
-use hao_runtime::{Binding, Error, Runtime, Vector2, Vector3};
+use hao_runtime::{Binding, Error, Runtime};
 
 const ASSEMBLY: &str = "InvokeShapes";
 const TYPE: &str = "InvokeShapes.Calc";
@@ -235,12 +235,12 @@ fn every_call_shape_round_trips_through_the_invoke_helpers() {
     assert_eq!(binding!("GetF64", 2).call_f64(rt, &[1, 2]).unwrap(), 3.5);
     assert_eq!(binding!("GetF32", 0).call_f32(rt, 0).unwrap(), 1.5);
     assert_eq!(
-        binding!("GetVec2", 0).call_vector2(rt, 0).unwrap(),
-        Vector2::new(1.5, -2.25)
+        binding!("GetVec2", 0).call_f32x2(rt, 0).unwrap(),
+        [1.5, -2.25]
     );
     assert_eq!(
-        binding!("GetVec3", 0).call_vector3(rt, 0).unwrap(),
-        Vector3::new(1.5, -2.25, 3.125)
+        binding!("GetVec3", 0).call_f32x3(rt, 0).unwrap(),
+        [1.5, -2.25, 3.125]
     );
     assert_eq!(
         binding!("GetVec4", 1).call_f32x4(rt, &[7]).unwrap(),
@@ -253,11 +253,11 @@ fn every_call_shape_round_trips_through_the_invoke_helpers() {
     binding!("SetF64", 1).call_with_f64(rt, 0, -1.25).unwrap();
     assert_eq!(seen.call_f64(rt, &[]).unwrap(), -1.25);
     binding!("SetVec2", 1)
-        .call_with_vector2(rt, 0, Vector2::new(4.0, 5.0))
+        .call_with_f32x2(rt, 0, [4.0, 5.0])
         .unwrap();
     assert_eq!(seen.call_f64(rt, &[]).unwrap(), 45.0);
     binding!("SetVec3", 1)
-        .call_with_vector3(rt, 0, Vector3::new(1.0, 2.0, 3.0))
+        .call_with_f32x3(rt, 0, [1.0, 2.0, 3.0])
         .unwrap();
     assert_eq!(seen.call_f64(rt, &[]).unwrap(), 123.0);
 }

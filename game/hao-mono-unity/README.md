@@ -27,7 +27,7 @@ running Mono runtime (`Runtime::mono_attach`) and stores it with `set_runtime`
   name, resolves its byte offset once (`Runtime::field_offset`, Mono's
   `mono_field_get_offset`) and caches it; `FieldOf::bind` then gives a typed
   `Field<T>` over the object
-- value types `Vector2`, `Vector2I` and `Vector3`, re-exported from `hao-runtime`
+- value types `Vector2` and `Vector3`, laid out as Unity's
 
 There is no build-time dependency on any Unity assembly: every method and field is
 resolved at runtime once the game is running, and each method is resolved by name
