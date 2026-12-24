@@ -13,11 +13,11 @@ repository = "https://github.com/pigeonhands/hao"
 [workspace.dependencies]
 facet = "0.50.0-rc.7"
 flate2 = "1"
-hooking = "0.9"
+hooking = "0.10"
 libc = "0.2.191"
 # Members that want the call-stub generator ask for `default-features = true`.
-native = { version = "0.1.1", default-features = false }
-pewter = "0.0.14"
+native = { version = "0.2.0", default-features = false }
+pewter = "0.0.15"
 proc-macro2 = "1"
 quote = "1"
 rsa = "0.10"

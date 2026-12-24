@@ -113,7 +113,7 @@ read:
 
 ```toml
 [dev-dependencies]
-hao-il2cpp = { version = "0.0.20", features = ["test-fixtures"] }
+hao-il2cpp = { version = "0.0.21", features = ["test-fixtures"] }
 ```
 
 ```rust

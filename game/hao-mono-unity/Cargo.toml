@@ -1,7 +1,7 @@
 [package]
 name = "hao-mono-unity"
 authors.workspace = true
-version = "0.0.2"
+version = "0.0.3"
 edition.workspace = true
 description = "Typed bindings to a Mono (Unity) game's runtime for native mods"
 documentation = "https://docs.rs/hao-mono-unity"
@@ -22,5 +22,5 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-hao = { version = "0.0.25", path = "../../core/hao" }
-hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime", default-features = false, features = ["mono"] }
+hao = { version = "0.0.26", path = "../../core/hao" }
+hao-runtime = { version = "0.0.23", path = "../../runtime/hao-runtime", default-features = false, features = ["mono"] }

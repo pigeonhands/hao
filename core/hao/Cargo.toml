@@ -4,7 +4,7 @@ authors.workspace = true
 categories = ["parsing"]
 keywords = ["dotnet", "managed", "csharp", "netcore",  "dnlib"]
 
-version = "0.0.25"
+version = "0.0.26"
 edition.workspace = true
 description = "Read, edit, create and write .net assemblies"
 license.workspace = true
@@ -15,7 +15,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-hao-macros = { version = "0.0.3", path = "../hao-macros" }
+hao-macros = { version = "0.0.4", path = "../hao-macros" }
 thiserror.workspace = true
 pewter.workspace = true
 strum = { version = "0.28", features = ["derive"] }

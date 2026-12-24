@@ -1,7 +1,7 @@
 [package]
 name = "hao-deob"
 authors.workspace = true
-version = "0.0.5"
+version = "0.0.6"
 edition.workspace = true
 description = "A static .NET deobfuscator built on hao: reads a Module, applies deobfuscation, returns a cleaned Module"
 license.workspace = true
@@ -11,8 +11,8 @@ readme = "README.md"
 keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 
 [dependencies]
-hao = { version = "0.0.25", path = "../../core/hao" }
-hao-vm = { version = "0.0.5", path = "../hao-vm" }
+hao = { version = "0.0.26", path = "../../core/hao" }
+hao-vm = { version = "0.0.6", path = "../hao-vm" }
 flate2.workspace = true
 thiserror.workspace = true
 facet = { workspace = true, optional = true }
@@ -27,7 +27,7 @@ hao = { path = "../../core/hao", features = ["testing"] }
 # obfuscated sample assemblies to deobfuscate. The hao-deob library itself does
 # NOT depend on hao-obf — it reverse-engineers the formats it reverses (the VM
 # ISA in `engine::vm::isa`), so the two crates stay independent adversaries.
-hao-obf = { version = "0.0.5", path = "../hao-obf" }
+hao-obf = { version = "0.0.6", path = "../hao-obf" }
 
 [package.metadata.docs.rs]
 all-features = true

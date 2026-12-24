@@ -1,7 +1,7 @@
 [package]
 name = "hao-vm"
 authors.workspace = true
-version = "0.0.5"
+version = "0.0.6"
 edition.workspace = true
 description = "Runs .NET method bodies without a runtime, built on hao: a bounded IL interpreter for constant folding, decoders and IL analysis"
 license.workspace = true
@@ -34,7 +34,7 @@ native = ["dep:native"]
 reflect = ["dep:facet", "hao/reflect"]
 
 [dependencies]
-hao = { version = "0.0.25", path = "../../core/hao" }
+hao = { version = "0.0.26", path = "../../core/hao" }
 facet = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
@@ -45,7 +45,7 @@ rust_decimal = { version = "1.43.0", default-features = false, features = ["std"
 
 [dev-dependencies]
 hao = { path = "../../core/hao", features = ["testing"] }
-hao-obf = { version = "0.0.5", path = "../hao-obf" }
+hao-obf = { version = "0.0.6", path = "../hao-obf" }
 
 # Built only when the `native` feature is on (it calls a real native library).
 [[example]]
