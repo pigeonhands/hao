@@ -93,15 +93,19 @@ fn main() -> hao_runtime::Result<()> {
 
     let mut module = Module::from_bytes(&bytes).expect("a valid assembly");
 
-    // Halve all damage: `amount /= 2;` at the start of TakeDamage.
+    // Halve all damage: `amount /= 2;` at the start of TakeDamage. The IL macro
+    // reads the method's own `amount` argument (arg 1, after `this`); it goes in
+    // through `insert_with` rather than `prefix`, which would drop any locals.
     let take_damage = module.find_method("Game.Player", "TakeDamage").unwrap();
     take_damage.edit_body(|body| {
-        body.prefix(
-            Emitter::build(|e| {
-                e.ldarg(1).ldc_i4(2).op(OpCode::Div).starg(1);
-            })
-            .instructions,
-        )
+        body.insert_with(0, |e| {
+            hao::il_emit! {
+                emitter: e,
+                this: object,
+                params(amount: i32),
+                body { amount /= 2; },
+            }
+        })
     });
     println!(
         "\npatched TakeDamage:\n{}",

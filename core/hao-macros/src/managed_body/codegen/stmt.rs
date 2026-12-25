@@ -68,10 +68,12 @@ fn emit_stmt(s: &Stmt, flow: Flow, ctx: &LowerCtx) -> TokenStream {
         Stmt::Return(value, span) => {
             let store = value
                 .as_ref()
-                .map(|rhs| emit_bind(s, &Target::Result, rhs, ctx));
-            let jump = flow
-                .return_opcode(*span, ctx)
-                .map(|opcode| quote! { __e.branch(#opcode, __done); });
+                .map(|rhs| emit_bind(s, &Target::Result(*span), rhs, ctx));
+            let jump = flow.return_opcode(*span, ctx).map(|opcode| {
+                // A `return` reaches the epilogue: `il_emit!` emits one only then.
+                ctx.uses_return();
+                quote! { __e.branch(#opcode, __done); }
+            });
             quote! { #store #jump }
         }
         Stmt::Continue(span) => match flow.loop_opcode("continue", *span, ctx) {

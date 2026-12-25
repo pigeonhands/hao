@@ -42,6 +42,9 @@ pub(super) struct Needs {
     pub(super) new_objs: Vec<(Ident, usize)>,
     pub(super) type_of: bool,
     pub(super) init_array: bool,
+    /// Whether a `return` was lowered: `il_emit!` only emits its return epilogue
+    /// (the `ret` that leaves the whole method) when something reaches it.
+    pub(super) has_return: bool,
     /// Where the body first uses a form that needs a module.
     pub(super) first_use: Option<Span>,
     pub(super) errors: Vec<syn::Error>,
@@ -154,6 +157,11 @@ impl LowerCtx {
     /// Records that the form at `span` needs a module to resolve against.
     pub(super) fn needs_module(&self, span: Span) {
         self.needs.borrow_mut().first_use.get_or_insert(span);
+    }
+
+    /// Records that a `return` was lowered (branching to `__done`).
+    pub(super) fn uses_return(&self) {
+        self.needs.borrow_mut().has_return = true;
     }
 
     /// The binding the lowered body reads the name `name` through: its

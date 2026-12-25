@@ -155,6 +155,46 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
     .into()
 }
 
+/// `il_emit!` — the [`managed_body!`] statement language, emitted into an
+/// existing [`Emitter`](hao::dotnet::il::Emitter) instead of building a whole
+/// body. Use it to inject readable IL into a method you are patching, through
+/// [`MethodBody::insert_with`](hao::dotnet::il::MethodBody::insert_with), rather
+/// than hand-writing `Instruction`s.
+///
+/// It takes `emitter: <&mut Emitter expr>,` then the same sections as
+/// `managed_body!` (`module:`, `import`, `types`, `methods`, `this:`, `params`,
+/// `result:`, `body`), with two differences:
+///
+/// - There is no epilogue: the statements emit in place and fall through to
+///   whatever follows. `params`/`this` name the arguments of the method being
+///   patched, read where they appear.
+/// - `result:` is optional (void when omitted). A `return;` / `return <value>;`
+///   leaves the whole method; a value needs a `result: <type>` matching the
+///   method's return type, or it is a compile error. There is no `exception:`
+///   or trailing `catch` — use a `try { .. } catch (..) { .. }` statement.
+///
+/// With a `module:` the expansion is fallible (`hao::error::Result<()>`), like
+/// `managed_body!`; without one it is `()` and cannot use module-needing forms.
+///
+/// ```ignore
+/// // Prepend a guard to `void Take(int amount)`: `if (amount < 0) return;`
+/// body.insert_with(0, |e| hao::il_emit! {
+///     emitter: e,
+///     params(amount: i32),
+///     body {
+///         if amount < const 0 { return; }
+///     },
+/// });
+/// ```
+#[proc_macro]
+pub fn il_emit(input: TokenStream) -> TokenStream {
+    crate_path::expand_with_crate_path(input.into(), |input| {
+        let emit: managed_body::IlEmit = syn::parse2(input)?;
+        Ok(managed_body::expand_il_emit(&emit))
+    })
+    .into()
+}
+
 /// `binding_class!` — declare one managed class's runtime bindings in a single
 /// block, generating a `MethodRegistry` enum (static-analysis / import path) and
 /// a `hao_runtime::binding::Binding` static per method (lazy runtime resolution).

@@ -5,7 +5,7 @@
 
 use quote::quote;
 
-use super::model::ManagedBody;
+use super::model::{IlEmit, ManagedBody};
 
 /// Expand a `managed_body!` token body and return the generated Rust source with
 /// whitespace stripped, so opcode paths match as `OpCode::Add`, `Const::R8` etc.
@@ -848,4 +848,95 @@ fn comparisons_take_literal_operands_at_the_local_width() {
     assert!(s.contains("ldc_i8(5)"), "literal beside an i64: {s}");
     assert!(s.contains("Clt_Un"), "unsigned >= compares unsigned: {s}");
     assert!(s.contains("OpCode::Div") && s.contains("Shr_Un"), "{s}");
+}
+
+/// Expand an `il_emit!` token body, whitespace stripped. The `emitter:` clause
+/// is prepended so tests give only the sections that differ.
+fn expand_il_emit_str(sections: proc_macro2::TokenStream) -> String {
+    let full = quote! { emitter: __target, #sections };
+    let ie: IlEmit = syn::parse2(full).expect("parse il_emit");
+    super::codegen::expand_il_emit(&ie)
+        .to_string()
+        .replace([' ', '\n'], "")
+}
+
+#[test]
+fn il_emit_without_a_return_emits_no_ret() {
+    // A plain fragment falls through: no `__done`/`ret` epilogue, and the
+    // emitter it targets is the one named in `emitter:`.
+    let s = expand_il_emit_str(quote! {
+        params(a: i32),
+        body { a = a + a; },
+    });
+    assert!(s.contains("=__target"), "emits into the given emitter: {s}");
+    assert!(
+        !s.contains(".ret()"),
+        "no automatic ret without a return: {s}"
+    );
+    assert!(!s.contains("Emitter::build"), "no fresh body is built: {s}");
+}
+
+#[test]
+fn il_emit_with_a_return_emits_the_leave_epilogue() {
+    let s = expand_il_emit_str(quote! {
+        params(n: i32),
+        result: i32,
+        body { if n < 0 { return 0; } },
+    });
+    // The epilogue: fall-through branches past the `ret`, a `return` jumps to it.
+    assert!(s.contains("__done"), "a return target is marked: {s}");
+    assert!(
+        s.contains(".ret()"),
+        "the return loads the result and rets: {s}"
+    );
+}
+
+#[test]
+fn il_emit_returning_a_value_without_a_result_type_is_rejected() {
+    let s = expand_il_emit_str(quote! {
+        params(n: i32),
+        body { if n < 0 { return 0; } },
+    });
+    assert!(s.contains("compile_error"), "void result + `return v`: {s}");
+    assert!(s.contains("resulttypeis`()`"), "names the cause: {s}");
+}
+
+#[test]
+fn il_emit_rejects_the_exception_clause() {
+    let s = expand_il_emit_str(quote! {
+        exception: some_type,
+        params(),
+        body { return; },
+    });
+    assert!(s.contains("compile_error"), "exception: is rejected: {s}");
+    assert!(
+        s.contains("trystatement") || s.contains("try{"),
+        "points at try: {s}"
+    );
+}
+
+#[test]
+fn il_emit_import_without_a_module_is_rejected() {
+    let s = expand_il_emit_str(quote! {
+        import { class SystemType::Console { ConsoleMethod::WriteLineStr } }
+        params(),
+        body { Console.WriteLineStr("hi"); },
+    });
+    assert!(s.contains("compile_error"), "import needs a module: {s}");
+    assert!(s.contains("module:<expr>"), "names the fix: {s}");
+}
+
+#[test]
+fn il_emit_with_a_module_is_fallible() {
+    let s = expand_il_emit_str(quote! {
+        module: &mut module,
+        import { class SystemType::Console { ConsoleMethod::WriteLineStr } }
+        params(),
+        body { Console.WriteLineStr("hi"); },
+    });
+    assert!(
+        s.contains("Result<()>"),
+        "module form returns Result<()>: {s}"
+    );
+    assert!(!s.contains("compile_error"), "resolves cleanly: {s}");
 }

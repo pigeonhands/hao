@@ -27,7 +27,7 @@ pub(super) fn emit_bind(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) ->
 fn expected_type(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> Option<Primitive> {
     match target {
         // A `const <expr>` is an `int32`, converted to the result type afterwards.
-        Target::Result => match rhs {
+        Target::Result(_) => match rhs {
             Rhs::Operand(Operand::Const(_)) => None,
             _ => ctx.result.primitive(),
         },
@@ -76,7 +76,15 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
                 quote! { #boxing #arr.store_elem(__e); },
             )
         }
-        Target::Result => {
+        Target::Result(span) => {
+            if matches!(ctx.result, TypeToken::Void) {
+                ctx.error(
+                    *span,
+                    "cannot give a return value: the result type is `()` — add a \
+                     `result: <type>` (and for `il_emit!`, match the patched method's \
+                     return type)",
+                );
+            }
             let conv = if is_literal(rhs) {
                 TokenStream::new()
             } else {

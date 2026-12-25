@@ -57,6 +57,7 @@ mod writer;
 mod written_offsets;
 
 pub use crate::callchain;
+pub use crate::il_emit;
 pub use crate::managed_body;
 pub use analysis::CallArg;
 use body::next_local_index;

@@ -244,6 +244,33 @@ pub use hao_macros::FieldRegistry;
 /// ```
 pub use hao_macros::managed_body;
 
+/// The [`managed_body!`](macro@managed_body) statement language emitted into an
+/// existing [`Emitter`](dotnet::il::Emitter), for injecting readable IL into a
+/// method you are patching (through
+/// [`MethodBody::insert_with`](dotnet::il::MethodBody::insert_with)) instead of
+/// hand-writing `Instruction`s. It takes `emitter: <&mut Emitter>,` then the
+/// same sections, but with no epilogue — the code falls through to what
+/// follows — and an optional `result:`; a `return` leaves the whole method. See
+/// [`dotnet::il::managed_body`](mod@dotnet::il::managed_body) for the shared
+/// grammar.
+///
+/// ```
+/// use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+///
+/// // `int Id(int a) => a;`  →  double the argument first: `a = a + a;`
+/// let mut body = MethodBody {
+///     instructions: vec![Instruction::ldarg(0), Instruction::ret()],
+///     ..Default::default()
+/// };
+/// body.insert_with(0, |e| hao::il_emit! {
+///     emitter: e,
+///     params(a: i32),
+///     body { a = a + a; },
+/// });
+/// assert_eq!(body.instructions.last().unwrap().opcode, OpCode::Ret);
+/// ```
+pub use hao_macros::il_emit;
+
 /// Declares a .NET class in a [`Module`], returning
 /// `Result<`[`Entry`](dotnet::entries::Entry)`<`[`TypeDef`](dotnet::entries::TypeDef)`>>`.
 /// A `static class` holds static methods (abstract + sealed); a plain `class`

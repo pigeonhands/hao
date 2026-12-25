@@ -8,7 +8,7 @@
 //! ```
 
 use hao::dotnet::csharp::WriteCSharp;
-use hao::prelude::well_known::ConsoleMethod;
+use hao::prelude::well_known::{ConsoleMethod, SystemType};
 use hao::prelude::*;
 
 fn main() -> hao::error::Result<()> {
@@ -19,10 +19,6 @@ fn main() -> hao::error::Result<()> {
     };
     let mut module = Module::from_path_no_resolve(&input)?;
 
-    // A common BCL member whose signature is known: one call, no hand-written sig.
-    let write_line =
-        module.import_well_known_method(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))?;
-
     let add = module.find_method("Sample.Calc", "Add").expect("Calc.Add");
     println!("before:\n{}", add.get().body.as_ref().unwrap().csharp());
 
@@ -31,15 +27,19 @@ fn main() -> hao::error::Result<()> {
         let index = body.position(|i| i.opcode == OpCode::Add).unwrap();
         body.instructions[index] = Instruction::simple(OpCode::Mul);
 
-        // Console.WriteLine("Add called") at the start of the method.
-        body.insert(
-            0,
-            [
-                Instruction::ldstr("Add called"),
-                Instruction::call(write_line),
-            ],
-        );
-    });
+        // Console.WriteLine("Add called") at the start of the method, as the IL
+        // macro rather than hand-written instructions: `il_emit!` resolves the
+        // BCL call against the module and splices in through `insert_with`.
+        body.insert_with(0, |e| {
+            hao::il_emit! {
+                emitter: e,
+                module: &mut module,
+                import { class SystemType::Console { ConsoleMethod::WriteLineStr } }
+                body { Console.WriteLineStr("Add called"); },
+            }
+        })
+    })
+    .expect("Calc.Add has a body")?;
     println!("after:\n{}", add.get().body.as_ref().unwrap().csharp());
 
     let main = module.entry_point.clone().expect("entry point");

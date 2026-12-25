@@ -20,10 +20,11 @@ mod decls;
 mod exceptions;
 mod flow;
 mod idents;
+mod il_emit;
 mod preamble;
 mod stmt;
 
-use ctx::LowerCtx;
+use ctx::{LowerCtx, Needs};
 pub(crate) use decls::call_kind;
 use decls::{
     emit_catch, emit_import_aliases, emit_import_decls, emit_imported, emit_method_decls,
@@ -31,6 +32,7 @@ use decls::{
 };
 use flow::Flow;
 pub(crate) use idents::group_method_ident;
+pub(crate) use il_emit::expand_il_emit;
 use preamble::emit_preamble;
 use stmt::emit_stmts;
 
@@ -91,39 +93,14 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     };
 
     let needs = ctx.needs.take();
-    if let Some(first) = needs.errors.first() {
-        let mut combined = first.clone();
-        for e in &needs.errors[1..] {
-            combined.combine(e.clone());
-        }
-        return Err(combined);
+    if let Some(error) = combined_errors(&needs) {
+        return Err(error);
     }
 
     let aliases = emit_import_aliases(&ctx.import_names);
     let Some(module) = &mb.module else {
-        // The first thing that needs a module: an import, a bound type in the
-        // signature, or a form of the body.
-        let import_span = mb.imports.first().map(|import| match import {
-            Import::Type { name, .. } | Import::Method { name, .. } | Import::Bare { name, .. } => {
-                name.span()
-            }
-            Import::Group { type_name, .. } => type_name.span(),
-        });
-        let bound_span = mb
-            .params
-            .iter()
-            .map(|(_, ty)| ty)
-            .chain(mb.this.iter().map(|this| &this.ty))
-            .chain([&mb.result])
-            .find_map(|ty| ty.bind_type())
-            .map(syn::spanned::Spanned::span);
-        if let Some(span) = import_span.or(bound_span).or(needs.first_use) {
-            return Err(syn::Error::new(
-                span,
-                "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access, \
-                 `box`/`as`/`as!`/`is`/`array(..)`/`typeof(..)`/`init_array(..)` and `new(..)` \
-                 require a `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
-            ));
+        if let Some(error) = module_required(mb, &needs) {
+            return Err(error);
         }
         return Ok(quote! {{
             #types
@@ -150,4 +127,45 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
             ::core::result::Result::Ok(#build)
         })()
     }})
+}
+
+/// The recorded errors as one `syn::Error` (several `compile_error!`s), or
+/// `None` when the lowering recorded none. Shared by both macros' expansion.
+fn combined_errors(needs: &Needs) -> Option<syn::Error> {
+    let mut errors = needs.errors.iter();
+    let mut combined = errors.next()?.clone();
+    for error in errors {
+        combined.combine(error.clone());
+    }
+    Some(combined)
+}
+
+/// The error for a body that uses a module-needing form without a `module:`
+/// — pointing at the first such form — or `None` when none is used. Shared by
+/// both macros' expansion (an `il_emit!` without a module is just as limited).
+fn module_required(mb: &ManagedBody, needs: &Needs) -> Option<syn::Error> {
+    // The first thing that needs a module: an import, a bound type in the
+    // signature, or a form of the body.
+    let import_span = mb.imports.first().map(|import| match import {
+        Import::Type { name, .. } | Import::Method { name, .. } | Import::Bare { name, .. } => {
+            name.span()
+        }
+        Import::Group { type_name, .. } => type_name.span(),
+    });
+    let bound_span = mb
+        .params
+        .iter()
+        .map(|(_, ty)| ty)
+        .chain(mb.this.iter().map(|this| &this.ty))
+        .chain([&mb.result])
+        .find_map(|ty| ty.bind_type())
+        .map(syn::spanned::Spanned::span);
+    import_span.or(bound_span).or(needs.first_use).map(|span| {
+        syn::Error::new(
+            span,
+            "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access, \
+             `box`/`as`/`as!`/`is`/`array(..)`/`typeof(..)`/`init_array(..)` and `new(..)` \
+             require a `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
+        )
+    })
 }

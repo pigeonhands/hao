@@ -19,7 +19,7 @@ impl Stmt {
                 | Target::Field { .. }
                 | Target::Static { .. }
                 | Target::Elem { .. }
-                | Target::Result
+                | Target::Result(_)
                 | Target::Discard
                 | Target::Effect => None,
             },

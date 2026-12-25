@@ -81,21 +81,29 @@ fn load_conservatively(bytes: &[u8]) -> hao::error::Result<()> {
 
 ```rust,no_run
 use hao::prelude::*;
-use hao::prelude::well_known::ConsoleMethod;
+use hao::prelude::well_known::{ConsoleMethod, SystemType};
 
 fn main() -> hao::error::Result<()> {
     let mut module = Module::from_path_no_resolve("Sample.dll")?;
 
-    // Import Console.WriteLine(string) by its well-known identity — no assembly,
-    // type or signature to spell out.
-    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
-
     let add = module.find_method("Sample.Calc", "Add").unwrap();
     add.edit_body(|body| {
+        // a + b  ->  a * b: a single opcode swapped in place.
         let index = body.position(|i| i.opcode == OpCode::Add).unwrap();
         body.instructions[index] = Instruction::simple(OpCode::Mul);
-        body.insert(0, [Instruction::ldstr("Add called"), Instruction::call(write_line)]);
-    });
+
+        // Console.WriteLine("Add called") at the start, written as IL with the
+        // macro rather than hand-assembled instructions: `il_emit!` resolves the
+        // call against the module, and `insert_with` splices it in (keeping its
+        // locals, labels and exception ranges).
+        body.insert_with(0, |e| hao::il_emit! {
+            emitter: e,
+            module: &mut module,
+            import { class SystemType::Console { ConsoleMethod::WriteLineStr } }
+            body { Console.WriteLineStr("Add called"); },
+        })
+    })
+    .expect("Calc.Add has a body")?;
 
     module.write_to_path("Sample.patched.dll")?;
     Ok(())
@@ -104,7 +112,11 @@ fn main() -> hao::error::Result<()> {
 
 `import_type`/`import_method`/`import_field` reuse existing references or definitions and add new
 ones when needed. `insert` and `remove` keep branch targets and exception ranges pointing at the
-same instructions. See [`examples/patch_method.rs`](examples/patch_method.rs).
+same instructions; `insert_with` adds the locals, labels and handlers an emitted fragment declares,
+so [`il_emit!`](https://docs.rs/hao/latest/hao/macro.il_emit.html) — the
+[`managed_body!`](https://docs.rs/hao/latest/hao/macro.managed_body.html) statement language aimed
+at an existing body — can inject structured code. See
+[`examples/patch_method.rs`](examples/patch_method.rs).
 
 ## Creating assemblies
 

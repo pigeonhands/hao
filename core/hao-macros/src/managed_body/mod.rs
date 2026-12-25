@@ -53,8 +53,8 @@ mod tests;
 mod typing;
 mod walk;
 
-pub(crate) use codegen::{expand, group_method_ident};
+pub(crate) use codegen::{expand, expand_il_emit, group_method_ident};
 pub(crate) use imports::{import_method, import_type_sig};
-pub(crate) use model::{Import, ManagedBody};
+pub(crate) use model::{IlEmit, Import, ManagedBody};
 // Reused by `dotnet_class!`'s class-level `import {}` (same grammar).
 pub(crate) use parse::{parse_imports, path_to_expr};

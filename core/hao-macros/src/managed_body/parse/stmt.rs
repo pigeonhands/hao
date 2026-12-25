@@ -135,10 +135,10 @@ impl Parse for Stmt {
         }
         // `result = <source>;`
         if input.peek(kw::result) && input.peek2(Token![=]) {
-            input.parse::<kw::result>()?;
+            let result_kw = input.parse::<kw::result>()?;
             input.parse::<Token![=]>()?;
             return Ok(Stmt::Bind {
-                target: Target::Result,
+                target: Target::Result(result_kw.span),
                 rhs: parse_rhs(input, None)?,
             });
         }

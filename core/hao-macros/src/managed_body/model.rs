@@ -283,8 +283,10 @@ pub(crate) enum Target {
     /// type stored into an `[object]` array). The index is boxed to keep
     /// [`Target`] small.
     Elem { arr: Ident, idx: Box<Operand> },
-    /// `result = ..;` — the return slot, converting to the result type.
-    Result,
+    /// `result = ..;` — the return slot, converting to the result type. The
+    /// span is the `result` keyword (or the `return` of `return <value>;`), for
+    /// the error when the result type is `()`.
+    Result(Span),
     /// `_ = ..;` — the value is popped.
     Discard,
     /// `m(args);` / `recv.m(args);` — a call whose result (if any) is not
@@ -427,4 +429,14 @@ pub(crate) struct ManagedBody {
     pub(crate) result_default: Option<LitInt>,
     pub(crate) body: Vec<Stmt>,
     pub(crate) catch: Option<Catch>,
+}
+
+/// A parsed `il_emit!` invocation: the `managed_body!` statement language aimed
+/// at an existing [`Emitter`] rather than a fresh body. `emitter` is the
+/// `&mut Emitter` expression the statements emit into (so no `Emitter::build`
+/// wrapper, no automatic `ret`); `body` is the shared grammar, with `result:`
+/// optional (void when omitted).
+pub(crate) struct IlEmit {
+    pub(crate) emitter: Expr,
+    pub(crate) body: ManagedBody,
 }

@@ -14,7 +14,7 @@ use syn::parse::{ParseStream, Parser};
 use syn::{Attribute, DeriveInput, Meta, Path, Token};
 
 /// The IL macros, which an expansion may invoke in turn.
-const IL_MACROS: [&str; 3] = ["managed_body", "callchain", "dotnet_class"];
+const IL_MACROS: [&str; 4] = ["managed_body", "il_emit", "callchain", "dotnet_class"];
 
 /// Runs `expand` on a macro's input with any leading `crate = <path>,` taken
 /// off, and points the expansion (or the error) at that path.
