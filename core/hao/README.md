@@ -14,6 +14,43 @@ A library for reading, editing and writing .NET assemblies in Rust.
 - Supports compressed (`#~`) and uncompressed (`#-`) metadata; an Edit and Continue delta (a `#JTD`
   stream) is rejected.
 
+## Example
+
+Create an assembly with the [`dotnet_class!`] macro, write it to bytes, then read it back and
+print the method it defines. The `managed { body { .. } }` block is the
+[`managed_body!`](https://docs.rs/hao/latest/hao/macro.managed_body.html) IL language;
+`bind class` finds a type and checks the members it names.
+
+```rust
+use hao::dotnet::csharp::WriteCSharp;
+use hao::prelude::*;
+
+fn main() -> hao::error::Result<()> {
+    let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    hao::dotnet_class! { &mut module =>
+        static class "Demo".MathUtil {
+            fn Sum(n: i32) -> i32 = managed {
+                body {
+                    let acc: i32 = 0;
+                    while n > 0 { acc += n; n -= 1; }
+                    return acc;
+                },
+            };
+        }
+    }?;
+    let bytes = module.write()?; // or module.write_to_path("Demo.dll")
+
+    let mut module = Module::from_bytes(&bytes)?;
+    let math = hao::dotnet_class! { &mut module =>
+        bind class "Demo".MathUtil { fn Sum(n: i32) -> i32; }
+    }?;
+    for method in &math.get().methods {
+        println!("{}", method.csharp());
+    }
+    Ok(())
+}
+```
+
 ## Loading
 
 ```rust,no_run
