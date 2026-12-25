@@ -194,6 +194,7 @@ fn main() -> hao::error::Result<()> {
 `ldc_i8`, `ldc_r4`, `ldc_r8`, `ldstr`, `ldnull`), array-literal helpers (`new_array`,
 `int_array`), structured control flow (`if_else`, `if_then`, `while_loop`) and `call_native`
 for calling a native function pointer. Arguments and locals take their shortest encoding.
+`load_indirect` and `store_indirect` pick the `ldind.*`/`stind.*` (or `ldobj`/`stobj`) for a type.
 `finish` panics on a label that was never marked; `try_finish` returns the error instead.
 
 Exception handling is structured too. `try_catch`, `try_finally`, `try_fault` and `try_filter`

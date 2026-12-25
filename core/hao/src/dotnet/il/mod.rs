@@ -42,6 +42,7 @@ mod disassemble;
 mod emit;
 mod emitter;
 mod format;
+mod indirect;
 mod instruction;
 mod macros;
 pub mod managed_body;
