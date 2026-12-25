@@ -33,6 +33,13 @@ pub enum ExceptionDispatchInfoMethod {
     /// Rethrows an exception, keeping the stack trace it was caught with.
     #[sig(static "Throw" ({ SystemType::Exception }) -> void)]
     Throw,
+    /// Keeps an exception with its stack trace, for [`ThrowCaptured`](Self::ThrowCaptured).
+    #[sig(static "Capture" ({ SystemType::Exception }) -> { SystemRuntimeExceptionServicesType::ExceptionDispatchInfo })]
+    Capture,
+    /// The instance `Throw()`: rethrows what [`Capture`](Self::Capture) kept.
+    /// .NET Framework and Mono have no static [`Throw`](Self::Throw).
+    #[sig(instance "Throw" () -> void)]
+    ThrowCaptured,
 }
 
 /// The constructors every BCL exception type has: `()`, `(string)` and

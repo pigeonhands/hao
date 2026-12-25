@@ -1,4 +1,4 @@
-//! Memory, the GC and native interop: `GC`, `Marshal`, `RuntimeInformation`,
+//! Memory, the GC and native interop: `GC`, `GCHandle`, `Marshal`, `RuntimeInformation`,
 //! `OSPlatform`, `RuntimeHelpers` and `Buffer`.
 
 use super::super::{
@@ -27,12 +27,35 @@ pub enum GcMethod {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeInteropServicesType::GCHandle, member_of = WellKnownMethod::GcHandle)]
+pub enum GcHandleMethod {
+    /// A normal (strong) handle.
+    #[sig(static "Alloc" (object) -> { SystemRuntimeInteropServicesType::GCHandle })]
+    Alloc,
+    /// A handle of the given `GCHandleType`.
+    #[sig(static "Alloc" (object, { SystemRuntimeInteropServicesType::GCHandleType }) -> { SystemRuntimeInteropServicesType::GCHandle })]
+    AllocOfType,
+    #[sig(static "ToIntPtr" ({ SystemRuntimeInteropServicesType::GCHandle }) -> nint)]
+    ToIntPtr,
+    #[sig(static "FromIntPtr" (nint) -> { SystemRuntimeInteropServicesType::GCHandle })]
+    FromIntPtr,
+    #[sig(instance "get_Target" () -> object)]
+    GetTarget,
+    #[sig(instance "Free" () -> void)]
+    Free,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemRuntimeInteropServicesType::Marshal, member_of = WellKnownMethod::Marshal)]
 pub enum MarshalMethod {
     #[sig(static "PtrToStringAuto" (nint) -> string)]
     PtrToStringAuto,
     #[sig(static "StringToCoTaskMemUni" (string) -> nint)]
     StringToCoTaskMemUni,
+    #[sig(static "AllocCoTaskMem" (i32) -> nint)]
+    AllocCoTaskMem,
     #[sig(static "FreeCoTaskMem" (nint) -> void)]
     FreeCoTaskMem,
     #[sig(static "UnsafeAddrOfPinnedArrayElement" ({ SystemType::Array }, i32) -> nint)]

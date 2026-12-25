@@ -125,6 +125,7 @@ well_known_methods_aggregate! {
     Convert(ConvertMethod) on SystemType::Convert,
     Environment(EnvironmentMethod) on SystemType::Environment,
     Gc(GcMethod) on SystemType::GC,
+    GcHandle(GcHandleMethod) on SystemRuntimeInteropServicesType::GCHandle,
     Marshal(MarshalMethod) on SystemRuntimeInteropServicesType::Marshal,
     RuntimeInformation(RuntimeInformationMethod) on SystemRuntimeInteropServicesType::RuntimeInformation,
     OSPlatform(OSPlatformMethod) on SystemRuntimeInteropServicesType::OSPlatform,
