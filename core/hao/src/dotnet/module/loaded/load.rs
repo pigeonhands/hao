@@ -316,6 +316,9 @@ impl Module {
     /// [`AssemblyRef::resolved_module`](crate::dotnet::entries::AssemblyRef::resolved_module)
     /// stays alive on its own, but its references to other dependencies
     /// lapse once this module is dropped.
+    ///
+    /// [`release_dependencies`](Self::release_dependencies) lets go of them
+    /// earlier, and has the next call load everything again.
     pub fn load_dependencies(&self, resolver: &mut impl AssemblyResolver) -> Result<()> {
         let mut reached = self.link_dependencies_returning(resolver)?;
         // Walk the weak links the resolver made while loading, keeping each
@@ -338,6 +341,19 @@ impl Module {
             }
         }
         Ok(())
+    }
+
+    /// Unlinks this module's assembly references and lets go of the modules
+    /// [`load_dependencies`](Self::load_dependencies) kept alive for it, which
+    /// are freed unless something else holds them. Every reference is
+    /// unresolved again, so the next `load_dependencies` asks its resolver for
+    /// each one anew: to pick up a changed file, or another resolver's answer,
+    /// without keeping what the last one loaded.
+    pub fn release_dependencies(&self) {
+        for asm in &self.assembly_refs {
+            asm.get_mut().resolved = None;
+        }
+        crate::sync::write(&self.dependencies.0).clear();
     }
 
     /// Points this module's unresolved assembly references at the modules

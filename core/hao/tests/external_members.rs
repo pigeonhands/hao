@@ -104,3 +104,38 @@ fn a_reference_names_its_assembly_and_whether_that_is_the_base_class_library() {
     ));
     assert!(json.get().is_base_class_library());
 }
+
+#[test]
+fn released_dependencies_are_freed_and_can_be_loaded_again() {
+    let mut game = Module::new("Game", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let engine_ref = game.add_assembly_ref("Engine");
+    let node_ref = game.import_type_from("Engine", "Engine.Node").unwrap();
+    let id_ref = game
+        .import_field_on(&node_ref, "Id", FieldSig::new(TypeSig::INT32))
+        .unwrap();
+    // Two builds of Engine.dll, told apart by the field's own object.
+    let build = || {
+        let mut engine = Module::new("Engine", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let node = engine.add_type(TypeDef::new(TypeAttributes::Public, "Engine", "Node", None));
+        let id = node.add_field(Field::new(
+            FieldFlags::Public,
+            "Id",
+            FieldSig::new(TypeSig::INT32),
+        ));
+        (Shared::new(engine), id)
+    };
+
+    let (first, first_id) = build();
+    game.load_dependencies(&mut Engine(first.clone())).unwrap();
+    assert_eq!(id_ref.resolve_external_field(), Some(first_id));
+    let held = Shared::strong_count(&first);
+
+    game.release_dependencies();
+    assert_eq!(Shared::strong_count(&first), held - 1);
+    assert!(engine_ref.get().resolved.is_none());
+    assert_eq!(id_ref.resolve_external_field(), None);
+
+    let (second, second_id) = build();
+    game.load_dependencies(&mut Engine(second)).unwrap();
+    assert_eq!(id_ref.resolve_external_field(), Some(second_id));
+}
