@@ -52,7 +52,7 @@ impl Runtime {
     /// # Errors
     /// When `code` is not in a method's compiled code (a stub in front of a
     /// method is not), and when recompilation can't be refused: that works by
-    /// hooking the JIT, whose interface is known for .NET 8 to 10.
+    /// hooking the JIT, whose interface is known since .NET 8.
     pub fn keep_compiled_code(&self, code: usize) -> Result<KeptCode> {
         let Some(clr) = self.0.as_coreclr() else {
             return Ok(KeptCode { _keep_code: None });

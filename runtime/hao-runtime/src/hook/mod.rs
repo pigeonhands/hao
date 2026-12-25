@@ -33,7 +33,7 @@
 //!   is an error. Nor can one whose code can't be found.
 //! - While hooked, a method isn't recompiled by tiered compilation, which would
 //!   replace the code the patch is in: a method hooked early keeps its
-//!   unoptimized code. This works by hooking the JIT (.NET 8 to 10); where that
+//!   unoptimized code. This works by hooking the JIT (.NET 8 or newer); where that
 //!   isn't possible, a warning is logged and the hook stops running when its
 //!   method is recompiled, unless the runtime was started without
 //!   [`tiered_compilation`](crate::CoreClrOptions::tiered_compilation).

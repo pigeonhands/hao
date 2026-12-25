@@ -284,7 +284,7 @@ let runtime = Runtime::mono(&MonoOptions {
   }
   ```
   The runtime recompiles a method that is called often, which would replace the code a hook is in.
-  While a method is hooked its recompilation is refused, so the hook keeps running (.NET 8 to 10,
+  While a method is hooked its recompilation is refused, so the hook keeps running (.NET 8 or newer,
   by hooking the JIT). Callers the method was inlined into still don't run it. A runtime you start
   yourself can also be told not to recompile anything, with `CoreClrOptions::tiered_compilation`:
 
@@ -439,7 +439,7 @@ let runtime = Runtime::mono(&MonoOptions {
   ```
 - `Runtime::keep_compiled_code` keeps such a hook in use on .NET. Tiered compilation replaces the code
   of a method that is called often, and a hook at an address is left behind in the old code; while the
-  returned `KeptCode` lives, the method keeps the code it has (x86-64, .NET 8 to 10; `hook_method`
+  returned `KeptCode` lives, the method keeps the code it has (x86-64, .NET 8 or newer; `hook_method`
   does this by itself):
 
   ```rust

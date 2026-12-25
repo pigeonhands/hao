@@ -14,8 +14,8 @@
 //! The JIT is reached through its exported `getJit`, whose result is an object
 //! with `compileMethod` as its first virtual method. That layout is a contract
 //! between the runtime and the JIT it ships with, not a public one, so it is only
-//! relied on for the .NET versions it is known for, and only once a test
-//! compilation has been seen going through it. Otherwise nothing is changed, a
+//! relied on once a test compilation has been seen going through it. It has been
+//! the same since .NET 8. Otherwise nothing is changed, a
 //! warning is logged, and hooks work until their method is recompiled.
 
 use std::{
@@ -32,14 +32,15 @@ use std::{
 
 use crate::{memory::check_readable, Error, Result};
 
-/// The .NET versions whose `ICorJitCompiler::compileMethod` is the first virtual
-/// method, takes `(this, ICorJitInfo*, CORINFO_METHOD_INFO*, unsigned,
+/// The first .NET version whose `ICorJitCompiler::compileMethod` is the first
+/// virtual method, takes `(this, ICorJitInfo*, CORINFO_METHOD_INFO*, unsigned,
 /// uint8_t**, uint32_t*)`, and whose `CORINFO_METHOD_INFO` starts with the
-/// method handle.
-const KNOWN_VERSIONS: std::ops::RangeInclusive<u16> = 8..=10;
-/// The name of the thread the runtime recompiles methods on starts with this.
-/// Linux keeps 15 bytes of a thread's name.
-const WORKER_THREAD_NAME: &str = ".NET Tiered Com";
+/// method handle. No last one: a test compilation tells whether it still holds.
+const FIRST_VERSION: u16 = 8;
+/// The name of the thread the runtime recompiles methods on starts with this:
+/// `.NET Tiered Compilation Worker` up to .NET 10, `.NET Tiered JIT` since. Linux
+/// keeps 15 bytes of a thread's name.
+const WORKER_THREAD_NAME: &str = ".NET Tiered ";
 /// `CORJIT_BADCODE`, a compilation failure the runtime expects.
 const REFUSED: u32 = 0x8000_0001;
 const COMPILE: u32 = 0;
@@ -288,7 +289,7 @@ fn install(
     major: u16,
     compile_test_method: impl FnOnce(&dyn Fn(usize)) -> Result<()>,
 ) -> Result<()> {
-    if !KNOWN_VERSIONS.contains(&major) {
+    if major < FIRST_VERSION {
         return Err(Error::Other(format!(
             "the JIT interface of .NET {major} is not known"
         )));
@@ -358,17 +359,20 @@ mod tests {
         let first = KeepCode::of(hooked);
         let second = KeepCode::of(hooked);
         assert_eq!(decide_for(hooked), COMPILE);
-        let on_worker = |method: usize| {
+        let on_thread = |name: &str, method: usize| {
             std::thread::Builder::new()
-                // Longer than Linux keeps.
-                .name(".NET Tiered Compilation Worker".into())
+                .name(name.into())
                 .spawn(move || decide_for(method))
                 .unwrap()
                 .join()
                 .unwrap()
         };
+        // Longer than Linux keeps.
+        let on_worker = |method| on_thread(".NET Tiered Compilation Worker", method);
         assert_eq!(on_worker(hooked), REFUSED);
         assert_eq!(on_worker(other), COMPILE);
+        assert_eq!(on_thread(".NET Tiered JIT", hooked), REFUSED, ".NET 11");
+        assert_eq!(on_thread(".NET TP Worker", hooked), COMPILE);
         drop(first);
         assert_eq!(on_worker(hooked), REFUSED, "still hooked once");
         drop(second);
@@ -387,10 +391,8 @@ mod tests {
 
     #[test]
     fn an_unknown_runtime_version_is_left_alone() {
-        for major in [7, 11] {
-            let error = install(major, |_| unreachable!("nothing was hooked")).unwrap_err();
-            assert!(error.to_string().contains("not known"), "{error}");
-        }
+        let error = install(7, |_| unreachable!("nothing was hooked")).unwrap_err();
+        assert!(error.to_string().contains("not known"), "{error}");
     }
 
     #[test]
