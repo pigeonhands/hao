@@ -63,7 +63,7 @@ target is absent:
 | `inline` | calls to static methods that are a function of their arguments alone, with constant arguments (numbers, strings, arrays of them) |
 | `mba` | mixed boolean-arithmetic: normalizes 32-bit integer expressions to a linear combination and re-emits the shorter form |
 | `unflatten` | switch-dispatcher control-flow flattening, with a constant or a keyed/chained state |
-| `cflow` | branches and switches on values that are constant on every path, and the dead blocks they leave |
+| `cflow` | branches and switches on values that are constant on every path, or whose lowest bit decides them whatever the value (`x \| 1`, `x * (x + 1) & 1`), and the dead blocks they leave |
 | `cleanup` | constant folding, dead stores, push/pop pairs |
 | `prune-locals` | locals nothing references, and `nop`s |
 | `proxy-inline` | reference proxies: thin forwarders, delegate fields bound once in a type initializer, field accessors |

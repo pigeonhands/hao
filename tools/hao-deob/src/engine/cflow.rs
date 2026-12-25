@@ -4,7 +4,9 @@
 //! condition is statically known — the opaque predicates and switch dispatchers
 //! obfuscators rely on. It emulates each block ([`crate::engine::emul`]) and, when the
 //! branch direction is decided, rewrites the block to jump unconditionally to the
-//! surviving successor, discarding the (now dead) condition. Blocks that this
+//! surviving successor, discarding the (now dead) condition. A condition over a
+//! value nothing here can know is decided too when it is the same for every
+//! value (`x | 1`: see `low_bit`). Blocks that this
 //! strands become unreachable and are cleaned up by later dead-block removal.
 
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
@@ -13,6 +15,7 @@ use crate::engine::address_taken::AddressTaken;
 use crate::engine::blocks::{Block, BlockId, Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::dataflow::{self, State};
 use crate::engine::emul::Emulator;
+use crate::engine::low_bit;
 use crate::engine::value::Value;
 
 /// Runs the control-flow cleanup to a fixpoint: resolve statically-known
@@ -143,23 +146,25 @@ fn resolve_block(
         Some(state) => state.to_emulator(),
         None => Emulator::new(0, blocks.locals.len()),
     };
-    for insn in &block.instructions[..block.instructions.len() - 1] {
+    let condition = &block.instructions[..block.instructions.len() - 1];
+    for insn in condition {
         address_taken.emulate(&mut e, insn);
     }
+    let is_nonzero = |e: &Emulator| {
+        e.peek()
+            .as_bool()
+            .or_else(|| low_bit::is_always_nonzero(condition))
+    };
     let fall_through = block.fall_through()?;
     let taken = *block.targets().first()?;
 
     match last.opcode {
-        OpCode::Brtrue | OpCode::Brtrue_S => Some(if e.peek().as_bool()? {
-            taken
-        } else {
-            fall_through
-        }),
-        OpCode::Brfalse | OpCode::Brfalse_S => Some(if e.peek().as_bool()? {
-            fall_through
-        } else {
-            taken
-        }),
+        OpCode::Brtrue | OpCode::Brtrue_S => {
+            Some(if is_nonzero(&e)? { taken } else { fall_through })
+        }
+        OpCode::Brfalse | OpCode::Brfalse_S => {
+            Some(if is_nonzero(&e)? { fall_through } else { taken })
+        }
         OpCode::Switch => {
             let index = e.peek().as_i32()?;
             let index = usize::try_from(index).ok()?;

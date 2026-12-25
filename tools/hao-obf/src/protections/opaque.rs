@@ -35,8 +35,9 @@ use crate::Result;
 /// One always-taken predicate shape, built on a runtime integer `x` (the result
 /// of `call`ing a BCL method). Every form is a *value-agnostic* identity over
 /// 32-bit `x`: the `brtrue` forms push a provably-non-zero value, the `brfalse`
-/// forms a provably-zero one, for *every* `x` — so the branch is invariant yet
-/// unfoldable, since `x` itself is opaque to static analysis.
+/// forms a provably-zero one, for *every* `x` — so the branch is invariant.
+/// Constant folding can't decide it, since `x` is only known at run time;
+/// reasoning about the lowest bit alone can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     /// `x | 1` is odd, hence non-zero -> `brtrue`.

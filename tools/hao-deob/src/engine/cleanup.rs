@@ -11,6 +11,7 @@
 
 use hao::dotnet::il::{Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::TypeSig;
+use hao::prelude::well_known::{EnvironmentMethod, WellKnownMethod};
 
 use crate::engine::blocks::{Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::emul::Emulator;
@@ -198,7 +199,7 @@ fn pure_producer_start(code: &[Instruction], pop_idx: usize) -> Option<usize> {
     let mut j = pop_idx;
     while j > 0 {
         j -= 1;
-        let (consumed, produced) = pure_delta(code[j].opcode)?;
+        let (consumed, produced) = pure_delta(&code[j])?;
         if produced > need {
             // This instruction leaves a value the window does not consume (it is
             // used after the pop), so the producer is not self-contained.
@@ -212,11 +213,22 @@ fn pure_producer_start(code: &[Instruction], pop_idx: usize) -> Option<usize> {
     None
 }
 
-/// The `(consumed, produced)` stack effect of a [pure](OpCode::is_pure) opcode,
-/// so a dead one is safe to delete. `None` for everything else (calls, stores,
+/// The `(consumed, produced)` stack effect of an instruction with a
+/// [pure](OpCode::is_pure) opcode, or of a read of `Environment.ProcessorCount`
+/// (which opaque predicates are built on), so a dead one is safe to delete.
+/// `None` for everything else (calls, stores,
 /// loads through pointers, branches, `div`/`rem`, the `.ovf` forms, …), which
 /// bounds the pure window.
-fn pure_delta(op: OpCode) -> Option<(usize, usize)> {
+fn pure_delta(insn: &Instruction) -> Option<(usize, usize)> {
+    let reads_processor_count = insn.opcode == OpCode::Call
+        && insn.callee().and_then(|callee| callee.well_known_method())
+            == Some(WellKnownMethod::Environment(
+                EnvironmentMethod::GetProcessorCount,
+            ));
+    if reads_processor_count {
+        return Some((0, 1));
+    }
+    let op = insn.opcode;
     if !op.is_pure() {
         return None;
     }

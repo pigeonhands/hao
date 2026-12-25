@@ -32,6 +32,7 @@ pub(crate) mod il_shape;
 pub mod inline;
 pub(crate) mod keystream;
 pub mod locals;
+pub(crate) mod low_bit;
 pub mod module_host;
 pub mod names;
 pub mod proxies;

@@ -1,15 +1,8 @@
 //! Running the deobfuscation pipeline over hao-obf's *default-settings* output
 //! must do real work and report it. Obfuscate a branchy, string-carrying module
 //! with the default-on protection set, deobfuscate it, and assert the pipeline
-//! detects hao-obf, emits progress events and reverses control-flow flattening.
-//!
-//! The encrypted string stays encrypted: the opaque-predicate guard hao-obf
-//! prepends to every method, its decrypters included, branches on
-//! `Environment.ProcessorCount`. Decryption replaces a call by the value one VM
-//! run computed, so it runs strictly pure and refuses a run that reads the
-//! environment — the machine running the deobfuscator says nothing about the
-//! machine running the program. Proving the guard's outcome is the same for
-//! every processor count is beyond the engine today.
+//! detects hao-obf, emits progress events, reverses control-flow flattening and
+//! recovers the encrypted string.
 
 use hao::dotnet::il::{OpCode, Operand};
 use hao::prelude::well_known::SystemType;
@@ -129,13 +122,11 @@ fn deobfuscates_default_hao_obf_output_and_emits_progress() {
         !has_switch(&deob),
         "control-flow flattening should be reversed"
     );
-    // Not recovered (see the module docs), and not replaced by anything else:
-    // the call that decrypts it at run time is still there.
-    assert!(!has_literal(&deob, SECRET));
     assert!(
-        deob.instructions
-            .iter()
-            .any(|i| matches!(i.opcode, OpCode::Call | OpCode::Callvirt)),
-        "the decrypter call must stay when its result can't be proven"
+        has_literal(&deob, SECRET),
+        "the encrypted string should be recovered"
     );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, ProgressEvent::StringsDecrypted { .. })));
 }
