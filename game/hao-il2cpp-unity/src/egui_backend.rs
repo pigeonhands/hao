@@ -20,7 +20,11 @@ use std::sync::{Arc, Mutex};
 use hao_il2cpp_runtime::{GcHandle, Object, Result};
 
 use crate::egui_atlas::{delta_rgba, patch_atlas, rgba_to_colors};
-use crate::{gl, input, screen, Color, Material, OverlaySurface, Shader, Texture2D, TextureFormat};
+use crate::input_blocking::{OverlayInput, WantedInput};
+use crate::values::CursorLockMode;
+use crate::{
+    cursor, gl, input, screen, Color, Material, OverlaySurface, Shader, Texture2D, TextureFormat,
+};
 
 static UI_SCALE: AtomicU32 = AtomicU32::new(0);
 static NEXT_USER_TEX: AtomicU64 = AtomicU64::new(1);
@@ -71,23 +75,32 @@ pub fn unregister_user_texture(id: egui::TextureId) {
 /// Runs `ui` every frame to build and draw an egui interface over the game.
 ///
 /// Call it once (e.g. from `on_init`). The egui context, font texture and
-/// material are created on the render thread on the first frame. Mouse input is
-/// fed from `UnityEngine.Input`.
+/// material are created on the render thread on the first frame. Mouse and
+/// keyboard input is fed from `UnityEngine.Input`.
+///
+/// Input the UI wants (a click on a window, typing in a text field) is kept
+/// from the game; [`set_input_blocking`](crate::egui::set_input_blocking)
+/// turns that off.
 pub fn on_egui(ui: impl Fn(&egui::Context) + Send + Sync + 'static) -> Result<()> {
     let ui = Arc::new(ui);
     let state: Mutex<Option<EguiState>> = Mutex::new(None);
+    let overlay_input = OverlayInput::new();
     // The render hook fires once per camera, so several times per frame. Run egui
     // (input + layout) only on the first callback of each frame: otherwise a click
     // edge is read in whichever camera's pass happened to catch it, so presses get
     // dropped. The render target persists, so one draw per frame is enough.
     let last_frame = std::sync::atomic::AtomicI32::new(-1);
     crate::on_render(move |_camera| {
-        match crate::time::frame_count() {
-            Ok(frame) if last_frame.swap(frame, std::sync::atomic::Ordering::Relaxed) == frame => {
+        let frame = crate::time::frame_count().ok();
+        match frame {
+            Some(frame)
+                if last_frame.swap(frame, std::sync::atomic::Ordering::Relaxed) == frame =>
+            {
                 return
             }
             _ => {}
         }
+        overlay_input.begin_frame(frame);
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
         let state = match guard.as_mut() {
             Some(state) => state,
@@ -99,8 +112,9 @@ pub fn on_egui(ui: impl Fn(&egui::Context) + Send + Sync + 'static) -> Result<()
                 }
             },
         };
-        if let Err(e) = state.frame(&*ui) {
-            tracing::error!("egui frame failed: {}", e);
+        match state.frame(&*ui) {
+            Ok(wanted) => overlay_input.set_wanted(wanted),
+            Err(e) => tracing::error!("egui frame failed: {}", e),
         }
     })
 }
@@ -267,7 +281,8 @@ impl EguiState {
         Ok(())
     }
 
-    fn frame(&mut self, ui: &(impl Fn(&egui::Context) + ?Sized)) -> Result<()> {
+    /// Runs and draws the UI, and returns the input it wants.
+    fn frame(&mut self, ui: &(impl Fn(&egui::Context) + ?Sized)) -> Result<WantedInput> {
         self.ensure_alive()?;
         let (sw, sh) = screen::size()?;
         let (iw, ih) = (sw.max(1), sh.max(1));
@@ -281,7 +296,7 @@ impl EguiState {
         let tex_h = (ih as f32 * inv) as i32;
 
         let input = self.raw_input(pw, ph, inv)?;
-        let mut output = self.ctx.run_pass(input, |ctx| ui(ctx));
+        let mut output = input::with_real_input(|| self.ctx.run_pass(input, |ctx| ui(ctx)));
         for (id, deltas) in &output.textures_delta.set {
             if matches!(id, egui::TextureId::Managed(_)) {
                 for delta in deltas {
@@ -294,7 +309,19 @@ impl EguiState {
         // otherwise panic here). `.free` ids aren't reclaimed in Unity yet.
         output.textures_delta.clear();
         let primitives = self.ctx.tessellate(output.shapes, 1.0);
-        self.render(pw, ph, (tex_w, tex_h), &primitives)
+        self.render(pw, ph, (tex_w, tex_h), &primitives)?;
+        Ok(self.wanted_input())
+    }
+
+    fn wanted_input(&self) -> WantedInput {
+        // A locked cursor sits hidden at the center of the screen, where a
+        // window may be: the player is aiming, not pointing at it.
+        let locked = cursor::lock_state().is_ok_and(|state| state == CursorLockMode::LOCKED);
+        WantedInput {
+            pointer: !locked
+                && (self.ctx.is_pointer_over_egui() || self.ctx.egui_is_using_pointer()),
+            keyboard: self.ctx.egui_wants_keyboard_input(),
+        }
     }
 
     fn raw_input(&mut self, pw: f32, ph: f32, inv: f32) -> Result<egui::RawInput> {

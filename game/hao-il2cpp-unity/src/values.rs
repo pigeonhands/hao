@@ -376,3 +376,24 @@ int_enum!(
         RIGHT_ALT = 307, LEFT_ALT = 308
     }
 );
+#[cfg(feature = "egui")]
+int_enum!(
+    /// `UnityEngine.CursorLockMode`.
+    CursorLockMode = "UnityEngine" "CursorLockMode" {
+        /// Held at the center of the window, and hidden.
+        LOCKED = 1
+    }
+);
+#[cfg(feature = "egui")]
+int_enum!(
+    /// `UnityEngine.EventType`.
+    EventType = "UnityEngine" "EventType" {
+        /// A key was pressed, or typed a character.
+        KEY_DOWN = 4
+    }
+);
+#[cfg(feature = "egui")]
+int_enum!(
+    /// `UnityEngineInternal.Input.NativeInputUpdateType`.
+    NativeInputUpdateType = "UnityEngineInternal.Input" "NativeInputUpdateType" {}
+);

@@ -54,9 +54,30 @@ fn label_point(name: &str) -> Result<Option<Vector2>> {
 
 For a full UI, enable the `egui` feature and call `egui::on_egui(|ctx| { … })`: it renders an
 [egui](https://github.com/emilk/egui) interface onto an `OverlaySurface`, above the game's own UI
-and taking mouse input. Its triangles are emitted with `gl`, and font atlas changes are written a
+and taking mouse and keyboard input. Its triangles are emitted with `gl`, and font atlas changes are written a
 block at a time, or as the whole atlas in a game built without `Texture2D.SetPixels`. See
 `examples/egui_demo.rs`.
+
+Input the UI wants is kept from the game: a click, drag or scroll on a window, and what is typed
+while a widget has the keyboard. This covers games that read `UnityEngine.Input` (also through the
+uGUI event system, or Rewired where it uses Unity's input) and the Input System package. Modifier
+keys, gamepads, touches and the mouse position still reach the game, and so does what it reads from
+the system by itself, such as Rewired's raw input on Windows. If it causes trouble in a game, turn
+it off before `on_egui`, and none of the game's input is hooked:
+
+```rust,no_run
+#[cfg(feature = "egui")]
+fn show_menu() -> hao_il2cpp_unity::runtime::Result<()> {
+    use hao_il2cpp_unity::egui;
+
+    egui::set_input_blocking(false);
+    egui::on_egui(|ctx| {
+        egui::Window::new("my mod").show(ctx, |ui| {
+            ui.label("a click here is a click in the game too");
+        });
+    })
+}
+```
 
 Each Unity method is looked up the first time it's used and checked against the game's real
 signature, so a game built with a different Unity version gives an error instead of a crash.

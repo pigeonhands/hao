@@ -49,6 +49,7 @@ pub mod egui {
     pub use crate::egui_backend::{
         on_egui, register_user_texture, set_ui_scale, ui_scale, unregister_user_texture,
     };
+    pub use crate::input_blocking::{input_blocking, set_input_blocking};
     pub use ::egui::*;
 }
 #[cfg(feature = "egui")]
@@ -57,6 +58,8 @@ mod egui_atlas;
 mod egui_backend;
 pub mod gl;
 pub mod input;
+#[cfg(feature = "egui")]
+mod input_blocking;
 mod key_names;
 mod lifecycle;
 mod lookup_cache;
@@ -169,6 +172,17 @@ pub mod screen {
     }
 }
 
+#[cfg(feature = "egui")]
+mod cursor {
+    use super::*;
+    use crate::values::CursorLockMode;
+
+    unity_class! {
+        fns "UnityEngine.CoreModule" "UnityEngine" "Cursor"; check cursor_bindings_check;
+        pub(crate) fn lock_state() -> CursorLockMode = "get_lockState";
+    }
+}
+
 /// `UnityEngine.Application`.
 pub mod application {
     use super::*;
@@ -197,6 +211,8 @@ pub fn check_bindings() -> Vec<(String, Error)> {
     time::time_bindings_check(&mut out);
     screen::screen_bindings_check(&mut out);
     input::input_bindings_check(&mut out);
+    #[cfg(feature = "egui")]
+    cursor::cursor_bindings_check(&mut out);
     application::application_bindings_check(&mut out);
     out
 }

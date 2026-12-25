@@ -155,6 +155,15 @@ const KEYS: &[(&str, i32)] = &[
     ("Mouse6", 329),
 ];
 
+/// The keys whose state `Input.GetKey` gives in every version of Unity. The
+/// wheel's are only in later ones.
+#[cfg(feature = "egui")]
+pub(crate) fn readable_keys() -> impl Iterator<Item = KeyCode> {
+    KEYS.iter()
+        .map(|&(_, value)| KeyCode(value))
+        .filter(|key| !matches!(key.0, 321 | 322 | 330..))
+}
+
 /// The keys this crate gives a shorter name than Unity does.
 const SHORTER_NAMES: &[(&str, KeyCode)] = &[
     ("Up", KeyCode::UP),
