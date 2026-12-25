@@ -29,6 +29,7 @@ use hao::prelude::well_known::{DebuggerMethod, EnvironmentMethod, WellKnownMetho
 use hao::Module;
 
 use crate::engine::blocks::{BlockId, Blocks};
+use crate::engine::proxies::forwarders::is_empty_forwarder;
 use crate::engine::scaffolding::is_static_holder;
 
 /// What [`strip_module_initializer_guards`] removed.
@@ -146,10 +147,16 @@ pub fn strip_module_initializer_guards(module: &mut Module) -> StrippedGuards {
         if stripped.checks > 0 {
             blocks.remove_unreachable();
             *body = blocks.to_body();
-            emptied = body
-                .instructions
-                .iter()
-                .all(|insn| matches!(insn.opcode, OpCode::Ret | OpCode::Nop));
+            // What is left only jumps on to a `ret`; without one it is a loop.
+            let mut returns = false;
+            let only_jumps = body.instructions.iter().all(|insn| {
+                returns |= insn.opcode == OpCode::Ret;
+                matches!(
+                    insn.opcode,
+                    OpCode::Ret | OpCode::Nop | OpCode::Br | OpCode::Br_S
+                )
+            });
+            emptied = only_jumps && returns;
         }
         stripped.guard_types = removed.into_iter().collect();
     });
@@ -289,6 +296,9 @@ fn ends_process(insn: &Instruction) -> bool {
 /// exit:  ldc.i4 n; call Environment.Exit        // reached from `id` only
 /// L:     …
 /// ```
+///
+/// Blocks that only jump on may stand between `id` and `exit`, and `exit` may
+/// end in a jump of its own, as unflattening leaves them.
 fn debugger_exit(blocks: &Blocks, id: BlockId) -> Option<BlockId> {
     let block = &blocks[id];
     let [.., check, branch] = block.instructions.as_slice() else {
@@ -302,16 +312,29 @@ fn debugger_exit(blocks: &Blocks, id: BlockId) -> Option<BlockId> {
     let [continues_at] = block.targets() else {
         return None;
     };
-    let exit = block.fall_through()?;
-    let [code, call] = blocks[exit].instructions.as_slice() else {
-        return None;
+    let mut from = id;
+    let mut exit = block.fall_through()?;
+    for _ in 0..blocks.len() {
+        if !is_empty_forwarder(&blocks[exit]) || blocks.predecessors(exit) != [from] {
+            break;
+        }
+        from = exit;
+        let jump = &blocks[exit];
+        exit = jump
+            .fall_through()
+            .or_else(|| jump.targets().first().copied())?;
+    }
+    let (code, call) = match blocks[exit].instructions.as_slice() {
+        [code, call] => (code, call),
+        [code, call, jump] if matches!(jump.opcode, OpCode::Br | OpCode::Br_S) => (code, call),
+        _ => return None,
     };
     let only_exits = code.const_value().is_some()
         && matches!(
             call.callee().and_then(|callee| callee.well_known_method()),
             Some(WellKnownMethod::Environment(EnvironmentMethod::Exit))
         );
-    let reached_from_here_only = blocks.predecessors(exit) == [id];
+    let reached_from_here_only = blocks.predecessors(exit) == [from];
     (only_exits && reached_from_here_only && exit != *continues_at).then_some(*continues_at)
 }
 
@@ -483,6 +506,61 @@ mod tests {
         let stripped = strip_module_initializer_guards(&mut module);
         assert_eq!(stripped.checks, 1);
         assert!(stripped.removed_initializer);
+    }
+
+    /// The check above with its blocks out of line, each reached by a jump.
+    #[test]
+    fn a_debugger_exit_reached_through_jumps_is_removed() {
+        let mut module = module();
+        let attached = module
+            .import_well_known_method(DebuggerMethod::GetIsAttached)
+            .unwrap();
+        let exit = module
+            .import_well_known_method(EnvironmentMethod::Exit)
+            .unwrap();
+        set_initializer(
+            &module,
+            Emitter::build(|e| {
+                let (check, exits, done) = (e.label(), e.label(), e.label());
+                e.branch(OpCode::Br, check);
+                e.mark(exits);
+                e.ldc_i4(0).call(exit.clone()).branch(OpCode::Br, done);
+                e.mark(check);
+                e.call(attached.clone()).branch(OpCode::Brfalse, done);
+                e.branch(OpCode::Br, exits);
+                e.mark(done);
+                e.ret();
+            }),
+        );
+        assert!(has_module_initializer_guards(&module));
+        let stripped = strip_module_initializer_guards(&mut module);
+        assert_eq!(stripped.checks, 1);
+        assert!(stripped.removed_initializer);
+    }
+
+    /// `if (Debugger.IsAttached) Environment.Exit(0); while (true) { }`
+    #[test]
+    fn an_initializer_that_loops_after_its_check_is_kept() {
+        let mut module = module();
+        let attached = module
+            .import_well_known_method(DebuggerMethod::GetIsAttached)
+            .unwrap();
+        let exit = module
+            .import_well_known_method(EnvironmentMethod::Exit)
+            .unwrap();
+        set_initializer(
+            &module,
+            Emitter::build(|e| {
+                let forever = e.label();
+                e.call(attached.clone()).branch(OpCode::Brfalse, forever);
+                e.ldc_i4(0).call(exit.clone());
+                e.mark(forever);
+                e.branch(OpCode::Br, forever);
+            }),
+        );
+        let stripped = strip_module_initializer_guards(&mut module);
+        assert_eq!(stripped.checks, 1);
+        assert!(!stripped.removed_initializer);
     }
 
     #[test]

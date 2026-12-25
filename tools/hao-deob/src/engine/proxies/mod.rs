@@ -37,7 +37,7 @@
 
 mod delegates;
 mod field_accessors;
-mod forwarders;
+pub(crate) mod forwarders;
 #[cfg(test)]
 mod tests;
 

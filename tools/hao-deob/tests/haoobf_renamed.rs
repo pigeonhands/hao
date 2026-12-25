@@ -9,7 +9,7 @@ mod support;
 
 use std::collections::HashSet;
 
-use hao::dotnet::il::{Emitter, OpCode};
+use hao::dotnet::il::{Emitter, OpCode, Operand};
 use hao::prelude::*;
 use hao_deob::prelude::*;
 use hao_deob::HaoObf;
@@ -21,8 +21,9 @@ use hao_obf::protections::constant_pool::ConstantPool;
 use hao_obf::protections::constants::Constants;
 use hao_obf::protections::opaque_field::OpaqueFieldPredicates;
 use hao_obf::protections::reference_proxy::{ProxyMode, ReferenceProxy};
+use hao_obf::protections::rename::Rename;
 use hao_obf::protections::vm::Vm;
-use hao_obf::Obfuscator;
+use hao_obf::{BuiltinProtection, Obfuscator};
 use support::program::Program;
 
 const NAME: &str = "Renamed";
@@ -218,4 +219,49 @@ fn renamed_helpers_used_through_each_other() {
     rename_added(&module, &original);
     assert_eq!(HaoObf.detect(&module), Detection::Heuristic);
     clean_and_check(module);
+}
+
+/// Every protection that is on by default, with direct-call proxies and every
+/// name replaced: the proxies are generic methods, called through
+/// instantiations, and each method starts with an opaque predicate, so the
+/// helpers only show once a round of cleaning has run.
+#[test]
+fn the_default_protections_with_every_name_replaced() {
+    let mut module = program();
+    BuiltinProtection::default_set()
+        .into_iter()
+        .map(|protection| match protection {
+            BuiltinProtection::Rename(_) => BuiltinProtection::Rename(Rename {
+                rename_public: true,
+                ..Rename::default()
+            }),
+            BuiltinProtection::ReferenceProxy(_) => {
+                BuiltinProtection::ReferenceProxy(ReferenceProxy {
+                    mode: ProxyMode::Forwarder,
+                })
+            }
+            other => other,
+        })
+        .fold(Obfuscator::new().with_seed(7), |obfuscator, protection| {
+            obfuscator.add_protection(protection)
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let mut detected = false;
+    let cleaned = Pipeline::with_builtins()
+        .run_with(module, &mut |event: &ProgressEvent| {
+            detected |= matches!(event, ProgressEvent::Detected { name, .. } if name == "hao-obf");
+        })
+        .unwrap();
+    assert!(detected);
+    let keeps_the_literal = cleaned.all_methods().iter().any(|method| {
+        method.get().body.as_ref().is_some_and(|body| {
+            body.instructions.iter().any(|instruction| {
+                matches!(&instruction.operand, Operand::String(literal) if literal == "secret")
+            })
+        })
+    });
+    assert!(keeps_the_literal, "the string is recovered");
+    prints_the_same(&cleaned);
 }

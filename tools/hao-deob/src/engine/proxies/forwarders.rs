@@ -216,7 +216,7 @@ pub(super) fn first_real_block(blocks: &Blocks) -> Option<&Block> {
 
 /// A block that only forwards control: no real instructions, a single
 /// unconditional successor (an empty fall-through, or just a `br`).
-fn is_empty_forwarder(block: &Block) -> bool {
+pub(crate) fn is_empty_forwarder(block: &Block) -> bool {
     match block.instructions.as_slice() {
         [] => block.fall_through().is_some() && block.targets().is_empty(),
         [only] => {

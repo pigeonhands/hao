@@ -15,12 +15,12 @@
 use std::collections::{HashMap, HashSet};
 
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef, TypeDefOrRef};
-use hao::dotnet::il::{Const, Instruction, MemberToken, OpCode, Operand};
+use hao::dotnet::il::{Const, Instruction, OpCode, Operand};
 use hao::dotnet::md::streams::tables_stream::TypeAttributes;
 use hao::dotnet::signature::TypeSig;
 use hao::Module;
 
-use crate::engine::proxies;
+use crate::engine::{interp, proxies};
 
 /// Whether `ty` is a static holder: a top-level `abstract sealed` class (what
 /// a C# `static class` compiles to) that implements nothing, declares no
@@ -116,7 +116,8 @@ pub(crate) fn proxy_delegate_types(ty: &TypeDef) -> Vec<Entry<TypeDef>> {
 /// How one instruction outside a static holder uses a member of it.
 #[derive(Debug)]
 struct Use {
-    /// The method of the holder it calls, if it is a `call`.
+    /// The method of the holder it calls, if it is a `call`; of an
+    /// instantiation, the generic method.
     called: Option<Entry<Method>>,
     /// Whether it is `ldstr <literal>; call M`.
     passes_literal_string: bool,
@@ -218,10 +219,9 @@ fn uses_from_outside(
             {
                 continue;
             }
-            let called = match (instruction.opcode, token) {
-                (OpCode::Call, MemberToken::Method(called)) => Some(called.clone()),
-                _ => None,
-            };
+            let called = (instruction.opcode == OpCode::Call)
+                .then(|| interp::callee_method(token))
+                .flatten();
             let previous = index.checked_sub(1).map(|at| &code[at]);
             let found = Use {
                 passes_literal_string: called.is_some()
