@@ -85,8 +85,10 @@ pub(crate) fn code_address<T>(address: *const T) -> Result<std::ptr::NonNull<c_v
 pub(super) unsafe fn install_with_state<State: Send + Sync + 'static>(
     code: NonNull<c_void>,
     state: State,
-    make: impl FnOnce(hooking::HookBuilder<'static, 'static>) -> hooking::Result<hooking::Hook<'static>>,
-) -> Result<(hooking::Hook<'static>, &'static State)> {
+    make: impl FnOnce(
+        hooking::HookBuilder<'static, 'static>,
+    ) -> hooking::Result<hooking::TrampolineHook<'static>>,
+) -> Result<(hooking::TrampolineHook<'static>, &'static State)> {
     let state = Box::into_raw(Box::new(state));
     // Patched in place: the game's code stays mapped from its file.
     let builder = hooking::HookBuilder::at(code)

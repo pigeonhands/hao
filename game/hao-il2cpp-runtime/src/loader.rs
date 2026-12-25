@@ -315,8 +315,9 @@ fn apply_init_hook(library: &Library) -> Result<()> {
         .get_ptr("il2cpp_init")
         .map_err(|_| Error::NotFound("il2cpp_init in the game binary".into()))?;
     tracing::debug!("hooking il2cpp_init");
-    let mut hook = unsafe { hooking::Hook::create(init, detour_address(init_detour as *const ())) }
-        .map_err(Error::Hook)?;
+    let mut hook =
+        unsafe { hooking::TrampolineHook::create(init, detour_address(init_detour as *const ())) }
+            .map_err(Error::Hook)?;
     unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
     hook.leak();
     Ok(())
@@ -366,7 +367,11 @@ extern "C" fn init_detour(domain_name: *const c_char) -> i32 {
 fn hook_loader() -> Result<()> {
     tracing::debug!("hooking dlopen to wait for the game binary");
     let mut hook = unsafe {
-        hooking::Hook::create_by_name(None, c"dlopen", detour_address(dlopen_detour as *const ()))
+        hooking::TrampolineHook::create_by_name(
+            None,
+            c"dlopen",
+            detour_address(dlopen_detour as *const ()),
+        )
     }
     .map_err(Error::Hook)?;
     unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
@@ -391,7 +396,7 @@ extern "C" fn dlopen_detour(filename: *const c_char, flags: c_int) -> *mut c_voi
 fn hook_loader() -> Result<()> {
     tracing::debug!("hooking LoadLibraryExW to wait for the game binary");
     let mut hook = unsafe {
-        hooking::Hook::create_by_name(
+        hooking::TrampolineHook::create_by_name(
             Some(c"kernelbase.dll"),
             c"LoadLibraryExW",
             detour_address(loadlibrary_detour as *const ()),

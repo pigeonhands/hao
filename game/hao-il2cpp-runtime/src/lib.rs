@@ -932,7 +932,10 @@ impl Method {
     pub unsafe fn hook_raw(&self, detour: *mut u8) -> Result<MethodHook> {
         let code = self.code()?;
         let mut hook = unsafe {
-            hooking::Hook::create(typed::code_address(code)?, typed::code_address(detour)?)
+            hooking::TrampolineHook::create(
+                typed::code_address(code)?,
+                typed::code_address(detour)?,
+            )
         }
         .map_err(Error::Hook)?;
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
@@ -942,7 +945,7 @@ impl Method {
 }
 
 /// An applied method hook. Dropping it leaves the hook in place.
-pub struct MethodHook(pub(crate) hooking::Hook<'static>);
+pub struct MethodHook(pub(crate) hooking::TrampolineHook<'static>);
 
 impl MethodHook {
     /// Takes the hook out, so calls run the method's original code again.

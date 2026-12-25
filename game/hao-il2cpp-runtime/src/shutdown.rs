@@ -67,7 +67,8 @@ fn hook_shutdown(library: &Library) -> Result<()> {
         .map_err(|_| Error::NotFound("il2cpp_shutdown in the game binary".into()))?;
     let detour = detour_address(shutdown_detour as *const ());
     // SAFETY: `il2cpp_shutdown` takes and returns nothing, as the detour does.
-    let mut hook = unsafe { hooking::Hook::create(shutdown, detour) }.map_err(Error::Hook)?;
+    let mut hook =
+        unsafe { hooking::TrampolineHook::create(shutdown, detour) }.map_err(Error::Hook)?;
     unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
     hook.leak();
     Ok(())

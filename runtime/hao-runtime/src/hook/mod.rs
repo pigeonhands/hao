@@ -70,7 +70,7 @@ use recompilation::KeepCode;
 /// An applied method hook. Dropping it leaves the hook in place; call
 /// [`remove`](Self::remove) to restore the method's original code.
 pub struct MethodHook {
-    hook: hooking::Hook<'static>,
+    hook: hooking::TrampolineHook<'static>,
     /// Never dropped with the hook in place.
     keep_code: std::mem::ManuallyDrop<KeepCode>,
 }
@@ -206,7 +206,11 @@ impl<'a> Target<'a> {
     /// A hook on the method's code at `body`. The runtime maps writable views
     /// of its code pages itself, which come and go; the patch is written
     /// through a view of the hook's own.
-    fn create_hook(&self, body: usize, destination: *mut u8) -> Result<hooking::Hook<'static>> {
+    fn create_hook(
+        &self,
+        body: usize,
+        destination: *mut u8,
+    ) -> Result<hooking::TrampolineHook<'static>> {
         let invalid = |address: usize| {
             Error::Other(format!(
                 "creating hook for {}: {address:#x} is not a code address",
@@ -216,11 +220,15 @@ impl<'a> Target<'a> {
         let target = NonNull::new(body as *mut c_void).ok_or_else(|| invalid(body))?;
         let destination = NonNull::new(destination.cast::<c_void>())
             .ok_or_else(|| invalid(destination as usize))?;
-        unsafe { hooking::Hook::create(target, destination) }
+        unsafe { hooking::TrampolineHook::create(target, destination) }
             .map_err(|e| Error::Other(format!("creating hook for {}: {e:?}", self.name)))
     }
 
-    fn apply(&self, mut hook: hooking::Hook<'static>, keep_code: KeepCode) -> Result<MethodHook> {
+    fn apply(
+        &self,
+        mut hook: hooking::TrampolineHook<'static>,
+        keep_code: KeepCode,
+    ) -> Result<MethodHook> {
         unsafe { hook.apply_hook() }
             .map_err(|e| Error::Other(format!("applying hook for {}: {e:?}", self.name)))?;
         tracing::debug!("hooked {} at {:p}", self.name, hook.target());

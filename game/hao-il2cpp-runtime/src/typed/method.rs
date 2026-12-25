@@ -188,7 +188,7 @@ impl Method {
         // above matched its signature to the method's.
         let (hook, _) = unsafe {
             install_with_state(code_address(code)?, callback, |hook| {
-                hook.detour_raw(trampoline)
+                hook.detour_trampoline(trampoline)
             })
         }?;
         tracing::debug!(method = %self.signature(), ?code, "hooked");
