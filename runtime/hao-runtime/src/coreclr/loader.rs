@@ -10,27 +10,33 @@
 //! helpers, one per call shape around a managed `calli`, are hand-built
 //! `Emitter` bodies added to the class afterwards.
 //!
+//! [`handle_helpers`] holds what those bodies share, written with the macro.
+//!
 //! [`handle_call_helper`] builds further assemblies with the same kind of
 //! helper, one per shape of call with handles among its arguments.
 
 use hao::prelude::well_known::{
-    AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod,
-    FieldInfoMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, InterlockedMethod,
-    ListTMethod, MarshalMethod, MemberInfoMethod, MethodBaseMethod, ObjectMethod,
-    ParameterInfoMethod, RuntimeFieldHandleMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    StringMethod, SystemCollectionsGenericType, SystemCollectionsType, SystemReflectionType,
-    SystemRuntimeInteropServicesType, SystemType, TypeMethod,
+    AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionDispatchInfoMethod,
+    ExceptionMethod, FieldInfoMethod, GcHandleMethod, GcMethod, IEnumerableMethod,
+    IEnumeratorMethod, InterlockedMethod, ListTMethod, MarshalMethod, MemberInfoMethod,
+    MethodBaseMethod, ParameterInfoMethod, RuntimeFieldHandleMethod, RuntimeHelpersMethod,
+    RuntimeMethodHandleMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
+    SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
 use hao::prelude::*;
 
 use crate::error::{Error, Result};
+use handle_helpers::HandleHelpers;
 
 pub(crate) mod handle_call_helper;
+pub(crate) mod handle_helpers;
 pub(crate) mod object_helpers;
 pub(crate) mod pin_helpers;
-pub(crate) mod rethrow_helper;
 
 const LOADER: &str = "Hao.Loader";
+
+/// `void Rethrow(nint exception)`.
+pub(crate) const RETHROW: &str = "Rethrow";
 
 /// `StringComparison.Ordinal`.
 const ORDINAL: i32 = 4;
@@ -132,6 +138,14 @@ impl InvokeHelper {
         }
     }
 
+    /// What an 8-byte slot holds for the argument.
+    fn slot_type(arg: &CallArg) -> TypeSig {
+        match arg {
+            CallArg::Value(ty) => ty.clone(),
+            CallArg::Struct(_) | CallArg::HandleTarget => TypeSig::NATIVE_INT,
+        }
+    }
+
     /// The helper's own signature.
     pub(crate) fn signature(&self) -> MethodSig {
         let mut params = vec![TypeSig::NATIVE_INT];
@@ -195,31 +209,23 @@ impl InvokeHelper {
                 if index > 0 {
                     e.ldc_i4(index as i32 * 8).op(OpCode::Add);
                 }
-                e.op(match &self.args[index] {
-                    CallArg::Value(ty) if *ty == TypeSig::FLOAT32 => OpCode::Ldind_R4,
-                    CallArg::Value(ty) if *ty == TypeSig::FLOAT64 => OpCode::Ldind_R8,
-                    CallArg::Value(_) => OpCode::Ldind_I8,
-                    CallArg::Struct(_) | CallArg::HandleTarget => OpCode::Ldind_I,
-                });
+                e.load_indirect(&Self::slot_type(&self.args[index]));
             }
         }
     }
 
-    pub(crate) fn body(&self, thrown: &HelperImports) -> hao::dotnet::il::MethodBody {
+    pub(crate) fn body(&self, helpers: &HandleHelpers) -> hao::dotnet::il::MethodBody {
         let result_arg = self.argument_parameters() + 1;
         let has_result = !matches!(self.result, CallResult::Nothing);
         let thrown_arg = result_arg + has_result as u16;
         let exception_arg = thrown_arg + 1;
-        let exception = &thrown.exception;
         Emitter::build(|e| {
             let code = e.declare_local(TypeSig::INT32);
-            let caught = e.declare_local(TypeSig::Class(exception.clone()));
-            let handle = e.declare_local(thrown.gchandle.clone());
-            let returned = e.declare_local(TypeSig::OBJECT);
+            let caught = e.declare_local(TypeSig::Class(helpers.exception.clone()));
             e.try_catch(
-                exception.clone(),
+                helpers.exception.clone(),
                 |e| {
-                    if !matches!(self.result, CallResult::Nothing) {
+                    if has_result {
                         e.ldarg(result_arg);
                     }
                     for (index, arg) in self.args.iter().enumerate() {
@@ -229,20 +235,8 @@ impl InvokeHelper {
                             CallArg::Struct(ty) => {
                                 e.ldobj(ty.clone());
                             }
-                            // The handle's target, or `null` for no handle.
                             CallArg::HandleTarget => {
-                                e.if_else(
-                                    |e| {
-                                        self.load_argument(e, index);
-                                        e.call(thrown.handle_from_int_ptr.clone())
-                                            .stloc(handle)
-                                            .ldloca(handle)
-                                            .call(thrown.handle_target.clone());
-                                    },
-                                    |e| {
-                                        e.ldnull();
-                                    },
-                                );
+                                e.call(helpers.handle_target.clone());
                             }
                         }
                     }
@@ -251,142 +245,37 @@ impl InvokeHelper {
                     match &self.result {
                         CallResult::Nothing => {}
                         CallResult::Value(ty) => {
-                            e.op(match ty {
-                                ty if *ty == TypeSig::FLOAT32 => OpCode::Stind_R4,
-                                ty if *ty == TypeSig::FLOAT64 => OpCode::Stind_R8,
-                                _ => OpCode::Stind_I8,
-                            });
+                            e.store_indirect(ty);
                         }
                         CallResult::Struct(ty) => {
                             e.stobj(ty.clone());
                         }
                         CallResult::Handle => {
-                            e.stloc(returned).ldloc(returned).if_else(
-                                |e| {
-                                    e.ldloc(returned)
-                                        .call(thrown.handle_alloc.clone())
-                                        .call(thrown.handle_to_int_ptr.clone());
-                                },
-                                |e| {
-                                    e.ldc_i4(0).op(OpCode::Conv_I);
-                                },
-                            );
-                            e.op(OpCode::Stind_I);
+                            e.call(helpers.new_handle.clone())
+                                .store_indirect(&TypeSig::NATIVE_INT);
                         }
                         CallResult::String => {
-                            e.call(thrown.to_cotask.clone()).op(OpCode::Stind_I);
+                            e.call(helpers.string_to_cotask.clone())
+                                .store_indirect(&TypeSig::NATIVE_INT);
                         }
                     }
                 },
                 |e| {
                     e.stloc(caught);
-                    e.ldloc(caught).callvirt(thrown.hresult.clone()).stloc(code);
-                    let exception = self.keeps_exception.then_some(exception_arg);
-                    thrown.keep_and_describe(e, caught, exception, thrown_arg);
+                    e.ldloc(caught)
+                        .callvirt(helpers.hresult.clone())
+                        .stloc(code);
+                    e.ldloc(caught);
+                    if self.keeps_exception {
+                        e.ldarg(exception_arg);
+                    } else {
+                        e.ldc_i4(0).op(OpCode::Conv_I);
+                    }
+                    e.ldarg(thrown_arg).call(helpers.keep_and_describe.clone());
                 },
             );
             e.ldloc(code).ret();
         })
-    }
-}
-
-/// What the `Invoke*` helpers call: to describe a caught exception, and to
-/// turn objects into `GCHandle`s and back.
-pub(crate) struct HelperImports {
-    pub(crate) exception: TypeDefOrRef,
-    hresult: MemberToken,
-    get_type: MemberToken,
-    full_name: MemberToken,
-    message: MemberToken,
-    concat: MemberToken,
-    to_cotask: MemberToken,
-    pub(crate) gchandle: TypeSig,
-    handle_alloc: MemberToken,
-    handle_to_int_ptr: MemberToken,
-    pub(crate) handle_from_int_ptr: MemberToken,
-    pub(crate) handle_target: MemberToken,
-    pub(crate) handle_free: MemberToken,
-}
-
-impl HelperImports {
-    pub(crate) fn import(module: &mut Module) -> hao::error::Result<Self> {
-        let gc_handle = SystemRuntimeInteropServicesType::GCHandle;
-        let gchandle = TypeSig::ValueType(module.corlib_type(gc_handle)?);
-        let nint = TypeSig::NATIVE_INT;
-        Ok(Self {
-            handle_alloc: module.import_corlib_method(
-                gc_handle,
-                "Alloc",
-                MethodSig::new_static(gchandle.clone(), vec![TypeSig::OBJECT]),
-            )?,
-            handle_to_int_ptr: module.import_corlib_method(
-                gc_handle,
-                "ToIntPtr",
-                MethodSig::new_static(nint.clone(), vec![gchandle.clone()]),
-            )?,
-            handle_from_int_ptr: module.import_corlib_method(
-                gc_handle,
-                "FromIntPtr",
-                MethodSig::new_static(gchandle.clone(), vec![nint]),
-            )?,
-            handle_target: module.import_corlib_method(
-                gc_handle,
-                "get_Target",
-                MethodSig::new_instance(TypeSig::OBJECT, vec![]),
-            )?,
-            handle_free: module.import_corlib_method(
-                gc_handle,
-                "Free",
-                MethodSig::new_instance(TypeSig::VOID, vec![]),
-            )?,
-            gchandle,
-            exception: module.corlib_type(SystemType::Exception)?,
-            hresult: module.import_well_known_method(ExceptionMethod::GetHResult)?,
-            get_type: module.import_well_known_method(ObjectMethod::GetType)?,
-            full_name: module.import_well_known_method(TypeMethod::GetFullName)?,
-            message: module.import_well_known_method(ExceptionMethod::GetMessage)?,
-            concat: module.import_well_known_method(StringMethod::Concat3)?,
-            to_cotask: module.import_well_known_method(MarshalMethod::StringToCoTaskMemUni)?,
-        })
-    }
-
-    /// In a `catch`, with the exception in the local `caught`: writes a new
-    /// `GCHandle` to it where the argument `exception_arg` points, if there
-    /// is one and it is not null, and then its description where the
-    /// argument `thrown_arg` points. What either throws is dropped.
-    pub(crate) fn keep_and_describe(
-        &self,
-        e: &mut Emitter,
-        caught: u16,
-        exception_arg: Option<u16>,
-        thrown_arg: u16,
-    ) {
-        e.try_catch(
-            self.exception.clone(),
-            |e| {
-                if let Some(exception_arg) = exception_arg {
-                    e.ldarg(exception_arg).if_then(|e| {
-                        e.ldarg(exception_arg)
-                            .ldloc(caught)
-                            .call(self.handle_alloc.clone())
-                            .call(self.handle_to_int_ptr.clone())
-                            .op(OpCode::Stind_I);
-                    });
-                }
-                e.ldarg(thrown_arg);
-                e.ldloc(caught)
-                    .callvirt(self.get_type.clone())
-                    .callvirt(self.full_name.clone());
-                e.ldstr("\n");
-                e.ldloc(caught).callvirt(self.message.clone());
-                e.call(self.concat.clone())
-                    .call(self.to_cotask.clone())
-                    .op(OpCode::Stind_I);
-            },
-            |e| {
-                e.pop();
-            },
-        );
     }
 }
 
@@ -671,8 +560,11 @@ pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: us
 /// - `PinObject`, `PinDuring` — a pinning `GCHandle`, and a native callback
 ///   made while the object is held by a pinned local (see [`pin_helpers`]).
 /// - `void Rethrow(nint exception)` — frees a `GCHandle` to an exception and
-///   throws the exception again with the stack trace it has (see
-///   [`rethrow_helper`]).
+///   throws the exception again with the stack trace it has.
+///
+/// The object and pinning helpers are in classes of their own,
+/// `Hao.ObjectHelpers` and `Hao.PinHelpers`, and what the bodies share in
+/// `Hao.HandleHelpers` (see [`handle_helpers`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -684,7 +576,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         // Resolved outside the macro: the catch type (every try/catch body)
         // and what the hand-built invoke helpers need.
         let exception = module.corlib_type(SystemType::Exception)?;
-        let thrown = HelperImports::import(&mut module)?;
+        let handles = &HandleHelpers::define(&mut module)?;
         let helpers = invoke_helpers(&mut module)?;
         let unmanaged_callers_only = module
             .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
@@ -769,6 +661,12 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     string_equals = StringMethod::OpEquality;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
                     hresult = ExceptionMethod::GetHResult;
+                    throw_again = ExceptionDispatchInfoMethod::Throw;
+                    SystemType::Exception;
+                    class SystemRuntimeInteropServicesType::GCHandle {
+                        GcHandleMethod::FromIntPtr,
+                        GcHandleMethod::Free,
+                    }
                 }
 
                 // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }
@@ -1032,13 +930,44 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     },
                     catch |_e| {},
                 };
+
+                // Called like any other method, through the invoke helpers or
+                // directly, by the thread's GC mode, so not
+                // unmanaged_callers_only.
+                fn FreeHandle(handle: nint) -> () = managed {
+                    body {
+                        let opened: GCHandle = GCHandle.FromIntPtr(handle);
+                        opened.Free();
+                    },
+                };
+
+                // Called through the handle helpers, which root what it
+                // returns or pass it a handle's target: a handle to the object
+                // at an address, the address of a handle's object, or a second
+                // handle to that object.
+                fn Identity(value: object) -> object = managed {
+                    body { return value; },
+                };
+
+                // Frees the handle and throws its exception with the stack
+                // trace it has. Not unmanaged_callers_only: what it throws
+                // unwinds into whichever managed frame's return address it was
+                // entered with, as from any other managed callee.
+                fn Rethrow(exception: nint) -> () = managed {
+                    methods { take_handle_target: static handles.take_handle_target },
+                    body {
+                        let thrown: object = take_handle_target(exception);
+                        let typed: Exception = thrown as! Exception;
+                        throw_again(typed);
+                    },
+                };
             }
         }?;
         for helper in &helpers {
             loader.add_method(
                 Method::public_static(helper.name.as_str(), helper.signature())
                     .with_attribute(unmanaged_callers_only.clone())
-                    .with_body(helper.body(&thrown)),
+                    .with_body(helper.body(handles)),
             );
             // A thread already in cooperative mode (a raw detour) can't enter
             // an `[UnmanagedCallersOnly]` method, and a managed exception from
@@ -1047,44 +976,12 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             if helper.cooperative_twin {
                 loader.add_method(
                     Method::public_static(format!("Coop{}", helper.name), helper.signature())
-                        .with_body(helper.body(&thrown)),
+                        .with_body(helper.body(handles)),
                 );
             }
         }
-        // `static void FreeHandle(nint handle) => GCHandle.FromIntPtr(handle).Free();`
-        // Not `[UnmanagedCallersOnly]`: called like any other method, through
-        // the invoke helpers or directly, by the thread's GC mode.
-        loader.add_method(
-            Method::public_static(
-                "FreeHandle",
-                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT]),
-            )
-            .with_body(Emitter::build(|e| {
-                let handle = e.declare_local(thrown.gchandle.clone());
-                e.ldarg(0)
-                    .call(thrown.handle_from_int_ptr.clone())
-                    .stloc(handle)
-                    .ldloca(handle)
-                    .call(thrown.handle_free.clone())
-                    .ret();
-            })),
-        );
-        // `static object Identity(object value) => value;`
-        // Called through the handle helpers, which root what it returns or
-        // pass it a handle's target: a handle to the object at an address, the
-        // address of a handle's object, or a second handle to that object.
-        loader.add_method(
-            Method::public_static(
-                "Identity",
-                MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
-            )
-            .with_body(Emitter::build(|e| {
-                e.ldarg(0).ret();
-            })),
-        );
-        object_helpers::add_object_helpers(&mut module, &loader, &thrown)?;
-        pin_helpers::add_pin_helpers(&mut module, &loader, &thrown)?;
-        rethrow_helper::add_rethrow_helper(&mut module, &loader, &thrown)?;
+        object_helpers::add_object_helpers(&mut module, handles)?;
+        pin_helpers::add_pin_helpers(&mut module)?;
         add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;
         module.write()
     };

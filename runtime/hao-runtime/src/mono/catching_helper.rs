@@ -8,7 +8,8 @@
 //! arrive in an array of 8-byte slots.
 
 use hao::prelude::well_known::{
-    SystemRuntimeExceptionServicesType, SystemRuntimeInteropServicesType, SystemType,
+    ExceptionDispatchInfoMethod, GcHandleMethod, SystemRuntimeExceptionServicesType,
+    SystemRuntimeInteropServicesType, SystemType,
 };
 use hao::prelude::*;
 
@@ -115,24 +116,11 @@ pub(super) fn call_assembly(arguments: &[SlotKind], returns: ReturnKind) -> Resu
                         if index > 0 {
                             e.ldc_i4(index as i32 * 8).op(OpCode::Add);
                         }
-                        e.op(match kind {
-                            SlotKind::Integer => OpCode::Ldind_I8,
-                            SlotKind::Float32 => OpCode::Ldind_R4,
-                            SlotKind::Float64 => OpCode::Ldind_R8,
-                        });
+                        e.load_indirect(&argument_type(kind));
                     }
                     e.ldarg(0).calli(call_signature.clone());
-                    match returns {
-                        ReturnKind::Nothing => {}
-                        ReturnKind::Integer => {
-                            e.op(OpCode::Stind_I8);
-                        }
-                        ReturnKind::Float32 => {
-                            e.op(OpCode::Stind_R4);
-                        }
-                        ReturnKind::Float64 => {
-                            e.op(OpCode::Stind_R8);
-                        }
+                    if returns != ReturnKind::Nothing {
+                        e.store_indirect(&call_signature.ret);
                     }
                 },
                 |e| {
@@ -154,70 +142,39 @@ pub(super) fn call_assembly(arguments: &[SlotKind], returns: ReturnKind) -> Resu
     build().map_err(|e| Error::Other(format!("could not build a catching call helper: {e}")))
 }
 
-/// Builds the assembly `Hao.Rethrower`:
-///
-/// ```csharp
-/// public static class Hao.Rethrower {
-///     public static void Rethrow(nint exception) {
-///         GCHandle handle = GCHandle.FromIntPtr(exception);
-///         object thrown = handle.Target;
-///         handle.Free();
-///         ExceptionDispatchInfo.Capture((Exception)thrown).Throw();
-///     }
-/// }
-/// ```
+/// Builds the assembly holding `Hao.Rethrower.Rethrow`, which frees a
+/// `GCHandle` to an exception and throws the exception again with the stack
+/// trace it has.
 pub(super) fn rethrow_assembly() -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(RETHROW_TYPE, ModuleKind::Dll, TargetRuntime::NetFramework);
-        let exception = module.corlib_type(SystemType::Exception)?;
-        let gc_handle = SystemRuntimeInteropServicesType::GCHandle;
-        let gchandle = TypeSig::ValueType(module.corlib_type(gc_handle)?);
-        let from_int_ptr = module.import_corlib_method(
-            gc_handle,
-            "FromIntPtr",
-            MethodSig::new_static(gchandle.clone(), vec![TypeSig::NATIVE_INT]),
-        )?;
-        let target = module.import_corlib_method(
-            gc_handle,
-            "get_Target",
-            MethodSig::new_instance(TypeSig::OBJECT, vec![]),
-        )?;
-        let free = module.import_corlib_method(
-            gc_handle,
-            "Free",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )?;
-        let dispatch_info = SystemRuntimeExceptionServicesType::ExceptionDispatchInfo;
-        let dispatch_info_type = TypeSig::Class(module.corlib_type(dispatch_info)?);
-        let capture = module.import_corlib_method(
-            dispatch_info,
-            "Capture",
-            MethodSig::new_static(dispatch_info_type, vec![TypeSig::Class(exception.clone())]),
-        )?;
-        let throw = module.import_corlib_method(
-            dispatch_info,
-            "Throw",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )?;
-        let class = module.add_static_class("Hao", "Rethrower")?;
-        class.add_method(
-            Method::public_static(
-                RETHROW_HELPER,
-                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT]),
-            )
-            .with_body(Emitter::build(|e| {
-                let handle = e.declare_local(gchandle.clone());
-                let thrown = e.declare_local(TypeSig::OBJECT);
-                e.ldarg(0).call(from_int_ptr.clone()).stloc(handle);
-                e.ldloca(handle).call(target.clone()).stloc(thrown);
-                e.ldloca(handle).call(free.clone());
-                e.ldloc(thrown)
-                    .castclass(exception.clone())
-                    .call(capture.clone())
-                    .callvirt(throw.clone())
-                    .ret();
-            })),
-        );
+        hao::dotnet_class! { &mut module =>
+            static class "Hao".Rethrower {
+                import {
+                    SystemType::Exception;
+                    class SystemRuntimeInteropServicesType::GCHandle {
+                        GcHandleMethod::FromIntPtr,
+                        GcHandleMethod::GetTarget,
+                        GcHandleMethod::Free,
+                    }
+                    class SystemRuntimeExceptionServicesType::ExceptionDispatchInfo {
+                        ExceptionDispatchInfoMethod::Capture,
+                        ExceptionDispatchInfoMethod::ThrowCaptured,
+                    }
+                }
+
+                fn Rethrow(exception: nint) -> () = managed {
+                    body {
+                        let handle: GCHandle = GCHandle.FromIntPtr(exception);
+                        let target: object = handle.GetTarget();
+                        handle.Free();
+                        let thrown: Exception = target as! Exception;
+                        let captured: ExceptionDispatchInfo = ExceptionDispatchInfo.Capture(thrown);
+                        captured.ThrowCaptured();
+                    },
+                };
+            }
+        }?;
         module.write()
     };
     build().map_err(|e| Error::Other(format!("could not build the rethrow helper: {e}")))

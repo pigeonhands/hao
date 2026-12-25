@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 
 use super::{CoreClr, LOADER_ASSEMBLY};
-use crate::coreclr::loader::pin_helpers::{PIN_DURING, PIN_OBJECT};
+use crate::coreclr::loader::pin_helpers::{CLASS as PIN_HELPERS, PIN_DURING, PIN_OBJECT};
 use crate::error::{Error, Result};
 
 /// The JIT entry points of the loader's pinning helpers.
@@ -29,7 +29,7 @@ impl CoreClr {
             ));
         }
         let entry = |name: &str| -> Result<usize> {
-            Ok(self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", name)? as usize)
+            Ok(self.method_pointer(LOADER_ASSEMBLY, PIN_HELPERS, name)? as usize)
         };
         let entries = PinHelperEntries {
             pin_object: entry(PIN_OBJECT)?,

@@ -1,8 +1,8 @@
 //! The entry point that throws a kept exception again (see
-//! [`crate::coreclr::loader::rethrow_helper`]).
+//! [`crate::coreclr::loader`]).
 
 use super::{CoreClr, LOADER_ASSEMBLY};
-use crate::coreclr::loader::rethrow_helper::RETHROW;
+use crate::coreclr::loader::RETHROW;
 use crate::error::{Error, Result};
 
 impl CoreClr {

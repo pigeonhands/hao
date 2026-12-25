@@ -14,14 +14,11 @@
 //!         Frame frame = { &result, &returned, 0, &pinnedA, &pinnedB, &c };
 //!         switch (callback(context, &frame)) {     // an unmanaged call
 //!             case Return:       return result;    // `returned`, for an object
-//!             case ReturnHandle: return TakeTarget(frame.Handle);
-//!             case Throw:        ExceptionDispatchInfo.Throw((Exception)TakeTarget(frame.Handle));
+//!             case ReturnHandle: return TakeHandleTarget(frame.Handle);
+//!             case Throw:        ExceptionDispatchInfo.Throw((Exception)TakeHandleTarget(frame.Handle));
 //!         }
 //!         return original(pinnedA, ref pinnedB, c);
 //!     }
-//!
-//!     // A handle's object, freeing the handle.
-//!     static object TakeTarget(nint handle);
 //!
 //!     // *result (or *returned) = code(*arguments[0], …), or what it threw in
 //!     // a new handle, and described.
@@ -34,6 +31,9 @@
 //!     static void StoreObject(object* slot, nint handle);
 //! }
 //! ```
+//!
+//! `TakeHandleTarget` is the assembly's own `Hao.HandleHelpers`' (see
+//! [`HandleHelpers`]).
 //!
 //! The detour is an ordinary managed frame and the callback is called through
 //! an unmanaged `calli`, so the thread is outside managed code meanwhile, and
@@ -50,7 +50,7 @@ use hao::prelude::*;
 
 use super::passed::{HookedSignature, Passed};
 use super::struct_copy::TypeCopies;
-use crate::coreclr::loader::HelperImports;
+use crate::coreclr::loader::handle_helpers::HandleHelpers;
 use crate::error::{Error, Result};
 
 pub(super) const CLASS: &str = "Hao.HookDetour";
@@ -104,7 +104,7 @@ pub(super) fn assembly(
             args,
         };
 
-        let imports = HelperImports::import(&mut module)?;
+        let helpers = HandleHelpers::define(&mut module)?;
         let throw = module.import_well_known_method(ExceptionDispatchInfoMethod::Throw)?;
         let unmanaged_callers_only = module
             .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
@@ -125,13 +125,6 @@ pub(super) fn assembly(
             "HookDetour",
             Some(base),
         ));
-        let take_target = class.add_method(
-            Method::public_static(
-                "TakeTarget",
-                MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::NATIVE_INT]),
-            )
-            .with_body(take_target_body(&imports)),
-        );
         let detour = if signature.has_this {
             Method::new(
                 MethodFlags::Public | MethodFlags::HideBySig,
@@ -147,8 +140,7 @@ pub(super) fn assembly(
                     signature,
                     target: &target,
                     frame: &frame,
-                    imports: &imports,
-                    take_target: take_target.into(),
+                    helpers: &helpers,
                     throw,
                     addresses,
                 }
@@ -161,7 +153,7 @@ pub(super) fn assembly(
                 MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT; 6]),
             )
             .with_attribute(unmanaged_callers_only.clone())
-            .with_body(call_original_body(signature, &target, &imports)),
+            .with_body(call_original_body(signature, &target, &helpers)),
         );
         class.add_method(
             Method::public_static(
@@ -169,7 +161,7 @@ pub(super) fn assembly(
                 MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT; 2]),
             )
             .with_attribute(unmanaged_callers_only)
-            .with_body(store_object_body(&imports)),
+            .with_body(store_object_body(&helpers)),
         );
         module.write()
     };
@@ -225,8 +217,7 @@ struct DetourBody<'a> {
     signature: &'a HookedSignature,
     target: &'a Target,
     frame: &'a Frame,
-    imports: &'a HelperImports,
-    take_target: MemberToken,
+    helpers: &'a HandleHelpers,
     throw: MemberToken,
     addresses: &'a Addresses,
 }
@@ -339,7 +330,7 @@ impl DetourBody<'_> {
 
             e.mark(throws);
             self.take_handle(e, frame);
-            e.castclass(self.imports.exception.clone())
+            e.castclass(self.helpers.exception.clone())
                 .call(self.throw.clone());
             // Not reached.
             e.ldnull().throw();
@@ -349,39 +340,23 @@ impl DetourBody<'_> {
     /// Pushes the object of the handle in the frame, freeing the handle.
     fn take_handle(&self, e: &mut Emitter, frame: u16) {
         e.ldloca(frame).ldfld(self.frame.handle.clone());
-        e.call(self.take_target.clone());
+        e.call(self.helpers.take_handle_target.clone());
     }
 }
 
-fn take_target_body(imports: &HelperImports) -> MethodBody {
-    Emitter::build(|e| {
-        let handle = e.declare_local(imports.gchandle.clone());
-        e.ldarg(0)
-            .call(imports.handle_from_int_ptr.clone())
-            .stloc(handle);
-        e.ldloca(handle).call(imports.handle_target.clone());
-        e.ldloca(handle).call(imports.handle_free.clone());
-        e.ret();
-    })
-}
-
-fn store_object_body(imports: &HelperImports) -> MethodBody {
-    Emitter::build(|e| {
-        let handle = e.declare_local(imports.gchandle.clone());
-        e.ldarg(1)
-            .call(imports.handle_from_int_ptr.clone())
-            .stloc(handle);
-        e.ldarg(0)
-            .ldloca(handle)
-            .call(imports.handle_target.clone());
-        e.op(OpCode::Stind_Ref).ret();
-    })
+fn store_object_body(helpers: &HandleHelpers) -> MethodBody {
+    hao::managed_body! {
+        methods { handle_target: static helpers.handle_target },
+        params(slot: *object, handle: nint),
+        result: (),
+        body { *slot = handle_target(handle); },
+    }
 }
 
 fn call_original_body(
     signature: &HookedSignature,
     target: &Target,
-    imports: &HelperImports,
+    helpers: &HandleHelpers,
 ) -> MethodBody {
     const CODE: u16 = 0;
     const ARGUMENTS: u16 = 1;
@@ -390,9 +365,9 @@ fn call_original_body(
     const EXCEPTION: u16 = 4;
     const THROWN: u16 = 5;
     Emitter::build(|e| {
-        let caught = e.declare_local(TypeSig::Class(imports.exception.clone()));
+        let caught = e.declare_local(TypeSig::Class(helpers.exception.clone()));
         e.try_catch(
-            imports.exception.clone(),
+            helpers.exception.clone(),
             |e| {
                 // The address the result is stored to goes under the call.
                 match signature.returns {
@@ -408,71 +383,24 @@ fn call_original_body(
                         e.ldarg(RESULT);
                     }
                 }
-                for (index, (passed, ty)) in signature.args.iter().zip(&target.args).enumerate() {
+                for (index, ty) in target.args.iter().enumerate() {
                     e.ldarg(ARGUMENTS)
                         .ldc_i4((index * size_of::<usize>()) as i32)
                         .op(OpCode::Add)
                         .op(OpCode::Ldind_I);
-                    load(e, passed, ty);
+                    e.load_indirect(ty);
                 }
                 e.ldarg(CODE).calli(target.signature.clone());
-                store(e, &signature.returns, &target.signature.ret);
+                if !matches!(signature.returns, Passed::Nothing) {
+                    e.store_indirect(&target.signature.ret);
+                }
             },
             |e| {
                 e.stloc(caught);
-                imports.keep_and_describe(e, caught, Some(EXCEPTION), THROWN);
+                e.ldloc(caught).ldarg(EXCEPTION).ldarg(THROWN);
+                e.call(helpers.keep_and_describe.clone());
             },
         );
         e.ret();
     })
-}
-
-/// Loads a value of the type `ty` from the address on the stack.
-fn load(e: &mut Emitter, passed: &Passed, ty: &TypeSig) {
-    use native::Type;
-    match passed {
-        Passed::Nothing => unreachable!("no argument is `void`"),
-        Passed::Object => e.op(OpCode::Ldind_Ref),
-        Passed::ByRef | Passed::Pointer => e.op(OpCode::Ldind_I),
-        Passed::Boolean => e.op(OpCode::Ldind_U1),
-        Passed::Struct(_) => e.ldobj(struct_token(ty)),
-        Passed::Primitive(primitive) => e.op(match primitive {
-            Type::I8 => OpCode::Ldind_I1,
-            Type::U8 => OpCode::Ldind_U1,
-            Type::I16 => OpCode::Ldind_I2,
-            Type::U16 => OpCode::Ldind_U2,
-            Type::I32 => OpCode::Ldind_I4,
-            Type::U32 => OpCode::Ldind_U4,
-            Type::F32 => OpCode::Ldind_R4,
-            Type::F64 => OpCode::Ldind_R8,
-            _ => OpCode::Ldind_I8,
-        }),
-    };
-}
-
-/// Stores a value of the type `ty` to the address under it.
-fn store(e: &mut Emitter, passed: &Passed, ty: &TypeSig) {
-    use native::Type;
-    match passed {
-        Passed::Nothing => return,
-        Passed::Object => e.op(OpCode::Stind_Ref),
-        Passed::ByRef | Passed::Pointer => e.op(OpCode::Stind_I),
-        Passed::Boolean => e.op(OpCode::Stind_I1),
-        Passed::Struct(_) => e.stobj(struct_token(ty)),
-        Passed::Primitive(primitive) => e.op(match primitive {
-            Type::I8 | Type::U8 => OpCode::Stind_I1,
-            Type::I16 | Type::U16 => OpCode::Stind_I2,
-            Type::I32 | Type::U32 => OpCode::Stind_I4,
-            Type::F32 => OpCode::Stind_R4,
-            Type::F64 => OpCode::Stind_R8,
-            _ => OpCode::Stind_I8,
-        }),
-    };
-}
-
-fn struct_token(ty: &TypeSig) -> TypeDefOrRef {
-    match ty {
-        TypeSig::ValueType(ty) => ty.clone(),
-        other => unreachable!("a struct is declared as a value type, not {other:?}"),
-    }
 }

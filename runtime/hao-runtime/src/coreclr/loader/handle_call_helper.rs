@@ -9,7 +9,8 @@
 use hao::prelude::well_known::SystemRuntimeInteropServicesType;
 use hao::prelude::*;
 
-use super::{ArgumentSource, CallArg, CallResult, HelperImports, InvokeHelper};
+use super::handle_helpers::HandleHelpers;
+use super::{ArgumentSource, CallArg, CallResult, InvokeHelper};
 use crate::error::{Error, Result};
 use crate::handle_call::{HandleCallArgumentKind, HandleCallResultKind};
 
@@ -75,7 +76,7 @@ pub(crate) fn assembly(
             ModuleKind::Dll,
             TargetRuntime::NetCoreImplementation(major),
         );
-        let imports = HelperImports::import(&mut module)?;
+        let handles = HandleHelpers::define(&mut module)?;
         let unmanaged_callers_only = module
             .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
         let helper = InvokeHelper {
@@ -106,11 +107,11 @@ pub(crate) fn assembly(
         class.add_method(
             Method::public_static(PREEMPTIVE_HELPER, helper.signature())
                 .with_attribute(unmanaged_callers_only)
-                .with_body(helper.body(&imports)),
+                .with_body(helper.body(&handles)),
         );
         class.add_method(
             Method::public_static(COOPERATIVE_HELPER, helper.signature())
-                .with_body(helper.body(&imports)),
+                .with_body(helper.body(&handles)),
         );
         module.write()
     };

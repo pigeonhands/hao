@@ -6,7 +6,7 @@ use std::ffi::c_void;
 
 use super::{free_cotask, CoreClr, LOADER_ASSEMBLY};
 use crate::coreclr::loader::object_helpers::{
-    ENUMERATE_HANDLES, READ_OBJECT_FIELD, SAME_OBJECT, WRITE_OBJECT_FIELD,
+    CLASS as OBJECT_HELPERS, ENUMERATE_HANDLES, READ_OBJECT_FIELD, SAME_OBJECT, WRITE_OBJECT_FIELD,
 };
 use crate::error::{Error, Result};
 
@@ -38,7 +38,7 @@ impl CoreClr {
             ));
         }
         let entry = |name: &str| -> Result<usize> {
-            Ok(self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", name)? as usize)
+            Ok(self.method_pointer(LOADER_ASSEMBLY, OBJECT_HELPERS, name)? as usize)
         };
         let entries = ObjectHelperEntries {
             read_object_field: entry(READ_OBJECT_FIELD)?,
