@@ -141,7 +141,13 @@ impl Runtime {
     }
 
     /// Lets the calling thread run managed code. Needed for Mono on threads it
-    /// didn't start, a no-op on CoreCLR. Binding calls do this automatically.
+    /// didn't start. Binding calls do this automatically.
+    ///
+    /// CoreCLR attaches a thread by itself, but needs more of a signal stack than
+    /// the 8 KiB Rust gives a thread to throw a `NullReferenceException`: without
+    /// it, the process ends. This installs a larger one. Call it on a thread you
+    /// started before it calls a method through a transmuted pointer and nothing
+    /// else of this crate.
     ///
     /// The thread can then wait for anything without holding up a collection:
     /// it only counts as running managed code during a call made through this

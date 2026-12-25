@@ -634,6 +634,9 @@ let runtime = Runtime::mono(&MonoOptions {
   `Runtime::mono()` return the existing instance when called again.
 - On Mono, threads have to be attached before running managed code. `attach_thread` does this,
   and generated bindings call it for you.
+- On CoreCLR on Linux, a thread Rust started needs a larger signal stack than Rust's 8 KiB, or a
+  null reference in managed code ends the process instead of throwing. Calls through a `Runtime`
+  install one, and `attach_thread` does it for a thread that only calls transmuted pointers.
 - Overloads can be picked by parameter types, not only by count, on both backends:
   `find_method_from_loaded_sig` (or `Binding::with_params`) matches the full parameter list, by
   full name (`System.Int32`) or C# keyword (`int`).
@@ -731,7 +734,7 @@ operation.
 | `profiler` | yes | no |
 | `method_handle`, `object_method`, `invoke_method`, `invoke_method_keeping_exception`, `unbox`, `new_object` | no | yes |
 | `field_offset` | yes | yes |
-| `attach_thread` | not needed (does nothing) | yes |
+| `attach_thread` | only for the signal stack of a thread that calls transmuted pointers | yes |
 | `rewrite::patch_call` | yes | yes |
 | `rewrite::intercept_assembly` | Linux x86-64, armed as the game's CoreCLR starts | not tested (`rewrite::arm` installs the same hooks) |
 

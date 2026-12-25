@@ -17,6 +17,8 @@ mod object_access;
 mod objects;
 mod pinning;
 mod rethrow;
+#[cfg(unix)]
+mod signal_stack;
 #[cfg(target_arch = "x86_64")]
 mod signature_reader;
 
@@ -484,7 +486,8 @@ pub(super) const LOADER_ASSEMBLY: &str = "Hao.Loader";
 /// Fails with [`Error::Other`] when the calling thread is marked as inside
 /// managed code (cooperative GC mode, in a raw detour), where `operation` — which enters managed
 /// code through an `[UnmanagedCallersOnly]` entry point — would abort the
-/// process instead.
+/// process instead. Every such call asks this first, so it also prepares the
+/// thread for one.
 fn outside_managed_code(operation: &str) -> Result<()> {
     if crate::gc_mode::is_cooperative() {
         return Err(Error::Other(format!(
@@ -492,7 +495,15 @@ fn outside_managed_code(operation: &str) -> Result<()> {
              managed code); resolve bindings beforehand with Runtime::resolve_all"
         )));
     }
+    make_room_for_signals();
     Ok(())
+}
+
+/// Makes sure a null reference in managed code is thrown as an exception on the
+/// calling thread (see [`signal_stack`]). Windows uses no signals.
+fn make_room_for_signals() {
+    #[cfg(unix)]
+    signal_stack::make_room_for_signals();
 }
 
 /// Reads a null-terminated UTF-16 LE string from a `CoTaskMem`-allocated
@@ -541,6 +552,11 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn backend(&self) -> crate::Backend {
         crate::Backend::CoreClr
+    }
+
+    /// CoreCLR attaches a thread by itself; only its signal stack may be too small.
+    fn attach_thread(&self) {
+        make_room_for_signals();
     }
 
     fn load_assembly(&self, path: &Path) -> Result<()> {
