@@ -97,6 +97,17 @@ impl Emitter {
         e.finish()
     }
 
+    /// An emitter whose locals already hold `existing`, so
+    /// [`declare_local`](Self::declare_local) hands out indices after them.
+    /// Used by [`MethodBody::insert_with`](MethodBody::insert_with) to emit a
+    /// fragment whose new locals get slots past the body's own.
+    pub(super) fn with_locals(existing: Vec<TypeSig>) -> Self {
+        let mut e = Self::new();
+        e.body.init_locals = !existing.is_empty();
+        e.body.locals = existing;
+        e
+    }
+
     /// A new label, to branch to now and [`mark`](Self::mark) later (or earlier).
     pub fn label(&mut self) -> EmitLabel {
         self.labels.push(None);

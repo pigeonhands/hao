@@ -33,6 +33,7 @@
 mod analysis;
 mod body;
 mod body_editor;
+mod body_insert;
 pub mod callchain;
 pub mod cfg;
 mod constant;
