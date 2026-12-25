@@ -37,6 +37,7 @@ fn expected_type(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> Option<Primitive
             .element_type(arr)
             .as_ref()
             .and_then(TypeToken::primitive),
+        Target::Deref(pointer) => ctx.pointee(pointer).and_then(|ty| ty.primitive()),
         // The field's type is only known once its token resolves.
         Target::Field { .. } | Target::Static { .. } => None,
         Target::Discard | Target::Effect => None,
@@ -74,6 +75,13 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
             (
                 quote! { #arr.load(__e); #index },
                 quote! { #boxing #arr.store_elem(__e); },
+            )
+        }
+        Target::Deref(pointer) => {
+            let pointee = ctx.pointee_sig(pointer);
+            (
+                quote! { #pointer.load(__e); },
+                quote! { __e.store_indirect(&#pointee); },
             )
         }
         Target::Result(span) => {
@@ -118,6 +126,10 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
         Rhs::FieldAddr { obj, field } => {
             let token = ctx.field_token(s, obj, field);
             quote! { #obj.load_receiver(__e); __e.ldflda(#token); }
+        }
+        Rhs::Deref(pointer) => {
+            let pointee = ctx.pointee_sig(pointer);
+            quote! { #pointer.load(__e); __e.load_indirect(&#pointee); }
         }
         Rhs::Static { type_name, field } => {
             let token = ctx.static_field_token(type_name, field);
@@ -165,6 +177,20 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
         }
         Rhs::Box(x) => ctx.load_boxed(x),
         Rhs::Cast { src, target, unbox } => {
+            if let (true, Some(from), Some(to)) =
+                (*unbox, ctx.scope.primitive(src), target.primitive())
+            {
+                if from.is_value_type() && to.is_value_type() {
+                    if to == Primitive::Bool && from != Primitive::Bool {
+                        ctx.error(
+                            src.span(),
+                            "a number is not cast to `bool`; compare it with 0",
+                        );
+                    }
+                    let convert = to.convert_from(from);
+                    return quote! { #src.load(__e); #convert };
+                }
+            }
             let token = ctx.type_token(target, src.span());
             if *unbox {
                 quote! { #src.load(__e); __e.unbox_any(#token); }
@@ -220,6 +246,7 @@ fn pushed_type(rhs: &Rhs, ctx: &LowerCtx) -> Option<TypeToken> {
             Some(operand.map_or(int32, TypeToken::Primitive))
         }
         Rhs::Index { arr, .. } => ctx.element_type(arr),
+        Rhs::Deref(pointer) => ctx.pointee(pointer),
         Rhs::Len(_) => Some(int32),
         Rhs::Field { obj, field } => is_array_length(obj, field, ctx).then_some(int32),
         Rhs::Cast {

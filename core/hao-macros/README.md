@@ -91,7 +91,7 @@ fn marshal(module: &mut Module, holder_ty: TypeDefOrRef) -> hao::error::Result<M
                 let args: [object] = boxed_params();   // object[] of boxed params
                 return args;
             }
-            let o: object = b as! object;      // castclass (`as` is unbox.any)
+            let o: object = b as! object;      // castclass (`as` unboxes)
             return null;                       // ldnull
         },
     };
@@ -100,11 +100,28 @@ fn marshal(module: &mut Module, holder_ty: TypeDefOrRef) -> hao::error::Result<M
 ```
 
 Also available (all needing a `module:`): `&obj.Field` (ldflda), `*T`/`&T` local
-types, `let a: [T] = array(n);` (newarr), `box x` arguments, `typeof(T)`, and
+types (see below), `let a: [T] = array(n);` (newarr), `box x` arguments, `typeof(T)`, and
 `init_array(arr, Type::Field)` for array-initializer decrypt stubs. The type in
 a cast, an `is`, a `typeof` or an `array(n)` may be a constructed one
 (`[[i32]]`, `List<i32>`), and `Type::Field` on an imported BCL type reads one
 of hao's well-known static fields (`String::Empty`).
+
+`*p` reads and `*p = v;` writes through a `*T` or `&T` local, and `x as T`
+between two numeric types converts (`conv.*`). Neither needs a `module:`.
+Pointer arithmetic counts bytes, as in IL:
+
+```rust
+// static void WriteLength(byte* start, nint offset, int length)
+let body = hao::managed_body! {
+    params(start: *u8, offset: nint, length: i32),
+    result: (),
+    body {
+        let field: *i64 = start + offset;
+        *field = length as i64;
+    },
+};
+assert!(!body.instructions.is_empty());
+```
 
 Every arithmetic operator has a compound form (`+=`, `-=`, `*=`, `/=`, `%=`,
 `&=`, `|=`, `^=`, `<<=`, `>>=`). A comparison takes a local, a literal or `null`

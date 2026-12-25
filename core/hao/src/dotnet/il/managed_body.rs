@@ -32,6 +32,12 @@
 //!   (the right `ldelem`/`stelem` comes from the array local's [`ElemKind`]);
 //!   `arr.Length` / `len(arr)` is the length; `*T`/`&T` name a pointer /
 //!   managed-reference local;
+//! - **pointers** — `*p` reads and `*p = v;` writes through a `*T` or `&T` local
+//!   (`ldind.*`/`stind.*`, or `ldobj`/`stobj` for a struct; a reference stored
+//!   through a `&T` gets the collector's write barrier). `p + n` moves by `n`
+//!   bytes;
+//! - **numeric conversion** — `x as T` for a numeric local `x` and a numeric `T`
+//!   (`conv.*`), extending by the signedness of `x`;
 //! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
 //!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of
 //!   the `obj.Field` read);
@@ -43,7 +49,7 @@
 //! - **allocation, boxing and casts** — `let a: [T] = array(n);` (`newarr`); `box x`
 //!   as an argument or a `let` source (boxing a value-type local), with an
 //!   `[object]` element store auto-boxing a value; `let v: T = x as T;`
-//!   (`unbox.any`), `let v: T = x as! T;` (`castclass`), and `x is T` as an
+//!   (`unbox.any`, when `x` is an object), `let v: T = x as! T;` (`castclass`), and `x is T` as an
 //!   `if`/`while` leaf (`isinst`). `T` is any type the body can spell,
 //!   constructed ones included (`[[i32]]`, `List<i32>`). The type tokens
 //!   resolve against the module, so these need a `module:`;

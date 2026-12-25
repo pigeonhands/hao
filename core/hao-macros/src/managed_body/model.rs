@@ -283,6 +283,9 @@ pub(crate) enum Target {
     /// type stored into an `[object]` array). The index is boxed to keep
     /// [`Target`] small.
     Elem { arr: Ident, idx: Box<Operand> },
+    /// `*p = ..;` — through the pointer or managed reference in the local `p`
+    /// (`stind.*`, or `stobj` for a struct).
+    Deref(Ident),
     /// `result = ..;` — the return slot, converting to the result type. The
     /// span is the `result` keyword (or the `return` of `return <value>;`), for
     /// the error when the result type is `()`.
@@ -313,6 +316,9 @@ pub(crate) enum Rhs {
     /// `&obj.Field` — the address of a field (`ldflda`), e.g. to pass it by
     /// reference.
     FieldAddr { obj: Ident, field: Ident },
+    /// `*p` — the value the pointer or managed reference in the local `p` points
+    /// to (`ldind.*`, or `ldobj` for a struct).
+    Deref(Ident),
     /// `Type::Field` — a static field (`ldsfld`).
     Static { type_name: Ident, field: Ident },
     /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
@@ -335,7 +341,8 @@ pub(crate) enum Rhs {
     Alloc(Operand, Span),
     /// `box x` — the value-type local `x` boxed (`box <x's type>`).
     Box(Ident),
-    /// `x as T` (`unbox.any`) or `x as! T` (`castclass`); `unbox` picks which.
+    /// `x as T` (`unbox.any`, or a `conv.*` when both types are numeric) or
+    /// `x as! T` (`castclass`); `unbox` is set for `as`.
     Cast {
         src: Ident,
         target: Box<TypeToken>,

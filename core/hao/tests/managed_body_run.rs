@@ -532,3 +532,120 @@ fn constructed_type_tokens_and_catalog_fields() {
         assert_eq!(code, 42);
     }
 }
+
+/// `*p` and `*p = v;` move a value of each width through unmanaged memory, a
+/// struct included, and an object through a field's managed reference.
+#[test]
+fn values_round_trip_through_pointers() {
+    use hao::prelude::well_known::{MarshalMethod, SystemRuntimeInteropServicesType, SystemType};
+
+    hao::dotnet_class! { class "App".Box as ObjectBox { field Value: object; } }
+
+    let mut module = console("Pointers");
+    let object_box = ObjectBox::register(&mut module).unwrap();
+    let new_box = object_box.get().find_method(".ctor").unwrap();
+    let guid = module.corlib_type(SystemType::Guid).unwrap();
+    let guid = TypeSig::value_type(guid);
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Replace(holder: bind(ObjectBox), value: object) -> object = managed {
+                body {
+                    let slot: &object = &holder.Value;
+                    *slot = value;
+                    return *slot;
+                },
+            };
+            fn Main() -> i32 = managed {
+                import {
+                    class SystemRuntimeInteropServicesType::Marshal { MarshalMethod::AllocCoTaskMem }
+                }
+                types { Guid: sig(guid) },
+                methods { replace: static Replace, new_box: ctor new_box },
+                body {
+                    let failed: i32 = 0;
+                    let memory: nint = Marshal.AllocCoTaskMem(const 64);
+
+                    let long: *i64 = memory;
+                    *long = -2;
+                    let as_long: i64 = *long;
+                    if as_long != -2 { failed += 1; }
+                    // The same bytes, extended by each pointee's signedness.
+                    let byte: *u8 = memory;
+                    let as_byte: i32 = *byte;
+                    if as_byte != 254 { failed += 2; }
+                    let sbyte: *i8 = memory;
+                    let as_sbyte: i32 = *sbyte;
+                    if as_sbyte != -2 { failed += 4; }
+                    // A narrow store leaves the bytes after it alone.
+                    *byte = 0;
+                    let short: *u16 = memory;
+                    let as_short: i32 = *short;
+                    if as_short != 65280 { failed += 8; }
+
+                    let double: *f64 = memory;
+                    *double = 1.5;
+                    let as_double: f64 = *double;
+                    if as_double != 1.5 { failed += 16; }
+
+                    // 16 bytes, copied to 16 bytes further on.
+                    let from: *Guid = memory;
+                    let distance: nint = 16;
+                    let to: *Guid = from + distance;
+                    *to = *from;
+                    let copy: *f64 = to;
+                    let copied: f64 = *copy;
+                    if copied != 1.5 { failed += 32; }
+
+                    let holder: object = new_box();
+                    let text: object = "text";
+                    let kept: object = replace(holder, text);
+                    if kept != text { failed += 64; }
+                    return failed;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "Pointers") {
+        assert_eq!(code, 0, "a bit is set for each failed check");
+    }
+}
+
+/// `x as T` between numbers extends by the source's signedness, truncates, and
+/// converts to and from floats.
+#[test]
+fn numeric_casts_convert() {
+    let mut module = console("NumericCasts");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let failed: i32 = 0;
+                    let minus_one: i32 = -1;
+                    let sign_extended: i64 = minus_one as i64;
+                    if sign_extended != -1 { failed += 1; }
+                    let unsigned: u32 = minus_one as u32;
+                    let zero_extended: i64 = unsigned as i64;
+                    if zero_extended != 4294967295 { failed += 2; }
+                    let wide: i64 = 4294967301;
+                    let truncated: i32 = wide as i32;
+                    if truncated != 5 { failed += 4; }
+                    let byte: u8 = minus_one as u8;
+                    if byte != 255 { failed += 8; }
+                    let double: f64 = minus_one as f64;
+                    if double != -1.0 { failed += 16; }
+                    let large: f64 = unsigned as f64;
+                    if large != 4294967295.0 { failed += 32; }
+                    let fraction: f64 = 2.75;
+                    let whole: i32 = fraction as i32;
+                    if whole != 2 { failed += 64; }
+                    return failed;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "NumericCasts") {
+        assert_eq!(code, 0, "a bit is set for each failed check");
+    }
+}

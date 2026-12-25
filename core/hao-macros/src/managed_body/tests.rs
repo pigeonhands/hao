@@ -940,3 +940,64 @@ fn il_emit_with_a_module_is_fallible() {
     );
     assert!(!s.contains("compile_error"), "resolves cleanly: {s}");
 }
+
+#[test]
+fn a_pointer_local_is_read_and_written_through() {
+    let s = expand_str(quote! {
+        params(p: *i64, r: &object, o: object),
+        result: i64,
+        body {
+            *p = 5;
+            *r = o;
+            return *p;
+        }
+    });
+    assert!(!s.contains("compile_error"), "{s}");
+    assert_eq!(s.matches("store_indirect").count(), 2, "{s}");
+    assert_eq!(s.matches("load_indirect").count(), 1, "{s}");
+    assert!(
+        s.contains("ldc_i8"),
+        "the literal takes the pointee's width: {s}"
+    );
+}
+
+#[test]
+fn only_a_pointer_is_dereferenced() {
+    for body in [
+        quote! { params(n: i32), result: i32, body { return *n; } },
+        quote! { params(n: i32), result: (), body { *n = 1; } },
+    ] {
+        let s = expand_str(body);
+        assert!(s.contains("compile_error") && s.contains("`*n`"), "{s}");
+    }
+}
+
+#[test]
+fn a_cast_between_numbers_converts() {
+    for (from, to, opcode) in [
+        ("i32", "i64", "Conv_I8"),
+        ("u32", "i64", "Conv_U8"),
+        ("i32", "u64", "Conv_I8"),
+        ("i64", "i32", "Conv_I4"),
+        ("i64", "u8", "Conv_U1"),
+        ("i32", "f64", "Conv_R8"),
+        ("f64", "u32", "Conv_U4"),
+    ] {
+        let (from, to) = (quote::format_ident!("{from}"), quote::format_ident!("{to}"));
+        // No `module:`: a conversion names no type token.
+        let s = expand_str(quote! {
+            params(x: #from),
+            result: (),
+            body { let y: #to = x as #to; _ = y; }
+        });
+        assert!(!s.contains("compile_error"), "{from} as {to}: {s}");
+        assert!(!s.contains("unbox_any"), "{from} as {to}: {s}");
+        assert!(s.contains(opcode), "{from} as {to}: {s}");
+    }
+    let s = expand_str(quote! {
+        params(x: i32),
+        result: (),
+        body { let y: bool = x as bool; _ = y; }
+    });
+    assert!(s.contains("compile_error"), "{s}");
+}

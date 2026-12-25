@@ -151,6 +151,16 @@ impl Parse for Stmt {
                 rhs: parse_rhs(input, None)?,
             });
         }
+        // `*p = <rhs>;`
+        if input.peek(Token![*]) {
+            input.parse::<Token![*]>()?;
+            let pointer: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            return Ok(Stmt::Bind {
+                target: Target::Deref(pointer),
+                rhs: parse_rhs(input, None)?,
+            });
+        }
         // `init_array(arr, Type::Field);` — fill an array from a static data field.
         if input.peek(kw::init_array) && input.peek2(syn::token::Paren) {
             input.parse::<kw::init_array>()?;

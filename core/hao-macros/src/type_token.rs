@@ -176,6 +176,29 @@ impl Primitive {
         })
     }
 
+    /// The `conv.*` turning a stacked number of type `source` into this numeric
+    /// type; nothing when they are the same. A widened integer is extended by
+    /// `source`'s signedness.
+    pub(crate) fn convert_from(self, source: Self) -> TokenStream {
+        if self == source {
+            return TokenStream::new();
+        }
+        let opcode = match self {
+            Self::I8 => "Conv_I1",
+            Self::U8 => "Conv_U1",
+            Self::I16 => "Conv_I2",
+            Self::U16 | Self::Char => "Conv_U2",
+            Self::I32 => "Conv_I4",
+            Self::U32 => "Conv_U4",
+            Self::I64 | Self::U64 | Self::Nint | Self::Nuint | Self::F32 | Self::F64 => {
+                return TypeToken::Primitive(self).result_conv(Some(source))
+            }
+            Self::Bool | Self::String | Self::Object => return TokenStream::new(),
+        };
+        let opcode = format_ident!("{}", opcode);
+        quote!(__e.op(::hao::dotnet::il::OpCode::#opcode);)
+    }
+
     /// `TypeSig::Primitive(PrimitiveType::…)`.
     pub(crate) fn type_sig(self) -> TokenStream {
         let variant = format_ident!("{}", self.primitive_type());

@@ -245,6 +245,39 @@ impl LowerCtx {
         }
     }
 
+    /// The type the pointer or managed-reference local `pointer` points to, if
+    /// it is either.
+    pub(super) fn pointee(&self, pointer: &Ident) -> Option<TypeToken> {
+        match self.scope.lookup(pointer) {
+            Some(TypeToken::Ptr(inner) | TypeToken::ByRef(inner)) => Some(*inner),
+            Some(
+                TypeToken::Primitive(_)
+                | TypeToken::Array(_)
+                | TypeToken::Expr(_)
+                | TypeToken::Named(_)
+                | TypeToken::Generic { .. }
+                | TypeToken::Bind(_)
+                | TypeToken::Register(_)
+                | TypeToken::Void,
+            )
+            | None => None,
+        }
+    }
+
+    /// The `TypeSig` expression of what `*pointer` reads or writes.
+    pub(super) fn pointee_sig(&self, pointer: &Ident) -> TokenStream {
+        match self.pointee(pointer) {
+            Some(ty) => self.type_sig(&ty),
+            None => {
+                self.error(
+                    pointer.span(),
+                    format!("`*{pointer}` needs `{pointer}` to be a `*T` or `&T` local"),
+                );
+                quote!(::core::unreachable!())
+            }
+        }
+    }
+
     /// The field token for a field access in statement `s` on the bound local
     /// `obj` (a `bind(T)`/`register(T)` param or `new` target in scope).
     pub(super) fn field_token(&self, s: &Stmt, obj: &Ident, field: &Ident) -> TokenStream {

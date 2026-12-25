@@ -89,6 +89,11 @@ fn parse_value(input: ParseStream, declared: Option<&TypeToken>) -> syn::Result<
             field: input.parse()?,
         });
     }
+    // `*p`
+    if input.peek(Token![*]) {
+        input.parse::<Token![*]>()?;
+        return Ok(Rhs::Deref(input.parse()?));
+    }
     // `null` lexes as an ident; it is an operand like the literals.
     if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
@@ -176,7 +181,7 @@ fn parse_after_ident(input: ParseStream, first: Ident) -> syn::Result<Rhs> {
             idx: parse_index(input)?,
         });
     }
-    // `x as T` (`unbox.any`) / `x as! T` (`castclass`).
+    // `x as T` (`unbox.any` or `conv.*`) / `x as! T` (`castclass`).
     if input.peek(Token![as]) {
         input.parse::<Token![as]>()?;
         let castclass = input.peek(Token![!]);
