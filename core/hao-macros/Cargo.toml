@@ -1,7 +1,7 @@
 [package]
 name = "hao-macros"
 authors.workspace = true
-version = "0.0.4"
+version = "0.0.5"
 edition.workspace = true
 description = "Procedural macros for authoring .NET IL with hao (managed_body!, dotnet_class!, callchain!)"
 license.workspace = true

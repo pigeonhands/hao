@@ -1,7 +1,7 @@
 [package]
 name = "hao-runtime"
 authors.workspace = true
-version = "0.0.23"
+version = "0.0.24"
 edition.workspace = true
 description = "Host the .net runtime (CoreCLR or Mono) in a rust process"
 license.workspace = true
@@ -14,7 +14,7 @@ keywords = ["dotnet", "coreclr", "mono", "hosting", "interop"]
 thiserror.workspace = true
 facet = { workspace = true, optional = true }
 tracing.workspace = true
-hao = { version = "0.0.26", path = "../../core/hao", features = ["native"], optional = true }
+hao = { version = "0.0.27", path = "../../core/hao", features = ["native"], optional = true }
 native.workspace = true
 
 # `attach` and `hook` (the `coreclr` feature) and `rewrite::intercept_assembly`
