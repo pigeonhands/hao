@@ -5,11 +5,12 @@
 //! best-effort over straight-line code and say so in their return types
 //! (`Option`/empty iterator) rather than guessing.
 
+use crate::dotnet::entries::well_known::WellKnownMethod;
 use crate::error::Result;
 
 use super::{
-    compute_max_stack, Const, FlowControl, HandlerKind, Instruction, MemberToken, MethodBody,
-    OpCode, Operand, SlotAccess,
+    compute_max_stack, CallKind, Const, FlowControl, HandlerKind, Instruction, MemberToken,
+    MethodBody, OpCode, Operand, SlotAccess,
 };
 
 /// One argument a call is made with, as recovered by
@@ -36,6 +37,52 @@ pub enum CallArg<'a> {
         /// The producing instructions, in order.
         instructions: &'a [Instruction],
     },
+}
+
+/// One resolved call site of a method body, as [`MethodBody::callees`] gives
+/// it: a call instruction together with the target it names.
+#[derive(Debug, Clone)]
+pub struct Callee {
+    /// The call instruction's index in [`MethodBody::instructions`].
+    pub index: usize,
+    /// How the call dispatches (`None` only if the opcode is somehow not a
+    /// call, which [`MethodBody::callees`] never yields).
+    pub call_kind: Option<CallKind>,
+    /// The target's simple name (just the method name); empty for `calli`.
+    pub name: String,
+    /// The full name of the type that declares the target, if it resolves.
+    /// `None` for `calli` and for an unresolved declaring type.
+    pub declaring_type: Option<String>,
+    /// A qualified, human-readable name (`Namespace.Type::Method`); empty for
+    /// `calli`.
+    pub display_name: String,
+    /// The argument values the call consumes from the stack (declared
+    /// parameters plus the receiver for an instance `call`/`callvirt`); `None`
+    /// if the signature could not be read.
+    pub arg_count: Option<usize>,
+    /// Whether the target is a constructor (`.ctor`).
+    pub is_ctor: bool,
+    /// The well-known BCL method the target is, if it is one.
+    pub well_known: Option<WellKnownMethod>,
+}
+
+impl Callee {
+    /// Resolves the call `instruction` at `index` into a [`Callee`].
+    fn of(index: usize, instruction: &Instruction) -> Self {
+        let token = instruction.callee();
+        Self {
+            index,
+            call_kind: instruction.call_kind(),
+            name: token.map(MemberToken::name).unwrap_or_default(),
+            declaring_type: token
+                .and_then(MemberToken::declaring_type)
+                .map(|ty| ty.full_name()),
+            display_name: token.map(MemberToken::display_name).unwrap_or_default(),
+            arg_count: instruction.arg_count(),
+            is_ctor: token.is_some_and(MemberToken::is_ctor),
+            well_known: token.and_then(MemberToken::well_known_method),
+        }
+    }
 }
 
 impl MethodBody {
@@ -186,6 +233,22 @@ impl MethodBody {
             .iter()
             .enumerate()
             .filter(|(_, insn)| insn.is_call())
+    }
+
+    /// Every call site in the body, resolved to its target: the static call
+    /// graph of the method, in body order. `call`/`callvirt`/`newobj` carry a
+    /// resolved [`MemberToken`]; `calli` is an indirect call with no token, so
+    /// its [`Callee`] has an empty name and no declaring type.
+    ///
+    /// ```text
+    /// for callee in body.callees() {
+    ///     println!("{} ({:?})", callee.display_name, callee.call_kind);
+    /// }
+    /// ```
+    pub fn callees(&self) -> Vec<Callee> {
+        self.calls()
+            .map(|(index, instruction)| Callee::of(index, instruction))
+            .collect()
     }
 
     /// Every string literal loaded by a `ldstr`.
@@ -352,6 +415,59 @@ mod tests {
             args,
             vec![CallArg::Static(Const::I4(1)), CallArg::Static(Const::I4(2))]
         );
+    }
+
+    #[test]
+    fn callees_resolve_each_call_site_to_its_target() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "App.Core",
+            "Program",
+            Some(object.clone()),
+        ));
+        // static void Sink(string)
+        let sink = prog.add_method(Method::public_static(
+            "Sink",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+        ));
+        let point = m.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App.Core",
+            "Point",
+            Some(object),
+        ));
+        let ctor = point.add_method(Method::new_ctor(vec![TypeSig::INT32, TypeSig::INT32]));
+        // Sink("hi"); new Point(1, 2); (the object is left on the stack, popped).
+        let body = Emitter::build(|e| {
+            e.ldstr("hi");
+            e.emit(Instruction::call(sink.clone()));
+            e.ldc_i4(1);
+            e.ldc_i4(2);
+            e.newobj(ctor.clone());
+            e.op(OpCode::Pop);
+            e.ret();
+        });
+
+        let callees = body.callees();
+        // Same count as the raw call sites, and in body order.
+        assert_eq!(callees.len(), body.calls().count());
+        assert_eq!(callees.len(), 2);
+
+        assert_eq!(callees[0].name, "Sink");
+        assert_eq!(callees[0].call_kind, Some(CallKind::Static));
+        assert_eq!(
+            callees[0].declaring_type.as_deref(),
+            Some("App.Core.Program")
+        );
+        assert_eq!(callees[0].display_name, "App.Core.Program::Sink");
+        assert_eq!(callees[0].arg_count, Some(1));
+        assert!(!callees[0].is_ctor);
+
+        assert_eq!(callees[1].call_kind, Some(CallKind::Ctor));
+        assert!(callees[1].is_ctor);
+        assert_eq!(callees[1].declaring_type.as_deref(), Some("App.Core.Point"));
+        assert_eq!(callees[1].arg_count, Some(2));
     }
 
     #[test]

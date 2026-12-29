@@ -60,7 +60,7 @@ mod written_offsets;
 pub use crate::callchain;
 pub use crate::il_emit;
 pub use crate::managed_body;
-pub use analysis::CallArg;
+pub use analysis::{CallArg, Callee};
 use body::next_local_index;
 pub use body::{ExceptionHandler, HandlerKind, MethodBody};
 pub use body_editor::BodyEditor;
